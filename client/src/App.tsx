@@ -9,9 +9,9 @@ import {
   Minus, Pause, Play, Plus, RotateCw, Save, Scale, Search, Settings, StepForward, Trash2,
   Undo2, Redo2, Upload, Users, Volume2, X,
 } from "lucide-react";
-import { Editor3D, xrBlockedByPermissionsPolicy, type Presence, type ToolMode } from "./Editor3D";
+import { Editor3D, VR_CONTROL_LINES, xrBlockedByPermissionsPolicy, type Presence, type ToolMode } from "./Editor3D";
 import {
-  LAYERS, TAGS, UNITY_REFERENCE_LABEL, buildUnityExport, defaultScene, descendants, downloadBlob, isLightKind,
+  LAYERS, TAGS, UNITY_REFERENCE_LABEL, buildUnityExport, cleanProjectName, defaultScene, descendants, downloadBlob, emptyScene, isLightKind,
   isMeshKind, kindLabel, makeObject, materialName, newId, parseSceneJson, parseUnityYaml,
   validateVRChat, vrcBudgets, zipFiles, type GameObjectData, type Kind, type SceneData, type Vec3,
 } from "./model";
@@ -154,6 +154,14 @@ export function App() {
   const [vrBlocked] = useState(() => xrBlockedByPermissionsPolicy());
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [notice, setNotice] = useState("");
+  // File > New Project… : formulaire (nom + modèle) puis confirmation
+  // explicite avant de remplacer le projet courant.
+  const [newProjectOpen, setNewProjectOpen] = useState(false);
+  const [newProjectName, setNewProjectName] = useState("Nouvelle map VRChat");
+  const [newProjectTemplate, setNewProjectTemplate] = useState<"vrchat" | "empty">("vrchat");
+  const [newProjectStep, setNewProjectStep] = useState<"form" | "confirm">("form");
+  const [newProjectError, setNewProjectError] = useState("");
+  const [creatingProject, setCreatingProject] = useState(false);
 
   const [pseudo, setPseudo] = useState("");
   const [playerColor, setPlayerColor] = useState(PLAYER_COLORS[0] as string);
@@ -197,6 +205,12 @@ export function App() {
   const [, setHistoryTick] = useState(0);
   const networkRef = useRef<RoomNetwork | null>(null);
   const preDragRef = useRef<string | null>(null);
+  // Actions des boutons VR (A/X, B/Y, clic stick gauche) : refs remplies plus
+  // bas, une fois create/duplicate/delete/undo définis, pour que le moteur 3D
+  // créé tôt appelle toujours les actions d'édition courantes.
+  const vrPrimaryRef = useRef<(selectedId: string | null, createPos: Vec3) => void>(() => undefined);
+  const vrDeleteRef = useRef<(selectedId: string | null) => void>(() => undefined);
+  const vrUndoRef = useRef<() => void>(() => undefined);
   const applyingRemoteUntil = useRef(0);
   const knownSceneVersion = useRef(0);
   const lastDcSceneAt = useRef(0);
@@ -229,7 +243,8 @@ export function App() {
   }, []);
 
   const enterVR = useCallback(async () => {
-    const result = await editorRef.current?.enterVR();
+    const spawn = sceneRef.current.objects.find((o) => o.kind === "spawn");
+    const result = await editorRef.current?.enterVR(spawn?.pos);
     if (result === "blocked") setVrHelpOpen(true);
   }, []);
 
@@ -328,6 +343,10 @@ export function App() {
         sceneRef.current = next;
         setSceneState(next);
       },
+      onTransformCancel: () => { preDragRef.current = null; },
+      onVrPrimary: (selectedId, createPos) => vrPrimaryRef.current(selectedId, createPos),
+      onVrDelete: (selectedId) => vrDeleteRef.current(selectedId),
+      onVrUndo: () => vrUndoRef.current(),
       onLog: log,
     });
     editorRef.current = editor;
@@ -389,8 +408,9 @@ export function App() {
   }, [blueprintId, isOwner]);
 
   // ---- Actions d'édition (DX Unity) ----
-  const createObject = useCallback((kind: Kind, parentId: string | null = null) => {
+  const createObject = useCallback((kind: Kind, parentId: string | null = null, pos?: Vec3) => {
     const obj = makeObject(kind, sceneRef.current, parentId);
+    if (pos) obj.pos = pos;
     mutate((s) => ({ ...s, objects: [...s.objects, obj] }));
     setSelectedId(obj.id);
     if (parentId) setExpanded((prev) => new Set(prev).add(parentId));
@@ -441,6 +461,16 @@ export function App() {
     setHistoryTick((t) => t + 1);
     log("Redo.");
   }, [setScene, log]);
+
+  // Boutons VR : mêmes actions que le bureau (undo + diffusion multi inclus).
+  vrPrimaryRef.current = (selectedId, createPos) => {
+    if (selectedId && sceneRef.current.objects.some((o) => o.id === selectedId)) duplicateObject(selectedId);
+    else createObject("cube", null, createPos);
+  };
+  vrDeleteRef.current = (selectedId) => {
+    if (selectedId && sceneRef.current.objects.some((o) => o.id === selectedId)) deleteObject(selectedId);
+  };
+  vrUndoRef.current = () => undo();
 
   const saveLocal = useCallback(() => {
     if (!hydratedRef.current) {
@@ -739,6 +769,89 @@ export function App() {
     log("Room quittée. Édition solo.");
   }, [log]);
 
+  // ---- File > New Project… ----
+  const openNewProject = useCallback(() => {
+    setNewProjectName("Nouvelle map VRChat");
+    setNewProjectTemplate("vrchat");
+    setNewProjectStep("form");
+    setNewProjectError("");
+    setNewProjectOpen(true);
+  }, []);
+
+  const submitNewProject = useCallback(async () => {
+    const name = cleanProjectName(newProjectName);
+    if (!name) {
+      setNewProjectError("Donne un nom au projet (lettres, chiffres et espaces ; les caractères interdits dans un nom de fichier sont retirés).");
+      setNewProjectStep("form");
+      return;
+    }
+    if (newProjectStep === "form") {
+      setNewProjectName(name);
+      setNewProjectError("");
+      setNewProjectStep("confirm");
+      return;
+    }
+    setCreatingProject(true);
+    setNewProjectError("");
+    try {
+      // Quitter la room AVANT de remplacer la scène : le nouveau projet ne
+      // doit jamais être diffusé aux autres joueurs de l'ancienne room.
+      const wasInRoom = roomCode;
+      if (wasInRoom || networkRef.current) await leaveRoom();
+      if (playRef.current !== "edit") {
+        editorRef.current?.stopPlay();
+        if (editorRef.current) editorRef.current.physicsStep = null;
+        playSnapshot.current = null;
+        setPlayState("edit");
+        setCenterTab("scene");
+      }
+      const next = newProjectTemplate === "vrchat" ? defaultScene(name) : emptyScene(name);
+      undoStack.current = [];
+      redoStack.current = [];
+      preDragRef.current = null;
+      setHistoryTick((t) => t + 1);
+      velocities.current.clear();
+      knownSceneVersion.current = 0;
+      lastDcSceneAt.current = 0;
+      applyingRemoteUntil.current = 0;
+      setScene(next);
+      setSelectedId(null);
+      setExpanded(new Set());
+      setRenamingId(null);
+      setHierSearch("");
+      setContextMenu(null);
+      setOpenMenu(null);
+      setProjectFolder("Assets");
+      // Nouveau projet = nouveau monde VRChat : l'ancien Blueprint ID ne doit
+      // pas suivre. Les prefabs personnels sont des assets réutilisables :
+      // ils sont conservés.
+      setBlueprintId("");
+      blueprintRef.current = "";
+      if (hydratedRef.current && isOwnerRef.current === true) {
+        const res = await api.saveProject({
+          sceneJson: JSON.stringify(next),
+          prefabsJson: JSON.stringify(prefabsRef.current),
+          blueprintId: "",
+        });
+        if (!res.ok) log(`Nouveau projet créé, mais sauvegarde workspace refusée : ${res.error ?? "erreur inconnue"}`, "warning");
+      }
+      setNewProjectOpen(false);
+      setNotice(`Nouveau projet créé : ${name}`);
+      log(
+        `Nouveau projet « ${name} » créé (modèle ${newProjectTemplate === "vrchat" ? "Map VRChat" : "Vide"}, ${next.objects.length} GameObjects). `
+        + `Sélection, historique undo/redo et Blueprint ID réinitialisés ; ${prefabsRef.current.length} prefab(s) personnel(s) conservé(s).`
+        + (wasInRoom ? ` Room ${wasInRoom} quittée avant le remplacement.` : "")
+        + (isOwnerRef.current === true ? " Projet sauvegardé dans l'espace." : " Session invité : projet conservé dans cette session."),
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setNewProjectError(`Création impossible : ${msg}`);
+      log(`Nouveau projet refusé : ${msg}`, "error");
+    } finally {
+      setCreatingProject(false);
+    }
+  }, [newProjectName, newProjectStep, newProjectTemplate, roomCode, leaveRoom, setScene, log]);
+
   const toggleMic = useCallback(async () => {
     const net = networkRef.current;
     if (!net) { setNotice("Rejoins une room pour activer le vocal."); return; }
@@ -784,6 +897,7 @@ export function App() {
 
   const menus: Record<string, MenuItem[]> = {
     File: [
+      { label: "New Project…", action: openNewProject },
       {
         label: "New Scene",
         action: () => { setScene(defaultScene(), { undo: true }); setSelectedId(null); log("Nouvelle scène SampleScene."); },
@@ -1012,7 +1126,7 @@ export function App() {
           défile horizontalement sur mobile (overflow-x-auto), ce qui clipperait
           un dropdown absolute dans les 30 px de la barre. */}
       <div
-        className="flex items-center gap-0.5 px-2 h-[30px] bg-[var(--header)] border-b border-[var(--border)] flex-none relative z-50 overflow-x-auto"
+        className="flex items-center gap-0.5 px-2 h-[30px] bg-[var(--header)] border-b border-[var(--border)] flex-none relative z-50 overflow-x-auto md:overflow-visible"
         onScroll={() => setOpenMenu(null)}
       >
         {Object.keys(menus).map((name) => (
@@ -1110,7 +1224,7 @@ export function App() {
         <button
           type="button"
           className="btn flex-none"
-          title={vrBlocked ? "VR immersive bloquée dans cette fenêtre intégrée : voir comment l'ouvrir en plein écran" : "Entrer en VR (WebXR immersive-vr)"}
+          title={vrBlocked ? "VR immersive bloquée dans cette fenêtre intégrée : voir comment l'ouvrir en plein écran" : "Entrer en VR (WebXR immersive-vr, manettes Quest : gâchette sélectionne, grip saisit, sticks déplacent)"}
           onClick={() => void enterVR()}
         >
           <Headset size={14} /> <span className="hidden sm:inline">Entrer en VR</span>
@@ -1619,6 +1733,103 @@ export function App() {
         </div>
       )}
 
+      {/* File > New Project… : nom + modèle, puis confirmation explicite */}
+      {newProjectOpen && (
+        <div className="fixed inset-0 z-[70] bg-black/55 flex items-center justify-center p-4" role="dialog" aria-label="Nouveau projet">
+          <form
+            className="bg-[var(--surface)] border border-[var(--border)] rounded-md shadow-2xl w-full max-w-[520px] p-5 max-h-[90dvh] overflow-y-auto text-[13px]"
+            onSubmit={(e) => { e.preventDefault(); void submitNewProject(); }}
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="font-semibold">{newProjectStep === "form" ? "Nouveau projet" : "Confirmer le nouveau projet"}</h2>
+              <button type="button" aria-label="Fermer" disabled={creatingProject} onClick={() => setNewProjectOpen(false)}><X size={16} /></button>
+            </div>
+            {newProjectStep === "form" ? (
+              <>
+                <label className="flex flex-col gap-1 text-xs text-[var(--dim)] mt-4">
+                  Nom du projet
+                  <input
+                    aria-label="Nom du projet"
+                    className="field"
+                    value={newProjectName}
+                    maxLength={64}
+                    autoFocus
+                    onChange={(e) => { setNewProjectName(e.target.value); setNewProjectError(""); }}
+                    placeholder="Nouvelle map VRChat"
+                  />
+                </label>
+                <p className="text-[11.5px] text-[var(--dim)] mt-1.5">
+                  Ce nom devient celui de la scène : il s'affiche dans la Hierarchy et sert pour l'export VRChat
+                  (<span className="mono">{cleanProjectName(newProjectName) || "…"}.unity</span>, zip <span className="mono">{cleanProjectName(newProjectName) || "…"}-VRChat.zip</span>).
+                </p>
+                <fieldset className="mt-4">
+                  <legend className="text-xs text-[var(--dim)]">Modèle de départ</legend>
+                  <label className={`flex gap-2.5 mt-2 p-3 rounded border cursor-pointer ${newProjectTemplate === "vrchat" ? "border-[var(--cyan)] bg-[var(--surface2)]" : "border-[var(--border)]"}`}>
+                    <input
+                      type="radio"
+                      name="new-project-template"
+                      aria-label="Modèle Map VRChat"
+                      checked={newProjectTemplate === "vrchat"}
+                      onChange={() => setNewProjectTemplate("vrchat")}
+                    />
+                    <span>
+                      <span className="font-semibold block">Map VRChat</span>
+                      <span className="text-[var(--dim)]">Scène minimale valide : sol, Spawn Point + VRC Scene Descriptor, lumière, caméra, cube et miroir.</span>
+                    </span>
+                  </label>
+                  <label className={`flex gap-2.5 mt-2 p-3 rounded border cursor-pointer ${newProjectTemplate === "empty" ? "border-[var(--cyan)] bg-[var(--surface2)]" : "border-[var(--border)]"}`}>
+                    <input
+                      type="radio"
+                      name="new-project-template"
+                      aria-label="Modèle Vide"
+                      checked={newProjectTemplate === "empty"}
+                      onChange={() => setNewProjectTemplate("empty")}
+                    />
+                    <span>
+                      <span className="font-semibold block">Vide</span>
+                      <span className="text-[var(--dim)]">Caméra + lumière directionnelle seulement, comme une scène Unity neuve. À toi d'ajouter le spawn et le Scene Descriptor.</span>
+                    </span>
+                  </label>
+                </fieldset>
+                <p className="text-[11.5px] text-[var(--dim)] mt-3">
+                  Tes prefabs personnels ({prefabs.length}) sont conservés : ce sont des assets réutilisables.
+                  Le Blueprint ID, lui, sera réinitialisé (nouveau monde VRChat).
+                </p>
+              </>
+            ) : (
+              <>
+                <p className="text-[var(--dim)] mt-3">
+                  Créer le projet <strong className="text-[var(--text)]">« {cleanProjectName(newProjectName)} »</strong>
+                  {" "}(modèle {newProjectTemplate === "vrchat" ? "Map VRChat" : "Vide"}) remplacera le projet courant :
+                </p>
+                <ul className="list-disc pl-5 text-[var(--dim)] space-y-1.5 mt-2">
+                  <li>La scène actuelle « {scene.name} » ({scene.objects.length} GameObjects) sera remplacée{isOwner === true ? " et le projet sauvegardé dans l'espace sera écrasé" : " dans cette session invité"}.</li>
+                  {roomCode && <li>Tu quitteras d'abord la room <span className="mono">{roomCode}</span> : le nouveau projet ne sera pas diffusé aux autres joueurs.</li>}
+                  {playState !== "edit" && <li>Le mode Play sera arrêté.</li>}
+                  <li>Sélection et historique undo/redo réinitialisés{blueprintId ? " ; Blueprint ID actuel effacé" : ""}.</li>
+                  <li>Tes prefabs personnels ({prefabs.length}) sont conservés.</li>
+                </ul>
+                <p className="text-[var(--dim)] mt-3">
+                  Pour garder le travail actuel, annule et exporte-le d'abord (File &gt; Save As… en JSON, ou Builder pour VRChat).
+                </p>
+              </>
+            )}
+            {newProjectError && (
+              <p className="mt-3 text-red-300 bg-red-950/50 border border-red-900 rounded px-3 py-2" role="alert">{newProjectError}</p>
+            )}
+            <div className="flex flex-wrap justify-end gap-2 mt-5">
+              {newProjectStep === "confirm" && (
+                <button type="button" className="btn" disabled={creatingProject} onClick={() => setNewProjectStep("form")}>Retour</button>
+              )}
+              <button type="button" className="btn" disabled={creatingProject} onClick={() => setNewProjectOpen(false)}>Annuler</button>
+              <button type="submit" className="btn btn-accent" disabled={creatingProject}>
+                {creatingProject ? "Création…" : newProjectStep === "form" ? "Continuer" : "Créer le nouveau projet"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
       {/* Preferences : relais / TURN */}
       {settingsOpen && (
         <div className="fixed inset-0 z-[70] bg-black/55 flex items-center justify-center p-4" role="dialog" aria-label="Preferences">
@@ -1734,13 +1945,26 @@ export function App() {
                 </div>
               ))}
             </div>
+            <h3 className="font-semibold mt-4">Contrôles VR (manettes Quest)</h3>
+            <div className="grid grid-cols-[150px_1fr] gap-y-1.5 mt-2">
+              {VR_CONTROL_LINES.map(([k, v]) => (
+                <div key={k} className="contents">
+                  <span className="mono text-[var(--cyan)]">{k}</span>
+                  <span className="text-[var(--dim)]">{v}</span>
+                </div>
+              ))}
+            </div>
+            <p className="text-[var(--dim)] mt-2">
+              La même aide s'affiche dans le casque au démarrage de la session VR. La sélection et la saisie au grip
+              sont synchronisées avec l'Inspector, l'undo et le multi, comme l'édition bureau.
+            </p>
             <h3 className="font-semibold mt-4">Limites honnêtes</h3>
             <ul className="list-disc pl-5 text-[var(--dim)] space-y-1 mt-1">
               <li>Référence du projet : {UNITY_REFERENCE_LABEL} (versions supportées par VRChat / Creator Companion, pas Unity 6). L'export zip porte ProjectSettings/ProjectVersion.txt aligné dessus.</li>
               <li>Ce n'est pas tout Unity : primitives, lumières, caméra, colliders, rigidbody, prefabs. Pas de scripts C#, d'Animator, de terrain sculpté ni de meshes importés.</li>
               <li>Export VRChat : scène .unity YAML (Force Text) + .meta + matériaux + README. Les composants VRChat (VRC_SceneDescriptor, Udon, pickups…) s'ajoutent dans Unity via le SDK Worlds ; seul un placeholder documenté marque le spawn. Build &amp; Publish obligatoirement dans Unity.</li>
               <li>Multi : mesh P2P WebRTC, ~8 joueurs max. Sans TURN, certains NAT stricts bloquent le P2P direct (présence et scène restent synchronisées via le serveur, le vocal peut échouer).</li>
-              <li>WebXR : bouton « Entrer en VR » si le navigateur/casque supporte immersive-vr. Dans une fenêtre intégrée sans permission WebXR, l'entrée VR est bloquée par le navigateur : ouvre l'espace en plein écran dans le navigateur du casque pour l'activer, sinon bureau complet.</li>
+              <li>WebXR : bouton « Entrer en VR » si le navigateur/casque supporte immersive-vr, avec les deux manettes (rayons, sélection, saisie au grip, déplacement aux sticks). Dans une fenêtre intégrée sans permission WebXR, l'entrée VR est bloquée par le navigateur : ouvre l'espace en plein écran dans le navigateur du casque pour l'activer, sinon bureau complet.</li>
               <li>Import .unity : YAML texte uniquement ; un .unity binaire est refusé avec explication.</li>
             </ul>
           </div>

@@ -134,15 +134,40 @@ export function makeObject(kind: Kind, scene: SceneData, parentId: string | null
   };
 }
 
-export function defaultScene(): SceneData {
-  const empty: SceneData = { name: "SampleScene", objects: [] };
+// Nom de projet utilisable partout : affichage, nom de scène, fichiers de
+// l'export VRChat (zip, .unity, .json). Les caractères interdits dans un nom
+// de fichier deviennent des espaces ; un nom vide après nettoyage est refusé
+// par l'UI.
+export function cleanProjectName(raw: string): string {
+  return raw
+    .replace(/[\\/:*?"<>|\u0000-\u001f]/g, " ")
+    .replace(/\s+/g, " ")
+    .replace(/^[.\s]+|[.\s]+$/g, "")
+    .slice(0, 64)
+    .trim();
+}
+
+// Modèle « Map VRChat » : scène minimale valide (sol, spawn + Scene
+// Descriptor, lumière, caméra, cube, miroir), nommée d'après le projet.
+export function defaultScene(name = "SampleScene"): SceneData {
+  const empty: SceneData = { name, objects: [] };
   const cam = makeObject("camera", empty);
   const light = makeObject("dirLight", empty);
   const ground = makeObject("plane", empty); ground.name = "Ground";
   const cube = makeObject("cube", empty); cube.pos = [0, 0.5, 2];
   const spawn = makeObject("spawn", empty); spawn.pos = [0, 0, -2];
   const mirror = makeObject("mirror", empty);
-  return { name: "SampleScene", objects: [cam, light, ground, cube, spawn, mirror] };
+  return { name, objects: [cam, light, ground, cube, spawn, mirror] };
+}
+
+// Modèle « Vide » : caméra + lumière directionnelle seulement, comme une
+// scène Unity neuve. Les validations VRChat signaleront le spawn/descriptor
+// manquants jusqu'à leur ajout.
+export function emptyScene(name = "EmptyScene"): SceneData {
+  const empty: SceneData = { name, objects: [] };
+  const cam = makeObject("camera", empty);
+  const light = makeObject("dirLight", empty);
+  return { name, objects: [cam, light] };
 }
 
 export function descendants(scene: SceneData, id: string): string[] {

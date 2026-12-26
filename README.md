@@ -21,6 +21,12 @@ Version de référence, celle supportée par VRChat via le Creator Companion
 - **Disposition Unity** : menus File / Edit / Assets / GameObject / Component /
   Window / Help, Hierarchy à gauche, Scene/Game au centre, Inspector à
   droite, Project/Console en bas, panneau VRChat SDK et Room & Vocal.
+- **Nouveau projet** : File > New Project… (nom + modèle « Map VRChat »
+  minimale valide ou « Vide » caméra + lumière), avec confirmation explicite
+  avant remplacement : sortie propre de la room en cours, sélection et
+  historique undo/redo réinitialisés, Blueprint ID effacé, prefabs personnels
+  conservés, sauvegarde workspace mise à jour pour le propriétaire. Le nom du
+  projet nomme la scène et l'export VRChat (`.unity`, zip).
 - **Édition de scène** : GameObjects (primitives, lumières, caméra, spawn,
   miroir, écran vidéo, portail, piédestal d'avatar, chaise…), Transform,
   matériaux (couleur, roughness, metalness), colliders, Rigidbody, tags et
@@ -43,10 +49,22 @@ Version de référence, celle supportée par VRChat via le Creator Companion
   `ProjectSettings/ProjectVersion.txt` (`m_EditorVersion: 2022.3.22f1`) et un
   README d'import pas à pas pour un projet Worlds créé via le Creator
   Companion. Réimport possible depuis un export `.unity` texte ou JSON.
-- **WebXR** : bouton « Entrer en VR » (session `immersive-vr`). Attention :
-  dans une iframe sans permission `xr`, le navigateur refuse l'entrée VR ;
-  l'éditeur affiche alors le message en français **et** l'erreur brute, et il
-  faut ouvrir la page en pleine page dans le navigateur du casque.
+- **WebXR** : bouton « Entrer en VR » (session `immersive-vr`, `local-floor`)
+  avec les **deux manettes Quest** : modèles en main (GAUCHE cyan / DROITE
+  orange), rayons de pointage et point d'impact, **gâchette** pour
+  sélectionner l'objet pointé (vide = désélectionner), **grip maintenu** pour
+  saisir et déplacer l'objet avec la main, **stick gauche** pour se déplacer
+  dans la map selon le regard, **stick droit** ←/→ pour la rotation crantée
+  de 30° (snap turn) et ↑/↓ pour monter/descendre, **A/X** pour dupliquer la
+  sélection ou créer un cube devant soi, **B/Y** pour supprimer la sélection,
+  **clic stick gauche** pour undo, **clic stick droit** pour afficher/masquer
+  l'aide. L'aide s'affiche dans le casque au démarrage de la session (et dans
+  Help bureau + Console). Sélection, saisie, création et suppression sont
+  synchronisées avec l'Inspector, l'undo et le multi ; la présence envoyée aux
+  autres joueurs suit la tête réelle dans la map. Attention : dans une iframe
+  sans permission `xr`, le navigateur refuse l'entrée VR ; l'éditeur affiche
+  alors le message en français **et** l'erreur brute, et il faut ouvrir la
+  page en pleine page dans le navigateur du casque.
 
 ## Multi-joueurs
 
