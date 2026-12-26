@@ -1,0 +1,40 @@
+# PostgreSQL local pour le serveur auto-hébergé — OPTIONNEL.
+#
+# Si tu as déjà un PostgreSQL, ignore ce fichier et renseigne simplement
+# DATABASE_URL dans .env. Sinon :
+#
+#     docker compose up -d
+#
+# lance la base (données persistées dans le volume unity-vrc-webxr-pgdata),
+# puis la commande Node unique côté app, front + back sur un seul port :
+#
+#     node server/standalone.mjs
+#
+# Les valeurs ci-dessous sont des valeurs de DÉVELOPPEMENT local : le
+# mot de passe par défaut « unity_vrc » est pour le LOCAL uniquement,
+# change-le (POSTGRES_PASSWORD dans .env, et DATABASE_URL en cohérence)
+# avant tout usage exposé,
+# et garde DATABASE_URL cohérente avec elles. Exemple cohérent par défaut :
+#   DATABASE_URL=postgres://unity_vrc:unity_vrc@localhost:5432/unity_vrc_webxr
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: unity-vrc-webxr-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-unity_vrc}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-unity_vrc}
+      POSTGRES_DB: ${POSTGRES_DB:-unity_vrc_webxr}
+    ports:
+      # Local uniquement : la base n'a pas à être joignable depuis le réseau.
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - unity-vrc-webxr-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-unity_vrc} -d ${POSTGRES_DB:-unity_vrc_webxr}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  unity-vrc-webxr-pgdata:

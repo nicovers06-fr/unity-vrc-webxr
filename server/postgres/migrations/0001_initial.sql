@@ -1,0 +1,13 @@
+-- Migration PostgreSQL 0001 — miroir de drizzle/0001_initial.sql (SQLite).
+--
+-- Deux systèmes de migrations parallèles, même numérotation, même
+-- intention : drizzle/*.sql pour l'espace Muse (SQLite intégré),
+-- server/postgres/migrations/*.sql pour le serveur auto-hébergé
+-- (PostgreSQL). Tout changement de schéma = une migration dans CHAQUE
+-- système, même numéro. Jamais un seul des deux.
+--
+-- Côté SQLite, 0001 créait les tables d'échafaudage entries/entry_details,
+-- supprimées dès 0002. Côté PostgreSQL, on ne les crée pas : cette
+-- migration est donc volontairement vide, elle garde juste la
+-- correspondance des numéros entre les deux systèmes.
+SELECT 1;

@@ -77,35 +77,195 @@ client/                  Frontend React + Three.js (éditeur, WebXR)
   src/network.ts         Mesh WebRTC P2P (DataChannel + vocal), signalisation
   src/api.ts             Client RPC typé vers les actions serveur
 server/
+  standalone.mjs         Serveur auto-hébergé : FRONT + BACK, une commande
+                         Node, un seul port (front statique, POST /actions,
+                         relais WebSocket /relay, /health) + PostgreSQL
+  test-standalone.mjs    Test du serveur unique (dégradé sans base, bout
+                         en bout complet avec TEST_DATABASE_URL)
   src/actions.ts         Actions serveur : rooms, signalisation intégrée,
                          snapshot de scène, projet et préférences du
                          propriétaire
   src/schema.ts          Schéma Drizzle (SQLite) : rooms, peers, signals,
                          workspace_state
-  websocket-relay/       Relais WebSocket de signalisation autonome
-                         (Node >= 18, zéro dépendance)
-drizzle/                 Migrations SQL de la base intégrée
+  postgres/migrations/   Migrations PostgreSQL du standalone, miroir
+                         numéroté des migrations SQLite de drizzle/
+  websocket-relay/       Relais WebSocket de signalisation (logique partagée
+                         relay.mjs ; lanceur autonome server.mjs, Node >= 18,
+                         zéro dépendance)
+drizzle/                 Migrations SQLite de la base intégrée de l'espace
+docker-compose.yml       PostgreSQL local optionnel (volume persistant)
 space.json               Métadonnées de l'espace Muse d'origine
 ```
 
 Deux modes de signalisation, au choix dans les préférences :
 
-1. **Intégrée (défaut)** : boîte aux lettres via les actions serveur
-   (`createRoom`, `joinRoom`, `heartbeat`, `postSignal`, `pollSignals`,
-   `saveScene`, `getScene`, `leaveRoom`). Le multi fonctionne dès
-   l'ouverture, sans rien héberger.
-2. **Relais WebSocket externe** : si une URL `wss://…` est configurée, la
-   signalisation passe par le relais de `server/websocket-relay/`. Utile pour
-   héberger la signalisation sur son propre serveur.
+1. **Intégrée (défaut dans l'espace)** : boîte aux lettres via les actions
+   serveur (`createRoom`, `joinRoom`, `heartbeat`, `postSignal`,
+   `pollSignals`, `saveScene`, `getScene`, `leaveRoom`). Le multi
+   fonctionne dès l'ouverture, sans rien héberger.
+2. **Relais WebSocket** : si une URL `wss://…` est configurée, la
+   signalisation passe par ce relais. En auto-hébergé, aucune URL à
+   configurer : l'éditeur utilise automatiquement le relais `/relay` du
+   même serveur, sur le même port.
 
 Le projet solo (scène, prefabs, Blueprint ID) et les préférences (pseudo,
-couleur, URL du relais, TURN) sont stockés dans la base intégrée de
-l'espace, réservés au propriétaire : un invité du lien public part de la
-scène par défaut et conserve son travail via export ou room par code.
+couleur, URL du relais, TURN) sont réservés au propriétaire : dans
+l'espace Muse, ils vivent dans sa base SQLite intégrée ; en auto-hébergé,
+dans la table `workspace_state` de PostgreSQL, accessible uniquement en
+loopback direct (voir plus bas). Un invité part de la scène par défaut et
+conserve son travail via export ou room par code.
 
-## Lancer le relais WebSocket
+## Auto-hébergement : front + back, une commande Node, un seul port
 
-Le relais est autonome : Node >= 18, aucune dépendance à installer.
+Oui : le **front** (l'éditeur) et le **back** complet (API des rooms,
+signalisation, relais WebSocket) se lancent avec **une seule commande
+Node, sur un seul port** :
+
+```bash
+node server/standalone.mjs
+# équivalent : npm start   /   bun run start
+```
+
+Sur ce même port (`PORT`, défaut `18765` ; `HOST`, défaut `127.0.0.1`) :
+
+| Route | Rôle |
+|---|---|
+| `GET /` | le front : l'éditeur buildé (`client/dist`), en statique |
+| `POST /actions` | le back : API des actions serveur, compatible avec le client existant (`{action, args}` → `{data}`) — rooms, signalisation intégrée, snapshot de scène, projet + préférences du propriétaire local |
+| `WS /relay` | le relais WebSocket de signalisation WebRTC (même logique partagée que `server/websocket-relay/relay.mjs`, pas une copie divergente) |
+| `GET /health` | santé : front buildé ou non, état de la base, relais |
+
+URL locale par défaut : <http://127.0.0.1:18765/>.
+
+### Prérequis, une seule fois (ensuite la commande unique suffit)
+
+Noir sur blanc : la commande unique suppose les dépendances installées et
+le front buildé **une première fois**. À la racine du repo :
+
+```bash
+bun install            # ou : npm install   (installe aussi le pilote pg)
+bun run build:client   # build du front dans client/dist
+cp .env.example .env   # puis renseigne DATABASE_URL (voir ci-dessous)
+node server/standalone.mjs
+```
+
+Si `client/dist` est absent au démarrage, le serveur tente le build
+automatiquement quand `bun` et `node_modules` sont présents ; sinon il
+sert à `/` une page d'instructions claire pendant que le back (actions,
+relais, `/health`) fonctionne déjà. Après ce premier build, chaque
+démarrage est bien la seule commande `node server/standalone.mjs`.
+
+### Base de données : PostgreSQL en auto-hébergé, SQLite dans l'espace
+
+- **Espace Muse hébergé : SQLite intégré** (Drizzle, `server/src/schema.ts`,
+  migrations `drizzle/*.sql`). Un stockage externe y bloquerait la
+  publication du lien public, donc l'espace ne parle à aucun PostgreSQL.
+- **Serveur auto-hébergé : PostgreSQL**, via `DATABASE_URL` (obligatoire
+  pour le back rooms/workspace, documentée dans
+  [`.env.example`](.env.example) — jamais de vrai secret commité).
+  Format type :
+  `postgres://utilisateur:motdepasse@localhost:5432/unity_vrc_webxr`
+  (utilisateur, mot de passe, hôte, port 5432, nom de la base ; caractères
+  spéciaux du mot de passe encodés en `%XX`, base distante TLS :
+  `?sslmode=require` — détails et exemples dans `.env.example`).
+  Pilote `pg`, déclaré dans `package.json`. L'espace Muse hébergé, lui,
+  n'utilise pas ce `.env`.
+
+Même modèle de données des deux côtés : `rooms`, `peers`, `signals`,
+`workspace_state`. Et donc **deux systèmes de migrations parallèles**,
+même numérotation, même intention :
+
+- `drizzle/0001…0003_*.sql` — SQLite, espace Muse (mécanisme de la
+  plateforme, inchangé) ;
+- `server/postgres/migrations/0001…0003_*.sql` — PostgreSQL, appliquées
+  automatiquement au démarrage du standalone, chacune dans sa
+  transaction, suivies dans la table `_migrations`.
+
+Règle de maintenance schéma, équivalent de la règle espace + repo :
+**tout changement de schéma = une migration dans CHAQUE système, même
+numéro, même intention ; jamais un seul des deux.** La parité
+tables/colonnes des deux jeux est vérifiée par
+`node server/test-standalone.mjs`.
+
+Pas de PostgreSQL sous la main ? Le [`docker-compose.yml`](docker-compose.yml)
+fourni lance une base locale (volume persistant, port publié en
+`127.0.0.1` uniquement), sans l'imposer — la commande Node reste unique
+côté app :
+
+```bash
+docker compose up -d   # PostgreSQL local (optionnel)
+node server/standalone.mjs
+```
+
+Avec ce compose, l'exemple cohérent par défaut dans `.env` est
+`DATABASE_URL=postgres://unity_vrc:unity_vrc@localhost:5432/unity_vrc_webxr`.
+Le mot de passe `unity_vrc` est un mot de passe par défaut pour le
+**local uniquement** : change-le (dans `DATABASE_URL` et
+`POSTGRES_PASSWORD`, en gardant les deux cohérents) avant toute
+exposition.
+
+Sans `DATABASE_URL`, ou base injoignable, le serveur démarre en **mode
+dégradé clair** : front, relais `/relay` et `/health` répondent (avec
+`database: "absent"` ou `"erreur"`, sans jamais exposer le mot de passe),
+l'éditeur s'ouvre en solo invité, et les actions rooms renvoient une
+erreur explicite en français. Dès que la base répond, les actions
+repartent sans redémarrage.
+
+### Propriétaire / invité en auto-hébergé
+
+Hors espace Muse, il n'y a pas d'identité Muse. Le workspace (projet
+solo, pseudo, relais, **identifiants TURN**) n'est lisible et modifiable
+que depuis la machine elle-même : requête **loopback directe**
+(`127.0.0.1`/`::1`) **sans** en-tête `X-Forwarded-For`. Tout visiteur
+distant ou passant par un reverse-proxy est un **invité** : scène par
+défaut, rooms par code, et jamais les préférences ni les identifiants
+TURN du propriétaire. Ouvre donc l'éditeur en local pour ton projet, et
+partage l'URL publique pour inviter des joueurs dans tes rooms.
+
+### Exposer en public / ouvrir dans un Quest
+
+Par défaut le serveur écoute en `127.0.0.1`. Pour l'ouvrir en pleine page
+dans le navigateur d'un Quest (VR immersive WebXR) ou inviter des joueurs
+distants, mets-le derrière un reverse-proxy TLS : un navigateur en HTTPS
+refuse un `ws://` en clair, et WebXR exige un contexte sécurisé. Le
+proxy doit transmettre HTTP **et** l'upgrade WebSocket de `/relay` sur le
+même port, par exemple nginx :
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:18765;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_set_header X-Forwarded-For $remote_addr;
+}
+```
+
+L'éditeur détecte le mode auto-hébergé et utilise automatiquement
+`wss://ton-domaine/relay` (même origine, même port) si aucune URL de
+relais n'est configurée dans Edit > Preferences. Le `X-Forwarded-For`
+est important : c'est lui qui fait des visiteurs distants des invités
+(sans accès au workspace/TURN), pendant que ton accès loopback direct
+reste propriétaire.
+
+### Tester
+
+```bash
+node server/test-standalone.mjs   # parité des migrations + mode dégradé
+                                  # sans base + front/relais sur un port
+TEST_DATABASE_URL=postgres://unity_vrc:unity_vrc@localhost:5432/unity_vrc_webxr \
+  node server/test-standalone.mjs # + bout en bout complet contre ton
+                                  # PostgreSQL (ou celui du docker-compose)
+```
+
+Les tests demandent Node >= 22 (WebSocket/fetch globaux côté test) ; le
+serveur lui-même tourne sous Node >= 18.
+
+## Lancer le relais WebSocket seul
+
+Le relais reste aussi lançable seul, comme avant (hébergement du seul
+relais derrière un reverse-proxy, service systemd) : Node >= 18, zéro
+dépendance, logique partagée avec le standalone via `relay.mjs`.
 
 ```bash
 node server/websocket-relay/server.mjs
@@ -115,16 +275,19 @@ node server/websocket-relay/test.mjs   # test bout en bout
 ```
 
 Configuration : copie [`.env.example`](.env.example) en `.env` et remplis
-les valeurs. Seules `PORT` et `HOST` (du relais) sont lues par le code ;
-l'URL du relais public et le TURN sont des préférences dans l'éditeur
-(Edit > Preferences), pas des variables d'environnement — le modèle
-l'explique en commentaire. Le `.env` réel ne doit jamais être commité
-(il est ignoré par `.gitignore`, contrairement à `.env.example`).
+les valeurs — `PORT`/`HOST` pour le serveur unique comme pour le relais
+seul, `DATABASE_URL` pour le back auto-hébergé, `POSTGRES_*` pour le
+docker-compose optionnel. Le `.env` est chargé automatiquement par les
+serveurs (sans écraser l'environnement déjà défini) et ne doit jamais
+être commité (il est ignoré par `.gitignore`, contrairement à
+`.env.example`). L'URL du relais public et le TURN restent des
+préférences dans l'éditeur (Edit > Preferences), pas des variables
+d'environnement.
 
-- Écoute par défaut : `ws://127.0.0.1:18765` (`PORT` / `HOST` modifiables).
-- Pour un usage public, héberge-le derrière un reverse-proxy TLS et
-  renseigne l'URL `wss://ton-domaine/…` dans l'éditeur (un navigateur en
-  HTTPS refuse un `ws://` en clair). Exemple nginx dans
+- Écoute par défaut : `127.0.0.1:18765` (`PORT` / `HOST` modifiables).
+- Pour un usage public du relais seul, héberge-le derrière un
+  reverse-proxy TLS et renseigne l'URL `wss://ton-domaine/…` dans
+  l'éditeur. Exemple nginx dans
   [`server/websocket-relay/README.md`](server/websocket-relay/README.md).
 - `server/websocket-relay/install.sh` l'installe en service systemd
   (`Restart=always`, redémarrage automatique) sur une machine Linux.
@@ -134,38 +297,44 @@ l'explique en commentaire. Le `.env` réel ne doit jamais être commité
 Authentification dans le **premier message**, jamais dans l'URL :
 
 ```json
-→ {"type":"join","room":"map-42","code":"XXXXXX","pseudo":"Nico"}
+→ {"type":"join","room":"MAP-XXXX-XXXX","code":"MAP-XXXX-XXXX","pseudo":"Nico","peerId":"peer-…","color":"#ff7a1a"}
 ← {"type":"welcome","peerId":"…","peers":[{"peerId":"…","pseudo":"Ruby"}]}
+← {"type":"peers","peers":[{"id":"…","pseudo":"Ruby","color":"#2dd4ee","pos":[0,1.6,4],"yaw":0,"mic":false}]}
 ← {"type":"peer-joined","peerId":"…","pseudo":"…"}
 ← {"type":"peer-left","peerId":"…","pseudo":"…"}
-→ {"type":"signal","to":"<peerId>","data":{"kind":"offer|answer|ice",…}}
-← {"type":"signal","from":"<peerId>","pseudo":"…","data":{…}}
-→ {"type":"broadcast","data":{…}}
-← {"type":"broadcast","from":"<peerId>","pseudo":"…","data":{…}}
+→ {"type":"signal","to":"<peerId>","payload":{"kind":"sdp|ice",…}}
+← {"type":"signal","from":"<peerId>","pseudo":"…","payload":{…}}
+→ {"type":"broadcast","payload":{…}}
+← {"type":"broadcast","from":"<peerId>","pseudo":"…","payload":{…}}
 → {"type":"ping","t":123}
 ← {"type":"pong","t":123}
 ```
 
+`peerId`/`color` sont optionnels au join (sans eux, le relais génère un
+`peerId`) ; l'ancien champ `data` reste accepté à la place de `payload`.
 La room n'existe que pour qui connaît `room` + `code` (clé
 `sha256(room:code)`) : un mauvais code tombe dans une room vide isolée.
-8 joueurs max par room, messages de 64 Kio max, `GET /health` pour la santé.
+8 joueurs max par room, messages de 128 Kio max, `GET /health` pour la
+santé.
 
 ## L'éditeur lui-même
 
-Ce code est celui d'un **espace Muse** (TypeScript) : le frontend React et
-les actions serveur tournent sur la plateforme Muse, via le SDK
-`@hatch/space-sdk` (voir `space.json`). Les versions des dépendances dans
-`package.json` sont celles utilisées par l'espace ; le lockfile de la
-plateforme n'est pas inclus car il référence des chemins locaux.
+Ce code est celui d'un **espace Muse** (TypeScript) : dans l'espace, le
+frontend React et les actions serveur tournent sur la plateforme Muse,
+via le SDK `@hatch/space-sdk` (voir `space.json`), avec sa base SQLite
+intégrée. Le même code se lance aussi **en auto-hébergé** hors plateforme
+(front + back, une commande Node, un seul port, PostgreSQL) : voir la
+section « Auto-hébergement » ci-dessus. Les versions des dépendances dans
+`package.json` sont celles utilisées par l'espace, plus `pg` pour le
+standalone ; le lockfile de la plateforme n'est pas inclus car il
+référence des chemins locaux.
 
 ```bash
 bun install
 bun run typecheck
 bun run build        # build client + serveur (nécessite le SDK de la plateforme)
+node server/standalone.mjs   # auto-hébergé : front + back, un seul port
 ```
-
-Le relais WebSocket, lui, se lance et se teste de façon totalement autonome
-avec Node, sans la plateforme.
 
 ## Limites honnêtes
 
@@ -184,10 +353,16 @@ avec Node, sans la plateforme.
 
 Règle du projet : **toute évolution met à jour les deux**, l'espace Muse
 (qui fait tourner l'éditeur) **et** ce repo GitHub (qui en publie le code
-source complet et le relais WebSocket). Ni l'un ni l'autre ne doit prendre de
-l'avance : chaque nouvelle demande sur ce projet se termine par la mise à
-jour de l'espace, la ré-exportation du code dans ce repo, et la vérification
-du résultat sur GitHub.
+source complet, le serveur auto-hébergé et le relais WebSocket). Ni l'un ni
+l'autre ne doit prendre de l'avance : chaque nouvelle demande sur ce projet
+se termine par la mise à jour de l'espace, la ré-exportation du code dans
+ce repo, et la vérification du résultat sur GitHub.
+
+Équivalent côté schéma, avec les deux bases (SQLite intégré dans l'espace,
+PostgreSQL en auto-hébergé) : **tout changement de schéma = une migration
+dans chaque système, même numéro, même intention** — `drizzle/NNNN_*.sql`
+et `server/postgres/migrations/NNNN_*.sql`. Jamais un seul des deux. La
+parité tables/colonnes est contrôlée par `node server/test-standalone.mjs`.
 
 ## Licence
 

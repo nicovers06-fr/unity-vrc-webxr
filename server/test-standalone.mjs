@@ -1,0 +1,217 @@
+// Test du serveur auto-hébergé : FRONT + BACK sur UN port, base PostgreSQL.
+//
+//   node server/test-standalone.mjs
+//
+// Sans PostgreSQL disponible, le test vérifie le mode dégradé honnête :
+//   1. DATABASE_URL absent  -> /health database:"absent", front servi,
+//      loadWorkspace invité, createRoom = erreur claire en français (503),
+//      relais WebSocket /relay fonctionnel, le tout sur le même port.
+//   2. DATABASE_URL invalide -> /health database:"erreur" sans jamais
+//      exposer le mot de passe, front toujours servi.
+// Avec un vrai PostgreSQL (le tien, ou `docker compose up -d`) :
+//
+//   TEST_DATABASE_URL=postgres://unity_vrc:unity_vrc@localhost:5432/unity_vrc_webxr \
+//     node server/test-standalone.mjs
+//
+// ajoute le bout en bout complet : createRoom/joinRoom/heartbeat/
+// postSignal/pollSignals/saveScene/getScene, workspace propriétaire local
+// vs invité via reverse-proxy (TURN jamais exposé).
+// Nécessite Node >= 22 (WebSocket + fetch globaux côté test) ; le serveur
+// lui-même tourne sous Node >= 18 (+ pilote pg installé).
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+const PORT = 18798;
+const BASE = `http://127.0.0.1:${PORT}`;
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+let failed = false;
+const check = (name, cond, extra = '') => {
+  console.log(`${cond ? 'OK ' : 'ÉCHEC'} ${name}${extra ? ` — ${extra}` : ''}`);
+  if (!cond) failed = true;
+};
+
+function startServer(extraEnv) {
+  const env = { ...process.env, PORT: String(PORT), HOST: '127.0.0.1', ...extraEnv };
+  if (!('DATABASE_URL' in extraEnv)) delete env.DATABASE_URL;
+  const srv = spawn(process.execPath, ['server/standalone.mjs'], {
+    cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  srv.log = '';
+  srv.stdout.on('data', (d) => { srv.log += d; });
+  srv.stderr.on('data', (d) => { srv.log += d; });
+  return srv;
+}
+async function waitHealth(srv) {
+  for (let i = 0; i < 80; i++) {
+    try { return await (await fetch(`${BASE}/health`)).json(); } catch { await wait(400); }
+  }
+  throw new Error('serveur injoignable\n' + srv.log);
+}
+async function actionRaw(name, args, headers = {}) {
+  const res = await fetch(`${BASE}/actions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', ...headers },
+    body: JSON.stringify({ action: name, args }),
+  });
+  return { status: res.status, body: await res.json() };
+}
+async function action(name, args, headers = {}) {
+  const { status, body } = await actionRaw(name, args, headers);
+  if (status !== 200 || body.error) throw new Error(`${name}: HTTP ${status} ${body.error ?? ''}`);
+  return body.data;
+}
+function wsClient() {
+  const ws = new WebSocket(`ws://127.0.0.1:${PORT}/relay`);
+  const queue = [], waiters = [];
+  ws.addEventListener('message', (e) => {
+    const m = JSON.parse(e.data);
+    (waiters.shift() ?? ((x) => queue.push(x)))(m);
+  });
+  const next = () => (queue.length ? Promise.resolve(queue.shift()) : new Promise((r) => waiters.push(r)));
+  return {
+    ws,
+    nextOfType: async (type) => { for (;;) { const m = await next(); if (m.type === type) return m; } },
+    send: (o) => ws.send(JSON.stringify(o)),
+    open: () => new Promise((res, rej) => { ws.addEventListener('open', res); ws.addEventListener('error', rej); }),
+  };
+}
+async function checkFront(health) {
+  const res = await fetch(`${BASE}/`);
+  const html = await res.text();
+  if (health.front) {
+    check('GET / sert le front buildé (éditeur)', res.status === 200
+      && html.includes('Éditeur de map Unity WebXR VRChat'));
+    const asset = html.match(/(?:src|href)="(\.\/assets\/[^"]+|\/assets\/[^"]+)"/)?.[1];
+    if (asset) {
+      const assetRes = await fetch(new URL(asset, `${BASE}/`));
+      check('asset du front servi sur le même port', assetRes.status === 200, asset);
+    }
+  } else {
+    check('GET / sans dist sert les instructions de build', res.status === 503
+      && html.includes('bun run build:client'));
+  }
+}
+async function checkRelay(code) {
+  const a = wsClient(), b = wsClient();
+  await Promise.all([a.open(), b.open()]);
+  a.send({ type: 'join', room: code, code, pseudo: 'Nico', peerId: 'peer-aaaa', color: '#ff7a1a' });
+  const wa = await a.nextOfType('welcome');
+  check('WS /relay join A (peerId respecté)', wa.peerId === 'peer-aaaa');
+  b.send({ type: 'join', room: code, code, pseudo: 'Ruby', peerId: 'peer-bbbb', color: '#2dd4ee' });
+  const peersMsg = await b.nextOfType('peers');
+  check('WS /relay liste peers format éditeur', peersMsg.peers.length === 2
+    && peersMsg.peers.some((p) => p.id === 'peer-aaaa' && p.pseudo === 'Nico'));
+  a.send({ type: 'signal', room: code, from: 'peer-aaaa', to: 'peer-bbbb', payload: { kind: 'sdp', sdp: 'fake-offer' } });
+  const sig = await b.nextOfType('signal');
+  check('WS /relay signal A -> B (payload)', sig.from === 'peer-aaaa' && sig.payload.sdp === 'fake-offer');
+  a.ws.close(); b.ws.close();
+}
+
+// Parité des deux systèmes de migrations parallèles : SQLite (drizzle/,
+// espace Muse) et PostgreSQL (server/postgres/migrations/, standalone),
+// même numérotation. On rejoue les CREATE/DROP TABLE des deux jeux et on
+// compare les tables et colonnes finales.
+function finalSchema(dir) {
+  const tables = new Map();
+  const files = fs.readdirSync(dir).filter((f) => /^\d{4}_.+\.sql$/.test(f)).sort();
+  for (const file of files) {
+    const sql = fs.readFileSync(path.join(dir, file), 'utf8')
+      .replace(/--.*$/gm, '')
+      .replace(/-->\s*statement-breakpoint/g, '');
+    for (const m of sql.matchAll(/CREATE TABLE(?:\s+IF NOT EXISTS)?\s+(\w+)\s*\(([\s\S]*?)\);/g)) {
+      const columns = m[2].split('\n')
+        .map((line) => line.trim().replace(/,$/, ''))
+        .filter(Boolean)
+        .map((line) => line.split(/\s+/)[0])
+        .filter((name) => !/^(PRIMARY|FOREIGN|UNIQUE|CHECK|CONSTRAINT)$/i.test(name));
+      tables.set(m[1], columns);
+    }
+    for (const m of sql.matchAll(/DROP TABLE(?:\s+IF EXISTS)?\s+(\w+)\s*;/g)) tables.delete(m[1]);
+  }
+  return { files, tables };
+}
+const sqlite = finalSchema(path.join(root, 'drizzle'));
+const postgres = finalSchema(path.join(root, 'server', 'postgres', 'migrations'));
+check('migrations parallèles : même numérotation SQLite/PostgreSQL',
+  JSON.stringify(sqlite.files.map((f) => f.slice(0, 4)))
+    === JSON.stringify(postgres.files.map((f) => f.slice(0, 4))),
+  `sqlite ${sqlite.files.join(', ')} | postgres ${postgres.files.join(', ')}`);
+for (const table of ['rooms', 'peers', 'signals', 'workspace_state']) {
+  check(`parité table ${table} (colonnes identiques)`,
+    JSON.stringify(sqlite.tables.get(table)) === JSON.stringify(postgres.tables.get(table)),
+    `sqlite [${sqlite.tables.get(table)}] | postgres [${postgres.tables.get(table)}]`);
+}
+check('parité complète : aucun écart de tables',
+  JSON.stringify([...sqlite.tables.keys()].sort()) === JSON.stringify([...postgres.tables.keys()].sort()));
+
+try {
+  // --- 1. Sans DATABASE_URL : dégradé clair, front + relais actifs.
+  let srv = startServer({});
+  let health = await waitHealth(srv);
+  check('sans DATABASE_URL : /health database absent', health.ok === true && health.database === 'absent',
+    JSON.stringify(health));
+  await checkFront(health);
+  const wsGuest = await action('loadWorkspace', {});
+  check('sans base : loadWorkspace invité standalone (éditeur ouvrable en solo)',
+    wsGuest.isOwner === false && wsGuest.standalone === true);
+  const noDb = await actionRaw('createRoom', { pseudo: 'Nico', peerId: 'peer-aaaa', color: '#ff7a1a', sceneJson: '{}' });
+  check('sans base : createRoom = 503 erreur claire en français',
+    noDb.status === 503 && /DATABASE_URL/.test(noDb.body.error ?? ''), noDb.body.error);
+  await checkRelay('MAP-TEST-0001');
+  srv.kill('SIGTERM'); await wait(500);
+
+  // --- 2. DATABASE_URL invalide : erreur sans fuite de mot de passe.
+  srv = startServer({ DATABASE_URL: 'postgres://user:motdepasse-secret@127.0.0.1:1/unity_vrc_webxr' });
+  health = await waitHealth(srv);
+  for (let i = 0; i < 25 && health.database !== 'erreur'; i++) { await wait(400); health = await (await fetch(`${BASE}/health`)).json(); }
+  check('DATABASE_URL invalide : /health database erreur', health.database === 'erreur',
+    JSON.stringify(health));
+  check('mot de passe jamais exposé (health + logs)',
+    !JSON.stringify(health).includes('motdepasse-secret') && !srv.log.includes('motdepasse-secret'));
+  await checkFront(health);
+  srv.kill('SIGTERM'); await wait(500);
+
+  // --- 3. Vrai PostgreSQL si fourni : bout en bout complet.
+  if (process.env.TEST_DATABASE_URL) {
+    srv = startServer({ DATABASE_URL: process.env.TEST_DATABASE_URL });
+    health = await waitHealth(srv);
+    for (let i = 0; i < 25 && health.database !== 'ok'; i++) { await wait(400); health = await (await fetch(`${BASE}/health`)).json(); }
+    check('PostgreSQL réel : /health database ok', health.database === 'ok', JSON.stringify(health));
+    await checkFront(health);
+    const scene = JSON.stringify({ name: 'TestScene', objects: [] });
+    const created = await action('createRoom', { pseudo: 'Nico', peerId: 'peer-aaaa', color: '#ff7a1a', sceneJson: scene });
+    check('POST /actions createRoom', created.ok === true && /^MAP-/.test(created.code), created.code);
+    const joined = await action('joinRoom', { code: created.code, pseudo: 'Ruby', peerId: 'peer-bbbb', color: '#2dd4ee' });
+    check('POST /actions joinRoom + snapshot', joined.ok === true && joined.peers.length === 2 && joined.sceneJson === scene);
+    const hb = await action('heartbeat', { code: created.code, peerId: 'peer-aaaa', pos: [1, 1.6, 2], yaw: 0.5, mic: true });
+    check('heartbeat présence', hb.ok === true && hb.peers.some((p) => p.id === 'peer-aaaa' && p.mic === true && p.pos[0] === 1));
+    await action('postSignal', { code: created.code, fromPeer: 'peer-aaaa', toPeer: 'peer-bbbb', payload: JSON.stringify({ kind: 'sdp', sdp: 'offer' }) });
+    const polled = await action('pollSignals', { code: created.code, peerId: 'peer-bbbb', afterId: 0 });
+    check('postSignal/pollSignals', polled.ok === true && polled.signals.length === 1 && polled.signals[0].fromPeer === 'peer-aaaa');
+    const saved = await action('saveScene', { code: created.code, peerId: 'peer-bbbb', sceneJson: '{"name":"V2","objects":[]}' });
+    const fetched = await action('getScene', { code: created.code, peerId: 'peer-aaaa' });
+    check('saveScene/getScene', saved.ok === true && saved.sceneVersion === 2 && fetched.sceneJson.includes('V2'));
+    const wsOwner = await action('loadWorkspace', {});
+    check('loadWorkspace loopback = propriétaire, standalone', wsOwner.isOwner === true && wsOwner.standalone === true);
+    await action('savePreferences', { pseudo: 'Nico', color: '#ff7a1a', relayUrl: '', turnUrl: 'turn:exemple.fr:3478', turnUser: 'u', turnCred: 'secret-test' });
+    const guest = await action('loadWorkspace', {}, { 'x-forwarded-for': '203.0.113.7' });
+    check('loadWorkspace via reverse-proxy = invité, TURN jamais exposé',
+      guest.isOwner === false && guest.turnCred === '' && guest.turnUrl === '' && guest.pseudo === '');
+    const guestSave = await action('savePreferences',
+      { pseudo: 'X', color: '#fff', relayUrl: '', turnUrl: '', turnUser: '', turnCred: '' },
+      { 'x-forwarded-for': '203.0.113.7' });
+    check('savePreferences invité refusé', guestSave.ok === false);
+    await checkRelay(created.code);
+    srv.kill('SIGTERM'); await wait(500);
+  } else {
+    console.log('INFO TEST_DATABASE_URL non fourni : bout en bout PostgreSQL réel non testé ici (voir en-tête du fichier).');
+  }
+} catch (e) {
+  console.error('ERREUR', e);
+  failed = true;
+}
+console.log(failed ? 'TEST STANDALONE : ÉCHEC' : 'TEST STANDALONE : OK (front + back, un seul port)');
+process.exit(failed ? 1 : 0);

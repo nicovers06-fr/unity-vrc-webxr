@@ -13,6 +13,7 @@ server/dist/
 .tsbuildinfo*
 
 # Données locales — jamais dans le repo
+data/
 app.db
 app.db-shm
 app.db-wal

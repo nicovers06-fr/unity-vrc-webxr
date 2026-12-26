@@ -248,6 +248,11 @@ export const Actions = {
     request: z.object({}),
     response: z.object({
       isOwner: z.boolean(),
+      // Vrai uniquement quand le client est servi par le serveur
+      // auto-hébergé (server/standalone.mjs, front + back sur un seul
+      // port) : l'éditeur utilise alors automatiquement le relais
+      // WebSocket de la même origine (/relay). Dans l'espace Muse : false.
+      standalone: z.boolean(),
       sceneJson: z.string(),
       prefabsJson: z.string(),
       blueprintId: z.string(),
@@ -264,6 +269,7 @@ export const Actions = {
       const [row] = await db.select().from(schema.workspaceState).where(eq(schema.workspaceState.id, "main"));
       return {
         isOwner,
+        standalone: false,
         sceneJson: isOwner ? (row?.sceneJson ?? "") : "",
         prefabsJson: isOwner ? (row?.prefabsJson ?? "[]") : "[]",
         blueprintId: isOwner ? (row?.blueprintId ?? "") : "",

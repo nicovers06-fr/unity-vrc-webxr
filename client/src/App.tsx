@@ -161,6 +161,10 @@ export function App() {
   const [pseudo, setPseudo] = useState("");
   const [playerColor, setPlayerColor] = useState(PLAYER_COLORS[0] as string);
   const [relayUrl, setRelayUrl] = useState("");
+  // Vrai quand l'éditeur est servi par le serveur auto-hébergé
+  // (node server/standalone.mjs : front + back, un seul port) : le relais
+  // WebSocket de la même origine (/relay) est alors utilisé par défaut.
+  const [standalone, setStandalone] = useState(false);
   const [turnUrl, setTurnUrl] = useState("");
   const [turnUser, setTurnUser] = useState("");
   const [turnCred, setTurnCred] = useState("");
@@ -283,6 +287,10 @@ export function App() {
           setTurnCred((prev) => prev || ws.turnCred);
           setIsOwner(ws.isOwner);
           isOwnerRef.current = ws.isOwner;
+          setStandalone(ws.standalone);
+          if (ws.standalone) {
+            log("Mode auto-hébergé : front + back servis par le même serveur Node, sur un seul port. Relais WebSocket automatique sur /relay (même origine), sauf URL configurée dans Edit > Preferences.");
+          }
           hydratedRef.current = true;
           if (!ws.isOwner) {
             log("Session invité : tu pars de la scène par défaut et tes éditions restent dans cette session (exporte le zip/JSON, ou rejoins une room avec son code pour recevoir et conserver la map côté serveur).", "warning");
@@ -674,10 +682,17 @@ export function App() {
           knownSceneVersion.current = version;
         }
       },
-    }, { relayUrl, turnUrl, turnUser, turnCred });
+    }, {
+      // Auto-hébergé (standalone) : sans URL configurée, le relais est
+      // celui du même serveur, même port, sur /relay.
+      relayUrl: relayUrl.trim() || (standalone
+        ? `${window.location.protocol === "https:" ? "wss" : "ws"}://${window.location.host}/relay`
+        : ""),
+      turnUrl, turnUser, turnCred,
+    });
     networkRef.current = net;
     return net;
-  }, [log, relayUrl, turnUrl, turnUser, turnCred, setScene]);
+  }, [log, relayUrl, standalone, turnUrl, turnUser, turnCred, setScene]);
 
   const enterRoom = useCallback(async (mode: "create" | "join") => {
     const name = pseudo.trim();
@@ -703,7 +718,9 @@ export function App() {
       setEntered(true);
       setBottomTab("room");
       log(net.mode === "relais"
-        ? "Signalisation : relais WebSocket public configuré."
+        ? (standalone && !relayUrl.trim()
+          ? "Signalisation : relais WebSocket du serveur auto-hébergé (/relay, même port que le front et le back)."
+          : "Signalisation : relais WebSocket public configuré.")
         : "Signalisation : intégrée via le serveur de l'espace (le relais local de Muse n'est pas joignable publiquement).");
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -712,7 +729,7 @@ export function App() {
     } finally {
       setJoining(false);
     }
-  }, [pseudo, playerColor, joinCode, makeNetwork, log, setScene]);
+  }, [pseudo, playerColor, joinCode, makeNetwork, log, setScene, standalone, relayUrl]);
 
   const leaveRoom = useCallback(async () => {
     await networkRef.current?.leave();
@@ -1458,7 +1475,11 @@ export function App() {
                     </button>
                     <p className="text-[11px] text-[var(--dim)] w-full">
                       Rooms protégées par code, mesh P2P WebRTC (max ~8 joueurs), vocal client-à-client.
-                      Signalisation {relayUrl.trim() ? "via ton relais WebSocket public" : "intégrée via le serveur de l'espace"}.
+                      Signalisation {relayUrl.trim()
+                        ? "via ton relais WebSocket public"
+                        : standalone
+                          ? "via le relais /relay de ce serveur (front + back, un seul port)"
+                          : "intégrée via le serveur de l'espace"}.
                     </p>
                   </div>
                 ) : (
@@ -1614,6 +1635,13 @@ export function App() {
               le relais WebSocket qui tourne sur la machine de Muse n'est pas joignable publiquement depuis
               les navigateurs des joueurs. Si tu héberges le même relais sur une adresse publique, renseigne
               son URL <span className="mono">wss://…</span> ici : le code de room part dans le premier message, jamais dans l'URL.
+            </p>
+            <p className="text-[12.5px] text-[var(--dim)] mt-2">
+              Auto-hébergement : le repo GitHub se lance en une commande Node, front + back sur un seul port —
+              <span className="mono"> node server/standalone.mjs</span> sert l'éditeur à <span className="mono">/</span>,
+              l'API des rooms sur <span className="mono">/actions</span> et le relais WebSocket sur
+              <span className="mono"> /relay</span>. Dans ce mode, laisse l'URL du relais vide : l'éditeur utilise
+              automatiquement celui de la même origine.
             </p>
             <label className="flex flex-col gap-1 text-xs text-[var(--dim)] mt-3">
               URL du relais WebSocket (optionnel)

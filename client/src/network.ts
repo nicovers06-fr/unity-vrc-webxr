@@ -104,14 +104,23 @@ export class RoomNetwork {
       this.ws = ws;
       ws.onopen = () => {
         // Authentification dans le premier message, jamais dans l'URL.
-        ws.send(JSON.stringify({ type: "join", room: this.code, code: this.code, pseudo: this.pseudo, peerId: this.peerId }));
+        ws.send(JSON.stringify({ type: "join", room: this.code, code: this.code, pseudo: this.pseudo, peerId: this.peerId, color: this.color }));
         this.cb.onLog(`Relais WebSocket connecté : ${this.settings.relayUrl.trim()}`, "log");
       };
       ws.onmessage = (ev) => {
         try {
           const msg = JSON.parse(String(ev.data)) as { type?: string; from?: string; payload?: unknown; peers?: PeerInfo[] };
           if (msg.type === "signal" && msg.from) void this.handleSignal(msg.from, msg.payload);
-          if (msg.type === "peers" && Array.isArray(msg.peers)) this.applyPeers(msg.peers);
+          if (msg.type === "peers" && Array.isArray(msg.peers)) {
+            // Le relais ne connaît que id/pseudo/color : on garde la
+            // présence fine déjà connue (heartbeat/DataChannel) pour ne
+            // pas faire sauter les avatars à la position par défaut.
+            const known = new Map(this.peers.map((p) => [p.id, p]));
+            this.applyPeers(msg.peers.map((p) => {
+              const prev = known.get(p.id);
+              return prev ? { ...p, pos: prev.pos, yaw: prev.yaw, mic: prev.mic } : p;
+            }));
+          }
         } catch { /* ignore */ }
       };
       ws.onerror = () => this.cb.onLog("Relais WebSocket injoignable : la signalisation intégrée prend le relais.", "warning");

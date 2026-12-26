@@ -1,0 +1,540 @@
+// Serveur auto-hébergé : FRONT + BACK, une commande Node, un seul port.
+//
+//     node server/standalone.mjs
+//     # équivalent : npm start / bun run start
+//
+// Sur le MÊME port (PORT, défaut 18765 ; HOST, défaut 127.0.0.1) :
+//   GET  /              le front : l'éditeur buildé (client/dist), en statique
+//   POST /actions       le back : API des actions serveur, compatible avec le
+//                       client existant (POST {action, args} -> {data})
+//                       rooms, signalisation intégrée, snapshot de scène,
+//                       projet + préférences du propriétaire local
+//   WS   /relay         le relais WebSocket de signalisation WebRTC
+//                       (même logique partagée que server/websocket-relay/)
+//   GET  /health        santé du serveur unique (front, base, relais)
+//
+// Base de données : PostgreSQL, via DATABASE_URL (obligatoire pour le back
+// rooms/workspace ; voir .env.example). Même modèle de données que
+// l'espace Muse — rooms, peers, signals, workspace_state — avec DEUX
+// systèmes de migrations parallèles, même numérotation, même intention :
+// drizzle/*.sql (SQLite, espace Muse) et server/postgres/migrations/*.sql
+// (PostgreSQL, appliquées automatiquement au démarrage ci-dessous, suivies
+// dans la table _migrations). Tout changement de schéma = une migration
+// dans CHAQUE système, même numéro, jamais un seul des deux. L'espace Muse
+// hébergé, lui, garde sa base
+// SQLite intégrée : un stockage externe y bloquerait la publication du
+// lien public. Ici, en auto-hébergé, c'est PostgreSQL, et le
+// docker-compose.yml à la racine lance une base locale en une commande si
+// tu n'en as pas déjà une (optionnel, jamais imposé).
+//
+// Dépendance : le pilote `pg` (déclaré dans package.json, installé par
+// bun install / npm install). Le reste est du Node >= 18 sans dépendance.
+// Sans DATABASE_URL, ou base injoignable, le serveur démarre quand même en
+// mode dégradé clair : front, relais WebSocket et /health répondent,
+// l'éditeur s'ouvre en solo invité, et les actions rooms renvoient une
+// erreur explicite en français (jamais un crash silencieux). Dès que la
+// base répond, les actions repartent sans redémarrage (nouvelle tentative
+// au plus toutes les 10 secondes).
+//
+// Propriétaire / invité hors espace Muse : il n'y a pas d'identité Muse
+// ici. Le workspace (projet solo, pseudo, relais, identifiants TURN) n'est
+// lisible et modifiable que depuis la machine elle-même (requête loopback
+// 127.0.0.1/::1 SANS en-tête X-Forwarded-For) : c'est le mode
+// mono-utilisateur local. Tout visiteur distant ou passant par un
+// reverse-proxy est un invité : il part de la scène par défaut, rejoint les
+// rooms par code, et ne reçoit JAMAIS les préférences ni les identifiants
+// TURN du propriétaire. En mode auto-hébergé, l'éditeur utilise
+// automatiquement le relais de la même origine (ws(s)://hôte/relay) si
+// aucune URL de relais n'est configurée dans les préférences.
+//
+// Front buildé : si client/dist est absent au démarrage, le serveur tente
+// un build automatique (bun run build:client) quand bun et node_modules
+// sont présents ; sinon il sert une page d'instructions claire à / pendant
+// que le back fonctionne déjà. Le prérequis exact, une seule fois :
+// installer les dépendances et builder le client (voir README, section
+// « Auto-hébergement »). Ensuite, la commande ci-dessus suffit côté app.
+import http from 'node:http';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { createRelay, loadDotEnv, MAX_PEERS_PER_ROOM } from './websocket-relay/relay.mjs';
+
+const serverDir = path.dirname(fileURLToPath(import.meta.url));
+const rootDir = path.join(serverDir, '..');
+loadDotEnv(path.join(rootDir, '.env'));
+
+const PORT = Number(process.env.PORT || 18765);
+const HOST = process.env.HOST || '127.0.0.1';
+const DATABASE_URL = (process.env.DATABASE_URL || '').trim();
+const DIST_DIR = path.join(rootDir, 'client', 'dist');
+const startedAt = Date.now();
+
+const PEER_TTL_MS = 20_000;
+const SIGNAL_TTL_MS = 5 * 60_000;
+const MAX_BODY_BYTES = 1024 * 1024;
+
+// ---------------------------------------------------------- PostgreSQL ---
+let pool = null;
+let dbStatus = 'absent'; // 'absent' | 'ok' | 'erreur'
+let dbError = '';
+let lastDbAttempt = 0;
+
+class DbUnavailable extends Error {}
+function dbUnavailableMessage() {
+  if (!DATABASE_URL) {
+    return 'Base PostgreSQL non configurée : définis DATABASE_URL dans .env (ex. postgres://user:password@localhost:5432/unity_vrc_webxr), ou lance la base fournie avec « docker compose up -d ». Front, relais et édition solo restent disponibles.';
+  }
+  return `Base PostgreSQL injoignable (${dbError || 'erreur inconnue'}) : vérifie DATABASE_URL et que PostgreSQL tourne (ou « docker compose up -d »). Front, relais et édition solo restent disponibles.`;
+}
+function sanitizeDbError(err) {
+  // Ne jamais journaliser ni renvoyer le mot de passe de DATABASE_URL.
+  let msg = err instanceof Error ? err.message : String(err);
+  if (DATABASE_URL) msg = msg.split(DATABASE_URL).join('postgres://…');
+  msg = msg.replace(/postgres(?:ql)?:\/\/[^\s'"]+/g, 'postgres://…');
+  return msg.slice(0, 300);
+}
+async function initDb() {
+  lastDbAttempt = Date.now();
+  if (!DATABASE_URL) {
+    dbStatus = 'absent';
+    dbError = 'DATABASE_URL manquante';
+    console.error('[standalone] DATABASE_URL manquante : le back rooms/workspace est désactivé (front + relais + /health actifs).');
+    console.error('[standalone]   Renseigne DATABASE_URL dans .env (voir .env.example), ou lance la base locale : docker compose up -d');
+    return;
+  }
+  let pg;
+  try {
+    pg = await import('pg');
+  } catch {
+    dbStatus = 'erreur';
+    dbError = 'pilote pg introuvable (dépendances non installées)';
+    console.error('[standalone] Pilote PostgreSQL « pg » introuvable : lance « bun install » (ou « npm install ») à la racine du projet, puis redémarre.');
+    return;
+  }
+  try {
+    pool = new pg.default.Pool({ connectionString: DATABASE_URL, max: 5, connectionTimeoutMillis: 5000 });
+    pool.on('error', (err) => {
+      dbStatus = 'erreur';
+      dbError = sanitizeDbError(err);
+      console.error(`[standalone] Erreur PostgreSQL : ${dbError}`);
+    });
+    const applied = await runPostgresMigrations(pool);
+    dbStatus = 'ok';
+    dbError = '';
+    console.log(`[standalone] PostgreSQL connecté, migrations à jour (${applied} appliquée(s) au démarrage ; rooms, peers, signals, workspace_state).`);
+  } catch (err) {
+    dbStatus = 'erreur';
+    dbError = sanitizeDbError(err);
+    console.error(`[standalone] PostgreSQL injoignable : ${dbError}`);
+    console.error('[standalone]   Vérifie DATABASE_URL et que PostgreSQL tourne (ou « docker compose up -d »). Nouvelle tentative automatique à la prochaine action rooms.');
+    try { await pool?.end(); } catch { /* déjà fermé */ }
+    pool = null;
+  }
+}
+/**
+ * Applique les migrations PostgreSQL de server/postgres/migrations/
+ * (0001, 0002, 0003… — miroir numéroté des migrations SQLite de drizzle/)
+ * qui ne l'ont pas encore été, chacune dans sa transaction, suivies dans
+ * la table _migrations. Renvoie le nombre de migrations appliquées.
+ */
+async function runPostgresMigrations(db) {
+  const dir = path.join(serverDir, 'postgres', 'migrations');
+  const files = fs.readdirSync(dir).filter((f) => /^\d{4}_.+\.sql$/.test(f)).sort();
+  await db.query(`CREATE TABLE IF NOT EXISTS _migrations (
+    id TEXT PRIMARY KEY, applied_at BIGINT NOT NULL)`);
+  const { rows } = await db.query('SELECT id FROM _migrations');
+  const done = new Set(rows.map((r) => r.id));
+  let applied = 0;
+  for (const file of files) {
+    if (done.has(file)) continue;
+    const sql = fs.readFileSync(path.join(dir, file), 'utf8');
+    const client = await db.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(sql);
+      await client.query('INSERT INTO _migrations (id, applied_at) VALUES ($1, $2)', [file, Date.now()]);
+      await client.query('COMMIT');
+      applied += 1;
+      console.log(`[standalone] migration PostgreSQL appliquée : ${file}`);
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => undefined);
+      throw new Error(`migration ${file} échouée : ${sanitizeDbError(err)}`);
+    } finally {
+      client.release();
+    }
+  }
+  return applied;
+}
+async function ensureDb() {
+  if (dbStatus === 'ok' && pool) return pool;
+  if (DATABASE_URL && Date.now() - lastDbAttempt > 10_000) await initDb();
+  if (dbStatus === 'ok' && pool) return pool;
+  throw new DbUnavailable(dbUnavailableMessage());
+}
+
+// ------------------------------------------------------------- utilitaires
+function hashCode(code) {
+  return crypto.createHash('sha256').update(`vrchat-map-room:${String(code).trim().toUpperCase()}`).digest('hex');
+}
+function genCode() {
+  const alphabet = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+  const pick = (n) => Array.from(crypto.randomBytes(n), (b) => alphabet[b % alphabet.length]).join('');
+  return `MAP-${pick(4)}-${pick(4)}`;
+}
+const str = (v, max) => (typeof v === 'string' ? v.slice(0, max) : '');
+async function listPeers(db, roomHash) {
+  await db.query('DELETE FROM peers WHERE last_seen < $1', [Date.now() - PEER_TTL_MS]);
+  const { rows } = await db.query(
+    'SELECT id, pseudo, color, pos, yaw, mic FROM peers WHERE room_hash = $1', [roomHash]);
+  return rows.map((r) => {
+    let pos = [0, 1.6, 4];
+    try {
+      const parsed = JSON.parse(r.pos);
+      if (Array.isArray(parsed) && parsed.every((v) => typeof v === 'number')) pos = parsed;
+    } catch { /* défaut */ }
+    return { id: r.id, pseudo: r.pseudo, color: r.color, pos, yaw: r.yaw, mic: r.mic === 1 };
+  });
+}
+async function upsertPeer(db, peerId, roomHash, pseudo, color) {
+  await db.query(
+    `INSERT INTO peers (id, room_hash, pseudo, color, last_seen) VALUES ($1,$2,$3,$4,$5)
+     ON CONFLICT (id) DO UPDATE SET room_hash = EXCLUDED.room_hash,
+       pseudo = EXCLUDED.pseudo, color = EXCLUDED.color, last_seen = EXCLUDED.last_seen`,
+    [peerId, roomHash, pseudo, color, Date.now()]);
+}
+function isLocalOwner(req) {
+  const addr = req.socket.remoteAddress ?? '';
+  const loopback = addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1';
+  // Derrière un reverse-proxy, toutes les requêtes arrivent en loopback :
+  // la présence de X-Forwarded-For signifie « visiteur distant », donc
+  // invité. Le propriétaire local accède en direct, sans proxy.
+  return loopback && !req.headers['x-forwarded-for'];
+}
+class BadArgs extends Error {}
+function need(cond, message) { if (!cond) throw new BadArgs(message); }
+function joinFields(args) {
+  const pseudo = str(args.pseudo, 24).trim();
+  const peerId = str(args.peerId, 64);
+  const color = str(args.color, 16);
+  need(pseudo.length >= 1, 'pseudo requis (24 caractères max)');
+  need(peerId.length >= 4, 'peerId requis');
+  return { pseudo, peerId, color };
+}
+async function roomOf(db, args) {
+  const code = str(args.code, 32);
+  need(code.trim().length >= 4, 'code de room requis');
+  const roomHash = hashCode(code);
+  const { rows } = await db.query('SELECT * FROM rooms WHERE code_hash = $1', [roomHash]);
+  return { roomHash, room: rows[0] ?? null };
+}
+async function requirePeer(db, args, roomHash) {
+  const peerId = str(args.peerId, 64);
+  const { rows } = await db.query('SELECT id FROM peers WHERE id = $1 AND room_hash = $2', [peerId, roomHash]);
+  return rows.length > 0;
+}
+const guestWorkspace = () => ({
+  isOwner: false, standalone: true, sceneJson: '', prefabsJson: '[]',
+  blueprintId: '', pseudo: '', color: '#ff7a1a',
+  relayUrl: '', turnUrl: '', turnUser: '', turnCred: '',
+});
+
+// ------------------------------------------------- actions (miroir de
+// server/src/actions.ts, même contrat pour le client existant) ----------
+const actions = {
+  async createRoom(args) {
+    const db = await ensureDb();
+    const { pseudo, peerId, color } = joinFields(args);
+    const sceneJson = str(args.sceneJson, 600_000);
+    const now = Date.now();
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const code = genCode();
+      const roomHash = hashCode(code);
+      const { rows } = await db.query('SELECT code_hash FROM rooms WHERE code_hash = $1', [roomHash]);
+      if (rows.length) continue;
+      await db.query(
+        'INSERT INTO rooms (code_hash, scene_json, scene_version, updated_by, created_at, updated_at) VALUES ($1,$2,1,$3,$4,$4)',
+        [roomHash, sceneJson, peerId, now]);
+      await upsertPeer(db, peerId, roomHash, pseudo, color);
+      return { ok: true, code, peers: await listPeers(db, roomHash), sceneJson, sceneVersion: 1, error: null };
+    }
+    return { ok: false, code: '', peers: [], sceneJson: '', sceneVersion: 0, error: 'Impossible de générer un code libre, réessaie.' };
+  },
+  async joinRoom(args) {
+    const db = await ensureDb();
+    const { pseudo, peerId, color } = joinFields(args);
+    const { roomHash, room } = await roomOf(db, args);
+    if (!room) return { ok: false, peers: [], sceneJson: '', sceneVersion: 0, error: 'Room introuvable : vérifie le code.' };
+    const current = await listPeers(db, roomHash);
+    if (!current.some((p) => p.id === peerId) && current.length >= MAX_PEERS_PER_ROOM) {
+      return { ok: false, peers: current, sceneJson: '', sceneVersion: 0, error: `Room pleine (max ${MAX_PEERS_PER_ROOM} joueurs en mesh P2P).` };
+    }
+    await upsertPeer(db, peerId, roomHash, pseudo, color);
+    return { ok: true, peers: await listPeers(db, roomHash), sceneJson: room.scene_json, sceneVersion: room.scene_version, error: null };
+  },
+  async heartbeat(args) {
+    const db = await ensureDb();
+    const { roomHash, room } = await roomOf(db, args);
+    if (!room) return { ok: false, peers: [], sceneVersion: 0, sceneUpdatedBy: '' };
+    const pos = Array.isArray(args.pos) && args.pos.length === 3 && args.pos.every((v) => typeof v === 'number')
+      ? args.pos : [0, 1.6, 4];
+    await db.query(
+      'UPDATE peers SET pos = $1, yaw = $2, mic = $3, last_seen = $4 WHERE id = $5 AND room_hash = $6',
+      [JSON.stringify(pos), typeof args.yaw === 'number' ? args.yaw : 0, args.mic === true ? 1 : 0,
+       Date.now(), str(args.peerId, 64), roomHash]);
+    return { ok: true, peers: await listPeers(db, roomHash), sceneVersion: room.scene_version, sceneUpdatedBy: room.updated_by };
+  },
+  async postSignal(args) {
+    const db = await ensureDb();
+    const { roomHash, room } = await roomOf(db, args);
+    if (!room) return { ok: false };
+    const fromPeer = str(args.fromPeer, 64);
+    const { rows } = await db.query('SELECT id FROM peers WHERE id = $1 AND room_hash = $2', [fromPeer, roomHash]);
+    if (!rows.length) return { ok: false };
+    await db.query('DELETE FROM signals WHERE created_at < $1', [Date.now() - SIGNAL_TTL_MS]);
+    await db.query(
+      'INSERT INTO signals (room_hash, from_peer, to_peer, payload, created_at) VALUES ($1,$2,$3,$4,$5)',
+      [roomHash, fromPeer, str(args.toPeer, 64), str(args.payload, 120_000), Date.now()]);
+    return { ok: true };
+  },
+  async pollSignals(args) {
+    const db = await ensureDb();
+    const { roomHash, room } = await roomOf(db, args);
+    const afterId = Number.isInteger(args.afterId) && args.afterId >= 0 ? args.afterId : 0;
+    if (!room) return { ok: false, signals: [], lastId: afterId };
+    const { rows } = await db.query(
+      `SELECT id, from_peer, payload FROM signals
+       WHERE room_hash = $1 AND to_peer = $2 AND id > $3 ORDER BY id ASC LIMIT 100`,
+      [roomHash, str(args.peerId, 64), afterId]);
+    return {
+      ok: true,
+      signals: rows.map((r) => ({ id: Number(r.id), fromPeer: r.from_peer, payload: r.payload })),
+      lastId: rows.length ? Number(rows[rows.length - 1].id) : afterId,
+    };
+  },
+  async saveScene(args) {
+    const db = await ensureDb();
+    const { roomHash, room } = await roomOf(db, args);
+    if (!room) return { ok: false, sceneVersion: 0 };
+    if (!(await requirePeer(db, args, roomHash))) return { ok: false, sceneVersion: room.scene_version };
+    const version = room.scene_version + 1;
+    await db.query(
+      'UPDATE rooms SET scene_json = $1, scene_version = $2, updated_by = $3, updated_at = $4 WHERE code_hash = $5',
+      [str(args.sceneJson, 600_000), version, str(args.peerId, 64), Date.now(), roomHash]);
+    return { ok: true, sceneVersion: version };
+  },
+  async getScene(args) {
+    const db = await ensureDb();
+    const { roomHash, room } = await roomOf(db, args);
+    if (!room || !(await requirePeer(db, args, roomHash))) return { ok: false, sceneJson: '', sceneVersion: 0 };
+    return { ok: true, sceneJson: room.scene_json, sceneVersion: room.scene_version };
+  },
+  async loadWorkspace(_args, req) {
+    // Sans base : session invité dégradée, l'éditeur s'ouvre quand même.
+    let db;
+    try { db = await ensureDb(); } catch { return guestWorkspace(); }
+    const owner = isLocalOwner(req);
+    if (!owner) return guestWorkspace();
+    const { rows } = await db.query("SELECT * FROM workspace_state WHERE id = 'main'");
+    const ws = rows[0];
+    return {
+      isOwner: true,
+      standalone: true,
+      sceneJson: ws?.scene_json ?? '',
+      prefabsJson: ws?.prefabs_json ?? '[]',
+      blueprintId: ws?.blueprint_id ?? '',
+      pseudo: ws?.pseudo ?? '',
+      color: ws?.color ?? '#ff7a1a',
+      relayUrl: ws?.relay_url ?? '',
+      turnUrl: ws?.turn_url ?? '',
+      turnUser: ws?.turn_user ?? '',
+      turnCred: ws?.turn_cred ?? '',
+    };
+  },
+  async saveProject(args, req) {
+    if (!isLocalOwner(req)) {
+      return { ok: false, error: 'Sauvegarde du projet réservée à l\'accès local (loopback, sans reverse-proxy) du serveur auto-hébergé.' };
+    }
+    let db;
+    try { db = await ensureDb(); } catch (err) { return { ok: false, error: err.message }; }
+    await db.query(
+      `INSERT INTO workspace_state (id, scene_json, prefabs_json, blueprint_id, updated_at)
+       VALUES ('main', COALESCE($1, ''), COALESCE($2, '[]'), COALESCE($3, ''), $4)
+       ON CONFLICT (id) DO UPDATE SET
+         scene_json = COALESCE($1, workspace_state.scene_json),
+         prefabs_json = COALESCE($2, workspace_state.prefabs_json),
+         blueprint_id = COALESCE($3, workspace_state.blueprint_id),
+         updated_at = EXCLUDED.updated_at`,
+      [args.sceneJson !== undefined ? str(args.sceneJson, 600_000) : null,
+       args.prefabsJson !== undefined ? str(args.prefabsJson, 600_000) : null,
+       args.blueprintId !== undefined ? str(args.blueprintId, 128) : null,
+       Date.now()]);
+    return { ok: true, error: null };
+  },
+  async savePreferences(args, req) {
+    if (!isLocalOwner(req)) {
+      return { ok: false, error: 'Préférences persistées réservées à l\'accès local (loopback, sans reverse-proxy) du serveur auto-hébergé.' };
+    }
+    let db;
+    try { db = await ensureDb(); } catch (err) { return { ok: false, error: err.message }; }
+    await db.query(
+      `INSERT INTO workspace_state (id, pseudo, color, relay_url, turn_url, turn_user, turn_cred, updated_at)
+       VALUES ('main', $1, $2, $3, $4, $5, $6, $7)
+       ON CONFLICT (id) DO UPDATE SET pseudo = EXCLUDED.pseudo, color = EXCLUDED.color,
+         relay_url = EXCLUDED.relay_url, turn_url = EXCLUDED.turn_url,
+         turn_user = EXCLUDED.turn_user, turn_cred = EXCLUDED.turn_cred,
+         updated_at = EXCLUDED.updated_at`,
+      [str(args.pseudo, 24), str(args.color, 16) || '#ff7a1a', str(args.relayUrl, 512),
+       str(args.turnUrl, 512), str(args.turnUser, 256), str(args.turnCred, 256), Date.now()]);
+    return { ok: true, error: null };
+  },
+  async leaveRoom(args) {
+    let db;
+    try { db = await ensureDb(); } catch { return { ok: true }; }
+    const { roomHash } = await roomOf(db, args);
+    await db.query('DELETE FROM peers WHERE id = $1 AND room_hash = $2', [str(args.peerId, 64), roomHash]);
+    return { ok: true };
+  },
+};
+
+// ------------------------------------------------------------------ front
+function frontBuilt() {
+  return fs.existsSync(path.join(DIST_DIR, 'index.html'));
+}
+function tryBuildFront() {
+  if (frontBuilt()) return true;
+  if (!fs.existsSync(path.join(rootDir, 'node_modules'))) return false;
+  console.log('[standalone] client/dist absent : tentative de build du front (bun run build:client)…');
+  const res = spawnSync('bun', ['run', 'build:client'], { cwd: rootDir, stdio: 'inherit' });
+  if (res.error || res.status !== 0) {
+    console.error('[standalone] build automatique impossible (bun absent ou échec) : voir les instructions servies à /.');
+    return false;
+  }
+  return frontBuilt();
+}
+const MIME = {
+  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8', '.json': 'application/json',
+  '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg',
+  '.webp': 'image/webp', '.ico': 'image/x-icon', '.woff2': 'font/woff2',
+  '.wasm': 'application/wasm', '.map': 'application/json',
+};
+function serveFront(req, res, pathname) {
+  if (!frontBuilt()) {
+    res.writeHead(503, { 'content-type': 'text/html; charset=utf-8' });
+    return res.end(`<!doctype html><html lang="fr"><head><meta charset="utf-8">
+<title>Éditeur de map Unity WebXR VRChat — front à builder</title></head>
+<body style="font-family:system-ui;background:#1e2126;color:#e8eaed;padding:2rem;max-width:44rem;margin:auto">
+<h1>Le back tourne, le front n'est pas encore buildé</h1>
+<p>Ce serveur unique sert déjà, sur ce même port : l'API des rooms
+(<code>POST /actions</code>), le relais WebSocket (<code>/relay</code>) et
+<code>/health</code>. Il manque le client buildé (<code>client/dist</code>).</p>
+<p>Prérequis, une seule fois, à la racine du projet :</p>
+<pre style="background:#14161a;padding:1rem;overflow:auto">bun install
+bun run build:client</pre>
+<p>Puis relance la commande unique :</p>
+<pre style="background:#14161a;padding:1rem;overflow:auto">node server/standalone.mjs</pre>
+<p>Ensuite, cette même commande suffit à chaque démarrage : front + back,
+un seul port.</p></body></html>`);
+  }
+  const rel = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
+  const file = path.normalize(path.join(DIST_DIR, rel));
+  if (file.startsWith(DIST_DIR) && fs.existsSync(file) && fs.statSync(file).isFile()) {
+    const ext = path.extname(file).toLowerCase();
+    res.writeHead(200, {
+      'content-type': MIME[ext] ?? 'application/octet-stream',
+      'cache-control': ext === '.html' ? 'no-cache' : 'public, max-age=31536000, immutable',
+    });
+    return fs.createReadStream(file).pipe(res);
+  }
+  // SPA : toute autre route GET sert l'éditeur.
+  res.writeHead(200, { 'content-type': MIME['.html'], 'cache-control': 'no-cache' });
+  return fs.createReadStream(path.join(DIST_DIR, 'index.html')).pipe(res);
+}
+
+// ---------------------------------------------------------------- serveur
+const relay = createRelay();
+const server = http.createServer((req, res) => {
+  const url = new URL(req.url ?? '/', 'http://standalone');
+  const pathname = decodeURIComponent(url.pathname);
+  res.setHeader('x-content-type-options', 'nosniff');
+  res.setHeader('referrer-policy', 'same-origin');
+
+  if (pathname === '/health' && req.method === 'GET') {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    return res.end(JSON.stringify({
+      ok: true, service: 'unity-vrc-webxr-standalone', front: frontBuilt(),
+      database: dbStatus, ...(dbStatus === 'ok' ? {} : { databaseError: dbError }),
+      relay: relay.stats(), uptimeSec: Math.floor((Date.now() - startedAt) / 1000),
+    }));
+  }
+
+  if (pathname === '/actions') {
+    if (req.method !== 'POST') {
+      res.writeHead(405, { 'content-type': 'application/json' });
+      return res.end(JSON.stringify({ error: 'POST attendu : {action, args}' }));
+    }
+    let size = 0;
+    const chunks = [];
+    req.on('data', (chunk) => {
+      size += chunk.length;
+      if (size > MAX_BODY_BYTES) { req.destroy(); return; }
+      chunks.push(chunk);
+    });
+    req.on('end', async () => {
+      let body;
+      try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); }
+      catch {
+        res.writeHead(400, { 'content-type': 'application/json' });
+        return res.end(JSON.stringify({ error: 'corps JSON invalide' }));
+      }
+      const handler = actions[body?.action];
+      if (!handler) {
+        res.writeHead(404, { 'content-type': 'application/json' });
+        return res.end(JSON.stringify({ error: `action inconnue : ${String(body?.action)}` }));
+      }
+      try {
+        const data = await handler(body.args ?? {}, req);
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ data }));
+      } catch (err) {
+        const status = err instanceof BadArgs ? 400 : err instanceof DbUnavailable ? 503 : 500;
+        if (status === 500) console.error('[standalone] erreur action', body.action, sanitizeDbError(err));
+        res.writeHead(status, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: err instanceof Error ? err.message : 'erreur serveur' }));
+      }
+    });
+    return;
+  }
+
+  if (req.method === 'GET' || req.method === 'HEAD') return serveFront(req, res, pathname);
+  res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
+  res.end('Introuvable.\n');
+});
+
+server.on('upgrade', (req, socket) => {
+  const pathname = new URL(req.url ?? '/', 'http://standalone').pathname;
+  if (pathname === '/relay' || pathname === '/relay/') return relay.handleUpgrade(req, socket);
+  socket.destroy();
+});
+
+tryBuildFront();
+void initDb();
+server.listen(PORT, HOST, () => {
+  console.log(`[standalone] front + back sur UN seul port : http://${HOST}:${PORT}/`);
+  console.log(`[standalone]   front  : ${frontBuilt() ? 'éditeur servi à /' : 'client/dist absent, instructions servies à / (bun install && bun run build:client, une fois)'}`);
+  console.log('[standalone]   back   : POST /actions (rooms, signalisation intégrée, workspace local) — PostgreSQL via DATABASE_URL');
+  console.log(`[standalone]   relais : ws://${HOST}:${PORT}/relay (signalisation WebRTC, même port)`);
+  console.log(`[standalone]   santé  : http://${HOST}:${PORT}/health`);
+  console.log('[standalone]   propriétaire = accès loopback direct (sans reverse-proxy) ; tout visiteur distant est invité, sans accès aux préférences/TURN.');
+});
+for (const sig of ['SIGTERM', 'SIGINT']) {
+  process.on(sig, () => {
+    console.log(`[standalone] ${sig}, arrêt propre`);
+    relay.close();
+    void pool?.end().catch(() => undefined);
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 2000).unref();
+  });
+}
