@@ -1,0 +1,178 @@
+name: Tests et déploiement alwaysdata
+
+# Déclencheurs : push sur main et lancement manuel uniquement.
+# Le job de déploiement est en plus verrouillé sur la branche main :
+# aucun déploiement depuis une pull request ni depuis une autre branche.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Tests (PostgreSQL réel)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: unity_vrc_test
+          POSTGRES_PASSWORD: unity_vrc_test_password
+          POSTGRES_DB: unity_vrc_webxr_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U unity_vrc_test -d unity_vrc_webxr_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      # Base éphémère du service container ci-dessus (identifiants de test
+      # jetables, aucun secret de production dans ce job).
+      TEST_DATABASE_URL: postgres://unity_vrc_test:unity_vrc_test_password@127.0.0.1:5432/unity_vrc_webxr_test
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Installer Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Installer Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Installer les dépendances
+        run: bun install
+
+      - name: Typecheck
+        run: bun run typecheck
+
+      - name: Test du relais WebSocket
+        run: node server/websocket-relay/test.mjs
+
+      - name: Build du front (pour le test du serveur unique)
+        run: bun run build:client
+
+      - name: Migration PostgreSQL dédiée (base de test)
+        env:
+          DATABASE_URL: ${{ env.TEST_DATABASE_URL }}
+        run: node server/migrate.mjs
+
+      - name: Test du serveur unique (front + back, PostgreSQL réel)
+        run: node server/test-standalone.mjs
+
+  deploy:
+    name: Build, migration et déploiement alwaysdata
+    needs: test
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency:
+      group: alwaysdata-production
+      cancel-in-progress: false
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Installer Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Installer Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Installer les dépendances
+        run: bun install
+
+      # Exactement cinq secrets, sans doublon (voir le README) :
+      # DATABASE_URL est réutilisé pour la migration ET le .env déployé.
+      - name: Vérifier les secrets requis
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          ALWAYSDATA_HOST: ${{ secrets.ALWAYSDATA_HOST }}
+          ALWAYSDATA_USERNAME: ${{ secrets.ALWAYSDATA_USERNAME }}
+          ALWAYSDATA_PASSWORD: ${{ secrets.ALWAYSDATA_PASSWORD }}
+          ALWAYSDATA_TARGET: ${{ secrets.ALWAYSDATA_TARGET }}
+        run: |
+          missing=""
+          for name in DATABASE_URL ALWAYSDATA_HOST ALWAYSDATA_USERNAME ALWAYSDATA_PASSWORD ALWAYSDATA_TARGET; do
+            if [ -z "${!name}" ]; then
+              missing="$missing $name"
+            fi
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::Secrets GitHub manquants :$missing (voir la section Déploiement du README)."
+            exit 1
+          fi
+          echo "Les cinq secrets requis sont présents (valeurs jamais affichées)."
+
+      # PORT et HOST sont des valeurs fixes de repli, pas des secrets :
+      # sur alwaysdata, les variables HOST/IP et PORT fournies par la
+      # plateforme ont priorité au démarrage du serveur.
+      - name: Générer le .env depuis les secrets
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: |
+          case "$DATABASE_URL" in
+            *$'\n'*|*$'\r'*)
+              echo "::error::DATABASE_URL contient un saut de ligne : secret invalide."
+              exit 1
+              ;;
+          esac
+          umask 077
+          printf 'PORT=18765\nHOST=127.0.0.1\nDATABASE_URL=%s\n' "$DATABASE_URL" > .env
+          chmod 600 .env
+          echo ".env généré (PORT/HOST fixes, DATABASE_URL depuis le secret ; contenu jamais affiché)."
+
+      - name: Build du front
+        run: bun run build:client
+
+      - name: Assembler le bundle déployable
+        run: node scripts/bundle.mjs --env-file .env --out bundle
+
+      - name: Installer les dépendances de production du bundle
+        run: |
+          npm --prefix bundle install --omit=dev --ignore-scripts --no-bin-links --no-audit --no-fund
+          test -f bundle/.env
+          test -f bundle/client/dist/index.html
+          test -f bundle/server/standalone.mjs
+          test -d bundle/node_modules/pg
+          echo "Bundle autonome vérifié : front, serveur, migrations, relais, pg et .env présents."
+
+      # Même DATABASE_URL que celle écrite dans le .env déployé.
+      # La base doit être joignable depuis les runners GitHub.
+      - name: Lancer la migration PostgreSQL
+        working-directory: bundle
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: node server/migrate.mjs
+
+      # Authentification par mot de passe uniquement, comme demandé :
+      # aucun champ de clé SSH, aucune vérification d'identité d'hôte.
+      # Port SSH 22 en dur : pas de secret supplémentaire.
+      - name: Déployer sur alwaysdata via SCP (mot de passe)
+        uses: appleboy/scp-action@v1
+        with:
+          host: ${{ secrets.ALWAYSDATA_HOST }}
+          username: ${{ secrets.ALWAYSDATA_USERNAME }}
+          password: ${{ secrets.ALWAYSDATA_PASSWORD }}
+          port: 22
+          source: bundle
+          target: ${{ secrets.ALWAYSDATA_TARGET }}
+          strip_components: 1
+          overwrite: true
+
+      - name: Rappel redémarrage alwaysdata
+        run: |
+          echo "Bundle copié sur alwaysdata."
+          echo "SCP copie les fichiers mais ne redémarre pas le processus Node déjà en cours :"
+          echo "si le site tournait déjà, redémarre-le dans alwaysdata (Web > Sites > Redémarrer),"
+          echo "puis vérifie la route /health du site."
