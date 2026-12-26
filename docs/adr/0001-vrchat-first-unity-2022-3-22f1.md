@@ -16,6 +16,106 @@ Aligner tout le produit sur la référence VRChat, figée en constantes (`UNITY_
 - export YAML compatible Force Text, `ProjectVersion.txt` aligné, README d'import guidant vers le projet Worlds du Creator Companion ;
 - scripts en UdonSharp (le seul code accepté par VRChat), jamais de C# arbitraire.
 
+## Structure de données : modèle de scène
+
+Le modèle est défini dans `client/src/model.ts` (scripts dans `client/src/udon.ts`, prefabs dans `client/src/App.tsx`). Il est sérialisé tel quel en JSON : snapshot de room et `workspace_state.scene_json` (ADR-0002), message `scene` du DataChannel (ADR-0005), export/import JSON. La hiérarchie est une liste plate : chaque objet pointe vers son parent par `parentId`, les enfants se déduisent par balayage.
+
+```mermaid
+classDiagram
+    class SceneData {
+        +string name — nom du projet et de la scène
+        +List~GameObjectData~ objects — liste plate, hiérarchie par parentId
+        +List~ScriptAsset~ scripts — scripts du projet, voir ADR-0010
+    }
+    class GameObjectData {
+        +string id — go-… unique, stable entre sauvegardes
+        +string name — unique dans la scène à la création
+        +string parentId — id du parent, null si racine
+        +boolean active
+        +Kind kind — type d objet, voir note
+        +Vec3 pos — position locale [x, y, z]
+        +Vec3 rot — rotation locale en degrés, ordre XYZ
+        +Vec3 scale — échelle locale
+        +string color — matériau : couleur hex
+        +number roughness — matériau, 0 à 1
+        +number metalness — matériau, 0 à 1
+        +string collider — none, box, sphere ou capsule
+        +boolean isTrigger
+        +Rigidbody rigidbody
+        +string tag — Untagged, Respawn, MainCamera…
+        +string layer — layer VRChat, Default, MirrorReflection…
+        +LightSettings light — réglages si kind lumière
+        +number cameraFov — si kind camera
+        +VrcComponents vrc — composants VRChat, voir ADR-0011
+        +string scriptId — script attaché, null si aucun
+    }
+    class Rigidbody {
+        +boolean enabled
+        +number mass
+        +boolean gravity
+        +boolean kinematic
+    }
+    class LightSettings {
+        +number intensity
+        +number range
+        +number angle — spot uniquement
+        +string color — hex
+    }
+    class VrcComponents {
+        +SceneDescriptor sceneDescriptor
+        +Pickup pickup
+        +boolean objectSync
+        +boolean station
+        +boolean mirror
+        +boolean videoPlayer
+        +boolean portalMarker
+        +boolean audioSource
+        +boolean spatialAudio
+        +boolean avatarPedestal
+        +boolean uiShape
+        +boolean udonBehaviour
+    }
+    class SceneDescriptor {
+        +boolean enabled
+        +number capacity — défaut 16
+        +number respawnHeight — défaut -10
+    }
+    class Pickup {
+        +boolean enabled
+        +number proximity — défaut 0.2
+        +string orientation — Any, Grip ou Gun
+    }
+    class ScriptAsset {
+        +string id
+        +string name — nom de classe et de fichier
+        +string language — typescript ou udonsharp
+        +string source — code source complet
+    }
+    class Prefab {
+        +string name — clé unique, Assets/Prefabs/Nom.prefab
+        +GameObjectData data — copie profonde de l objet source
+    }
+    SceneData "1" *-- "0..*" GameObjectData : objects
+    SceneData "1" *-- "0..*" ScriptAsset : scripts
+    GameObjectData "0..1" o-- "0..*" GameObjectData : parentId vers enfants
+    GameObjectData "1" *-- "1" Rigidbody : rigidbody
+    GameObjectData "1" *-- "1" LightSettings : light
+    GameObjectData "1" *-- "1" VrcComponents : vrc
+    GameObjectData "0..*" --> "0..1" ScriptAsset : scriptId
+    VrcComponents "1" *-- "1" SceneDescriptor : sceneDescriptor
+    VrcComponents "1" *-- "1" Pickup : pickup
+    Prefab "1" *-- "1" GameObjectData : data
+    note for GameObjectData "Kind : empty, cube, sphere, capsule, cylinder, plane, quad, dirLight, pointLight, spotLight, camera, spawn, mirror, video, portal, pedestal, chair. Vec3 = [number, number, number]."
+```
+
+Choix portés par cette structure :
+
+- **Un seul objet plat par GameObject**, transform, matériau, collider, rigidbody, lumière et composants VRChat en champs, plutôt qu'un graphe de composants générique : l'Inspector, les validations VRChat et l'export YAML lisent les mêmes champs, sans registre de types.
+- **Matériau en ligne** (`color`/`roughness`/`metalness`) : à l'export, les objets partageant le même triplet partagent un seul `.mat` dédupliqué (`Mat_<hex>_r<…>_m<…>`).
+- **`vrc` toujours présent**, tout à `false` par défaut : activer un composant VRChat est un booléen (plus les réglages de `sceneDescriptor` et `pickup`), ce qui rend les validations et les placeholders d'export exhaustifs par construction (ADR-0011).
+- **Scripts dans la scène** : sauvegarde workspace et synchronisation de room les transportent comme les objets ; l'attachement est une référence `scriptId`, plusieurs objets peuvent partager un script (ADR-0010).
+- **Prefab = copie d'un `GameObjectData`** sous un nom, hors scène (`prefabs_json`, ADR-0002) : l'instanciation clone la copie avec un nouvel `id` et le `parentId` choisi ; les enfants de l'objet source ne sont pas embarqués.
+
 ## Conséquences
 
 - La map produite a un chemin de publication réel et documenté ; les erreurs VRChat fréquentes sont détectées avant Unity.

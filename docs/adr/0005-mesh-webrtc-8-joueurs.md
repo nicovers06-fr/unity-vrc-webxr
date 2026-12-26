@@ -25,6 +25,49 @@ flowchart TB
     D -.-> S
 ```
 
+## Structure de données : messages DataChannel et connexions par pair
+
+Après la signalisation (ADR-0004), tout circule en P2P : un `DataMessage` JSON par DataChannel (`client/src/network.ts`), plus la piste audio `getUserMedia` sur la même `RTCPeerConnection`. Le serveur ne voit ni l'un ni l'autre en régime établi.
+
+```mermaid
+classDiagram
+    class DataMessage {
+        +string t — presence, scene ou hello
+    }
+    class PresenceMessage {
+        +List~number~ pos — position [x, y, z], émise toutes les 120 ms
+        +number yaw — orientation horizontale
+        +boolean mic — micro ouvert ou non
+    }
+    class SceneMessage {
+        +string sceneJson — SceneData complet en JSON, dernier écrivain gagne
+    }
+    class HelloMessage {
+        +string pseudo
+        +string color — couleur d avatar hex
+    }
+    class PeerConn {
+        +RTCPeerConnection pc — une par autre joueur, max 7
+        +RTCDataChannel dc — null tant que le canal n est pas ouvert
+        +HTMLAudioElement audio — lecture de la voix du pair
+        +boolean makingOffer — négociation parfaite WebRTC
+    }
+    class RoomNetwork {
+        +string peerId — peer-… généré localement
+        +string code — code de room, mémoire seulement
+        +string mode — integree ou relais, voir ADR-0004
+        +List~PeerInfo~ peers — présence fusionnée serveur et P2P
+        +number signalCursor — curseur pollSignals, canal intégré
+    }
+    DataMessage <|-- PresenceMessage : t presence
+    DataMessage <|-- SceneMessage : t scene
+    DataMessage <|-- HelloMessage : t hello
+    RoomNetwork "1" *-- "0..7" PeerConn : une connexion par pair
+    PeerConn "1" --> "0..*" DataMessage : DataChannel JSON
+```
+
+La scène voyage entière (`sceneJson`, même format que le snapshot serveur de l'ADR-0002 et le modèle de l'ADR-0001) : pas d'opérations incrémentales, pas d'OT/CRDT, dernier écrivain gagne. La présence fine (`presence`, 120 ms) double le heartbeat serveur (positions en base, TTL 20 s) qui sert de filet quand le P2P ne s'établit pas.
+
 ## Conséquences
 
 - Zéro coût média serveur, latence minimale, confidentialité de la voix (client-à-client).

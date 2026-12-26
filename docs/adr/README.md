@@ -2,7 +2,7 @@
 
 > **Inaccessible depuis le web.** Ces ADR vivent dans le repo uniquement : pas dans le bundle de déploiement, servis sous aucune route (`/docs/adr`, `/adr`, traversées… = 404, testé), aucun lien depuis l'application ni la documentation publique (`/docs`, sources dans `docs/utilisateur/`). Les spécifications fonctionnelles associées sont dans `docs/specs/`.
 
-Format : contexte, décision, conséquences, alternatives envisagées. Un ADR accepté ne se réécrit pas : une décision qui change donne un nouvel ADR qui remplace l'ancien (statut « Remplacé par ADR-XXXX »).
+Format : contexte, décision, structure de données (diagrammes Mermaid `erDiagram`/`classDiagram` fidèles au code quand la décision porte sur des données : ADR-0001 modèle de scène, 0002 tables et migrations, 0004 messages de signalisation, 0005 messages DataChannel, 0010 scripts, 0011 composants VRC), conséquences, alternatives envisagées. Un ADR accepté ne se réécrit pas : une décision qui change donne un nouvel ADR qui remplace l'ancien (statut « Remplacé par ADR-XXXX »).
 
 | # | Décision | Statut |
 | --- | --- | --- |
