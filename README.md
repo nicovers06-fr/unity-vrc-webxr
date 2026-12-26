@@ -410,20 +410,27 @@ santé.
 
 ## L'éditeur lui-même
 
-Ce code est celui d'un **espace Muse** (TypeScript) : dans l'espace, le
-frontend React et les actions serveur tournent sur la plateforme Muse,
-via le SDK `@hatch/space-sdk` (voir `space.json`), avec sa base SQLite
-intégrée. Le même code se lance aussi **en auto-hébergé** hors plateforme
-(front + back, une commande Node, un seul port, PostgreSQL) : voir la
-section « Auto-hébergement » ci-dessus. Les versions des dépendances dans
-`package.json` sont celles utilisées par l'espace, plus `pg` pour le
-standalone ; le lockfile de la plateforme n'est pas inclus car il
-référence des chemins locaux.
+Ce code est celui d'un **espace Muse** (TypeScript) : dans l'espace, les
+actions serveur (`server/src/actions.ts`) tournent sur la plateforme Muse,
+via son SDK `@hatch/space-sdk` (voir `space.json`), avec sa base SQLite
+intégrée. Ce SDK est **privé** : il n'existe pas sur npm public, donc il
+n'est **pas** une dépendance de ce repo et la CI ne l'installe jamais. Le
+client, lui, est découplé du SDK : client API fetch maison
+(`client/src/api.ts`, protocole `POST ./actions` commun aux deux serveurs)
+et build Bun + plugin Tailwind officiel (`client/build.mjs`), uniquement
+des paquets publics. `bun run typecheck` couvre donc le périmètre public
+(le client) ; `server/src/actions.ts`, réservé à l'espace hébergé, n'est
+ni typechecké, ni buildé, ni déployé par la CI — le back auto-hébergé est
+`server/standalone.mjs`, qui implémente le même contrat d'actions sur
+PostgreSQL. Le même code se lance ainsi **en auto-hébergé** hors plateforme
+(front + back, une commande Node, un seul port) : voir la section
+« Auto-hébergement » ci-dessus. Le lockfile de la plateforme n'est pas
+inclus car il référence des chemins locaux.
 
 ```bash
-bun install
-bun run typecheck
-bun run build        # build client + serveur (nécessite le SDK de la plateforme)
+bun install          # paquets publics uniquement
+bun run typecheck    # client (périmètre public)
+bun run build        # build du front (client/dist)
 node server/standalone.mjs   # auto-hébergé : front + back, un seul port
 ```
 

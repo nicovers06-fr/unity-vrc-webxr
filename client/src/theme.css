@@ -37,6 +37,10 @@
 }
 
 html, body { background: var(--bg); color: var(--text); font-family: "Segoe UI", system-ui, -apple-system, sans-serif; }
+/* Racine pleine hauteur, sans les styles du SDK privé de l'espace hébergé :
+   l'éditeur occupe tout le viewport (espace Muse comme standalone). */
+html, body { height: 100%; margin: 0; }
+[data-generated-space-root], .hatch-space-root { height: 100%; }
 .mono { font-family: ui-monospace, Consolas, "SF Mono", monospace; }
 
 /* Disposition Unity par défaut : Hierarchy | Scene | Inspector, Project/Console en bas.
