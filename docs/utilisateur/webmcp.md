@@ -77,10 +77,10 @@ Les identifiants et le mot de passe **TURN ne transitent jamais par WebMCP**, ni
 
 | Outil | Rôle |
 | --- | --- |
-| `new_project` | Nouveau projet (File > New Project…) — **consequential** |
+| `new_project` | Nouveau projet dans le contexte courant, solo ou room (File > New Project…) — **consequential** |
 | `new_scene` | Nouvelle scène — **consequential** |
 | `rename_scene` | Renommer la scène / le projet |
-| `save_project` | Sauvegarder (Ctrl+S) — **consequential** |
+| `save_project` | Sauvegarder le projet du contexte courant, solo ou room (Ctrl+S) — **consequential** |
 | `export_scene_json` | Exporter le JSON de scène — **consequential** |
 | `export_vrchat_zip` | Générer le zip Unity VRChat — **consequential** |
 | `import_scene_json` | Importer une scène JSON — **consequential** |
@@ -105,9 +105,9 @@ Les identifiants et le mot de passe **TURN ne transitent jamais par WebMCP**, ni
 
 | Outil | Rôle |
 | --- | --- |
-| `create_room` | Créer une room protégée par code — **consequential** |
-| `join_room` | Rejoindre une room par son code (remplace la scène locale) — **consequential** |
-| `leave_room` | Quitter la room — **consequential** |
+| `create_room` | Créer une room protégée par code, avec son projet (`projectSource` copy/new) — **consequential** |
+| `join_room` | Rejoindre une room par son code (charge son projet, solo mis de côté intact) — **consequential** |
+| `leave_room` | Quitter la room (projet de la room sauvegardé, solo restauré) — **consequential** |
 | `set_microphone` | Activer / couper le micro — **consequential** |
 
 ### Prefabs

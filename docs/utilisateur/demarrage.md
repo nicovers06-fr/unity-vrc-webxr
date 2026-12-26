@@ -11,8 +11,8 @@ Au premier affichage, un écran d'accueil te demande :
 
 Ensuite, trois choix :
 
-- **Créer une room (code généré)** : tu démarres une session multi-joueurs avec ta scène actuelle, et l'éditeur génère un code du type `MAP-XXXX-XXXX` à partager à tes invités.
-- **Rejoindre** : saisis le code qu'on t'a donné, puis clique sur **Rejoindre**. La scène de la room remplace ta scène locale.
+- **Créer une room (code généré)** : tu démarres une session multi-joueurs ; tu choisis si le projet de la room est une **copie de ton projet solo** ou un **nouveau projet**, et l'éditeur génère un code du type `MAP-XXXX-XXXX` à partager à tes invités. **1 projet par room** : ton solo n'est jamais synchronisé ni écrasé, il sera restauré tel quel quand tu quitteras la room.
+- **Rejoindre** : saisis le code qu'on t'a donné, puis clique sur **Rejoindre**. Le projet propre à cette room se charge ; ton projet solo est mis de côté intact.
 - **Éditer en solo (sans room)** : tu entres directement dans l'éditeur, sans room. La **croix en haut à droite** de la popup (ou la touche **Échap**) fait exactement la même chose. Tu pourras créer ou rejoindre une room plus tard depuis l'onglet **Room & Vocal** en bas de l'écran, ou rouvrir cette popup sans recharger via **Window > Popup de démarrage** (ou le bouton **Popup de démarrage** de l'onglet Room & Vocal).
 
 > Le bouton de création de room reste désactivé tant que le pseudo est vide. C'est normal : choisis un pseudo d'abord.
@@ -30,8 +30,8 @@ Si tu débutes, pars du modèle **Map VRChat** (c'est la scène par défaut) : u
 
 ## Solo ou multi ?
 
-- **Solo** : tout se passe dans ton navigateur ; la sauvegarde dépend de ton mode d'accès (propriétaire ou invité, voir ci-dessous).
-- **Multi** : jusqu'à 8 joueurs dans la même room, édition synchronisée en temps réel et vocal P2P. Le détail est dans [Multi-joueurs : rooms et vocal](multi-joueurs.md).
+- **Solo** : ton projet personnel, jamais synchronisé avec qui que ce soit ; la sauvegarde dépend de ton mode d'accès (propriétaire ou invité, voir ci-dessous).
+- **Multi** : jusqu'à 8 joueurs dans la même room, projet de la room synchronisé en quasi temps réel entre participants et vocal P2P. Chaque room a son projet, distinct de ton solo et des autres rooms. Le détail est dans [Multi-joueurs : rooms et vocal](multi-joueurs.md).
 
 Tu peux passer de l'un à l'autre à tout moment depuis l'onglet **Room & Vocal** (panneau du bas) ou le menu **Window > Room & Vocal**.
 
@@ -39,8 +39,8 @@ Tu peux passer de l'un à l'autre à tout moment depuis l'onglet **Room & Vocal*
 
 L'éditeur distingue deux situations, et c'est important pour ne pas perdre ton travail :
 
-- **Propriétaire** : ton projet (scène, prefabs, Blueprint ID) et tes préférences (pseudo, couleur, relais, TURN) sont sauvegardés côté serveur, dans la base intégrée de l'espace ou de ton instance auto-hébergée. Tu retrouves tout à la prochaine ouverture. **Ctrl+S** sauvegarde explicitement, et la plupart des modifications sont aussi persistées automatiquement.
-- **Invité** (lien public partagé, ou visiteur distant d'une instance auto-hébergée) : tu pars de la scène par défaut et ton travail vit **dans ta session**. Pour le conserver, exporte-le : **File > Save As… (JSON de scène)** pour le réimporter plus tard, ou **Builder pour VRChat** pour le zip Unity. En multi, la scène de la room est en plus conservée côté serveur pour les arrivants tardifs.
+- **Propriétaire** : ton projet **solo** (scène, prefabs, Blueprint ID) et tes préférences (pseudo, couleur, relais, TURN) sont sauvegardés côté serveur, dans la base intégrée de l'espace ou de ton instance auto-hébergée. Tu retrouves tout à la prochaine ouverture. **Ctrl+S** sauvegarde explicitement le projet du contexte courant, et la plupart des modifications sont aussi persistées automatiquement, dans ce contexte uniquement.
+- **Invité** (lien public partagé, ou visiteur distant d'une instance auto-hébergée) : ton projet solo part de la scène par défaut et vit **dans ta session**. Pour le conserver, exporte-le : **File > Save As… (JSON de scène)** pour le réimporter plus tard, ou **Builder pour VRChat** pour le zip Unity. En multi, le projet de la room est en plus conservé côté serveur (arrivants tardifs, retour dans la room), sans jamais toucher ton solo.
 
 Dans les deux cas, l'export JSON et le zip VRChat sont toujours disponibles : c'est ta copie de sécurité universelle.
 

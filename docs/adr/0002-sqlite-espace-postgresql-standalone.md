@@ -32,7 +32,9 @@ Schéma identique des deux côtés (`server/src/schema.ts` côté SQLite, migrat
 erDiagram
     rooms {
         text code_hash PK "SHA-256 de vrchat-map-room:CODE, code jamais en clair"
-        text scene_json "snapshot SceneData en JSON, 600 000 car. max"
+        text scene_json "projet de la room : SceneData en JSON, 600 000 car. max"
+        text blueprint_id "Blueprint ID du projet de la room (0004)"
+        text prefabs_json "prefabs du projet de la room en JSON (0004)"
         int scene_version "incrémenté à chaque saveScene"
         text updated_by "peerId du dernier auteur du snapshot"
         int created_at "epoch ms"
@@ -77,7 +79,7 @@ erDiagram
     rooms ||--o{ signals : "boîte aux lettres de signalisation"
 ```
 
-`workspace_state` est indépendante des rooms : une seule ligne `main`, projet et préférences du propriétaire, jamais lue par un invité hormis `relay_url`. Le contenu de `scene_json` et `prefabs_json` est le modèle de scène décrit dans l'ADR-0001, sérialisé en JSON texte (plus petit dénominateur commun des deux dialectes).
+`workspace_state` est indépendante des rooms : une seule ligne `main`, projet **solo** et préférences du propriétaire, jamais lue par un invité hormis `relay_url`, jamais lue ni écrite par une room (1 projet par room, ADR-0013). Le contenu de `scene_json` et `prefabs_json` est le modèle de scène décrit dans l'ADR-0001, sérialisé en JSON texte (plus petit dénominateur commun des deux dialectes).
 
 Correspondance des deux jeux de migrations, même numéro, même intention :
 
@@ -86,6 +88,7 @@ Correspondance des deux jeux de migrations, même numéro, même intention :
 | 0001 | `0001_initial.sql` : tables d'échafaudage `entries`, `entry_details` | `0001_initial.sql` : volontairement vide (`SELECT 1`), garde la correspondance des numéros |
 | 0002 | `0002_rooms_peers_signals.sql` : supprime l'échafaudage, crée `rooms`, `peers`, `signals` | `0002_rooms_peers_signals.sql` : crée les mêmes tables + index `peers_room_hash_idx`, `signals_room_to_idx` |
 | 0003 | `0003_workspace_state.sql` : crée `workspace_state` | `0003_workspace_state.sql` : crée la même table |
+| 0004 | `0004_room_project_blueprint_prefabs.sql` : `rooms.blueprint_id` + `rooms.prefabs_json` (projet complet par room, ADR-0013) | `0004_room_project_blueprint_prefabs.sql` : mêmes colonnes |
 
 Correspondance des types : epoch ms `INTEGER` (SQLite) → `BIGINT` (PostgreSQL), `REAL` → `DOUBLE PRECISION`, `INTEGER PRIMARY KEY AUTOINCREMENT` → `BIGSERIAL`, `TEXT` inchangé. Toute évolution future ajoute la paire `NNNN` suivante dans les deux systèmes, jamais un seul.
 

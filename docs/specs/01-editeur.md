@@ -64,7 +64,7 @@ Physique Play : gravité −9,81 m/s² sur les Rigidbody actifs, non-kinematic, 
 
 ## 5. Projet, sauvegarde, import
 
-- **New Project…** : formulaire (nom validé, modèle vrchat/empty) → confirmation explicite listant les effets → création : sortie de room préalable, arrêt Play, reset sélection/historique/Blueprint ID, prefabs conservés, sauvegarde workspace si propriétaire. Le cœur `createNewProject` est partagé avec l'outil WebMCP `new_project`.
+- **New Project…** : formulaire (nom validé, modèle vrchat/empty) → confirmation explicite listant les effets **par contexte** → création dans le contexte courant uniquement (ADR-0013) : en room, seul le projet de la room est remplacé (diffusé + sauvegardé dans la room, solo intact) ; en solo, seul le solo (sauvegarde workspace si propriétaire, aucune room touchée). Arrêt Play, reset sélection/historique/Blueprint ID du contexte, prefabs du projet conservés. Le cœur `createNewProject` est partagé avec l'outil WebMCP `new_project`. Contexte courant affiché en permanence (barre de menus + barre de statut : Projet · Solo / Room CODE).
 - **New Scene** : `defaultScene()` remplace la scène, undoable, Blueprint ID et prefabs intacts.
 - **Save (Ctrl+S)** : `saveProject` serveur si propriétaire ; invité = message explicite, session seulement. Persistance automatique débouncée côté propriétaire pour scène/prefabs/préférences.
 - **Save As JSON** : téléchargement `<nom>.scene.json` (scène complète).
@@ -83,4 +83,4 @@ Overlay initial : pseudo (max 24, requis pour créer/rejoindre), 8 couleurs d'av
 - Pas de multi-sélection, pas d'Animator/terrain/meshes importés/textures, pas de C# Unity général (Udon uniquement).
 - Physique Play simplifiée (chute verticale, sol plat).
 - Historique Undo sans borne explicite ; scènes limitées par les plafonds serveur (snapshot 600 000 caractères, voir spec 03/07).
-- Un seul projet/workspace par instance (ligne `main`), pas de comptes utilisateurs.
+- Un seul projet **solo**/workspace par instance (ligne `main`), pas de comptes utilisateurs ; en revanche un projet par room, indépendant du solo et des autres rooms (ADR-0013).

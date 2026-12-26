@@ -98,7 +98,7 @@ Les champs numériques acceptent la virgule décimale (`1,5`) et se valident ave
 - **Project** : tes assets — dossiers Assets, Scenes, Materials, Prefabs, Scripts. Double-clique un prefab pour l'instancier, clique un matériau pour sélectionner un objet qui l'utilise, clique un script pour l'ouvrir. Le bouton Import .unity / .json y est aussi.
 - **Console** : les messages de l'éditeur (log, warning, error), filtrables par type, avec bouton Clear. C'est là que les erreurs détaillées s'affichent, en français.
 - **VRChat SDK** : le Control Panel façon SDK — plateforme cible PC / Quest, Build & Test, Build & Publish (guidé), Blueprint ID, validations VRChat et budgets de performance. Voir [Exporter vers VRChat](export-vrchat.md).
-- **Room & Vocal** : créer / rejoindre une room, code à partager, joueurs présents, micro, réglages relais / TURN.
+- **Room & Vocal** : créer une room (choix du projet de la room : copie du solo ou nouveau projet) / rejoindre une room (charge son projet, solo restauré à la sortie — 1 projet par room), code à partager, joueurs présents, micro, réglages relais / TURN. Le contexte courant (Projet · Solo / Room CODE) est affiché dans la barre de menus et la barre de statut.
 - **Scripts** : créer, éditer, attacher et compiler tes scripts TypeScript et Udon#. Voir [Scripts](scripts.md).
 
 ## Play, Pause, Step

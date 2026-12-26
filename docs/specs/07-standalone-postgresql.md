@@ -61,7 +61,9 @@ Mode dégradé sans base : front + docs + relais + health actifs, `loadWorkspace
 erDiagram
     rooms {
         text code_hash PK "SHA-256 du code, jamais en clair"
-        text scene_json "snapshot, ≤ 600 000 car."
+        text scene_json "projet de la room (scène+scripts), ≤ 600 000 car."
+        text blueprint_id "Blueprint ID du projet de la room (0004)"
+        text prefabs_json "prefabs du projet de la room (0004)"
         int scene_version
         text updated_by "peerId"
         int created_at
@@ -86,7 +88,7 @@ erDiagram
         int created_at "TTL 5 min"
     }
     workspace_state {
-        text id PK "ligne unique main"
+        text id PK "ligne unique main — projet SOLO uniquement"
         text scene_json
         text prefabs_json
         text blueprint_id
@@ -106,7 +108,7 @@ Pas de clés étrangères déclarées (nettoyage applicatif par TTL) ; `_migrati
 
 ## 5. Migrations parallèles
 
-Deux systèmes, même numérotation, même intention : `drizzle/NNNN_*.sql` (SQLite, espace) et `server/postgres/migrations/NNNN_*.sql` (PostgreSQL, standalone). **Tout changement de schéma = une migration dans chaque système, même numéro.** Actuel : 0001 initial, 0002 rooms/peers/signals, 0003 workspace_state. PostgreSQL : appliquées au démarrage du standalone et par `node server/migrate.mjs` (`--dry-run` sans connexion), chacune en transaction, suivies dans `_migrations`, réexécution sans danger. Parité vérifiée par `server/test-standalone.mjs` (rejeu des CREATE/DROP, comparaison tables/colonnes).
+Deux systèmes, même numérotation, même intention : `drizzle/NNNN_*.sql` (SQLite, espace) et `server/postgres/migrations/NNNN_*.sql` (PostgreSQL, standalone). **Tout changement de schéma = une migration dans chaque système, même numéro.** Actuel : 0001 initial, 0002 rooms/peers/signals, 0003 workspace_state, 0004 projet complet par room (blueprint/prefabs, ADR-0013). PostgreSQL : appliquées au démarrage du standalone et par `node server/migrate.mjs` (`--dry-run` sans connexion), chacune en transaction, suivies dans `_migrations`, réexécution sans danger. Parité vérifiée par `server/test-standalone.mjs` (rejeu des CREATE/DROP/ALTER ADD COLUMN, comparaison tables/colonnes).
 
 ## 6. Documentation /docs et non-exposition
 
@@ -119,6 +121,6 @@ Deux systèmes, même numérotation, même intention : `drizzle/NNNN_*.sql` (SQL
 ## 7. Limites connues
 
 - Miroir manuel des actions espace/standalone : risque de divergence, mitigé par le contrat typé `api.ts` et les tests standalone.
-- Workspace mono-utilisateur (une ligne `main`) ; pas de comptes, pas de multi-projets serveur.
-- Rooms/snapshots non purgés automatiquement.
+- Workspace mono-utilisateur (une ligne `main`, projet solo) ; pas de comptes. Les projets de room, eux, sont multiples (un par room, ADR-0013).
+- Rooms/projets de room non purgés automatiquement.
 - Rendu Markdown volontairement partiel (sous-ensemble de la doc utilisateur) ; pas d'images dans les pages publiques.

@@ -9,8 +9,9 @@
 //   GET  /              le front : l'éditeur buildé (client/dist), en statique
 //   POST /actions       le back : API des actions serveur, compatible avec le
 //                       client existant (POST {action, args} -> {data})
-//                       rooms, signalisation intégrée, snapshot de scène,
-//                       projet + préférences du propriétaire local
+//                       rooms (1 projet complet par room), signalisation
+//                       intégrée, projet solo + préférences du
+//                       propriétaire local
 //   WS   /relay         le relais WebSocket de signalisation WebRTC
 //                       (même logique partagée que server/websocket-relay/)
 //   GET  /docs          documentation utilisateur (docs/utilisateur/*.md,
@@ -47,6 +48,11 @@
 // erreur explicite en français (jamais un crash silencieux). Dès que la
 // base répond, les actions repartent sans redémarrage (nouvelle tentative
 // au plus toutes les 10 secondes).
+//
+// 1 projet par room : chaque ligne rooms porte SON projet complet
+// (scene_json + blueprint_id + prefabs_json, migration 0004), distinct du
+// projet solo de workspace_state et des autres rooms. Créer/rejoindre/
+// quitter une room ne lit ni n'écrit jamais le workspace solo.
 //
 // Propriétaire / invité hors espace Muse : il n'y a pas d'identité Muse
 // ici. Le workspace (projet solo, pseudo, relais, identifiants TURN) n'est
@@ -236,6 +242,8 @@ const actions = {
     const db = await ensureDb();
     const { pseudo, peerId, color } = joinFields(args);
     const sceneJson = str(args.sceneJson, 600_000);
+    const blueprintId = str(args.blueprintId, 128);
+    const prefabsJson = typeof args.prefabsJson === 'string' ? str(args.prefabsJson, 600_000) : '[]';
     const now = Date.now();
     for (let attempt = 0; attempt < 5; attempt++) {
       const code = genCode();
@@ -243,24 +251,28 @@ const actions = {
       const { rows } = await db.query('SELECT code_hash FROM rooms WHERE code_hash = $1', [roomHash]);
       if (rows.length) continue;
       await db.query(
-        'INSERT INTO rooms (code_hash, scene_json, scene_version, updated_by, created_at, updated_at) VALUES ($1,$2,1,$3,$4,$4)',
-        [roomHash, sceneJson, peerId, now]);
+        'INSERT INTO rooms (code_hash, scene_json, blueprint_id, prefabs_json, scene_version, updated_by, created_at, updated_at) VALUES ($1,$2,$3,$4,1,$5,$6,$6)',
+        [roomHash, sceneJson, blueprintId, prefabsJson, peerId, now]);
       await upsertPeer(db, peerId, roomHash, pseudo, color);
-      return { ok: true, code, peers: await listPeers(db, roomHash), sceneJson, sceneVersion: 1, error: null };
+      return { ok: true, code, peers: await listPeers(db, roomHash), sceneJson, blueprintId, prefabsJson, sceneVersion: 1, error: null };
     }
-    return { ok: false, code: '', peers: [], sceneJson: '', sceneVersion: 0, error: 'Impossible de générer un code libre, réessaie.' };
+    return { ok: false, code: '', peers: [], sceneJson: '', blueprintId: '', prefabsJson: '[]', sceneVersion: 0, error: 'Impossible de générer un code libre, réessaie.' };
   },
   async joinRoom(args) {
     const db = await ensureDb();
     const { pseudo, peerId, color } = joinFields(args);
     const { roomHash, room } = await roomOf(db, args);
-    if (!room) return { ok: false, peers: [], sceneJson: '', sceneVersion: 0, error: 'Room introuvable : vérifie le code.' };
+    if (!room) return { ok: false, peers: [], sceneJson: '', blueprintId: '', prefabsJson: '[]', sceneVersion: 0, error: 'Room introuvable : vérifie le code.' };
     const current = await listPeers(db, roomHash);
     if (!current.some((p) => p.id === peerId) && current.length >= MAX_PEERS_PER_ROOM) {
-      return { ok: false, peers: current, sceneJson: '', sceneVersion: 0, error: `Room pleine (max ${MAX_PEERS_PER_ROOM} joueurs en mesh P2P).` };
+      return { ok: false, peers: current, sceneJson: '', blueprintId: '', prefabsJson: '[]', sceneVersion: 0, error: `Room pleine (max ${MAX_PEERS_PER_ROOM} joueurs en mesh P2P).` };
     }
     await upsertPeer(db, peerId, roomHash, pseudo, color);
-    return { ok: true, peers: await listPeers(db, roomHash), sceneJson: room.scene_json, sceneVersion: room.scene_version, error: null };
+    return {
+      ok: true, peers: await listPeers(db, roomHash), sceneJson: room.scene_json,
+      blueprintId: room.blueprint_id ?? '', prefabsJson: room.prefabs_json ?? '[]',
+      sceneVersion: room.scene_version, error: null,
+    };
   },
   async heartbeat(args) {
     const db = await ensureDb();
@@ -309,15 +321,27 @@ const actions = {
     if (!(await requirePeer(db, args, roomHash))) return { ok: false, sceneVersion: room.scene_version };
     const version = room.scene_version + 1;
     await db.query(
-      'UPDATE rooms SET scene_json = $1, scene_version = $2, updated_by = $3, updated_at = $4 WHERE code_hash = $5',
-      [str(args.sceneJson, 600_000), version, str(args.peerId, 64), Date.now(), roomHash]);
+      `UPDATE rooms SET scene_json = $1,
+         blueprint_id = COALESCE($2, blueprint_id),
+         prefabs_json = COALESCE($3, prefabs_json),
+         scene_version = $4, updated_by = $5, updated_at = $6
+       WHERE code_hash = $7`,
+      [str(args.sceneJson, 600_000),
+       typeof args.blueprintId === 'string' ? str(args.blueprintId, 128) : null,
+       typeof args.prefabsJson === 'string' ? str(args.prefabsJson, 600_000) : null,
+       version, str(args.peerId, 64), Date.now(), roomHash]);
     return { ok: true, sceneVersion: version };
   },
   async getScene(args) {
     const db = await ensureDb();
     const { roomHash, room } = await roomOf(db, args);
-    if (!room || !(await requirePeer(db, args, roomHash))) return { ok: false, sceneJson: '', sceneVersion: 0 };
-    return { ok: true, sceneJson: room.scene_json, sceneVersion: room.scene_version };
+    if (!room || !(await requirePeer(db, args, roomHash))) {
+      return { ok: false, sceneJson: '', blueprintId: '', prefabsJson: '[]', sceneVersion: 0 };
+    }
+    return {
+      ok: true, sceneJson: room.scene_json, blueprintId: room.blueprint_id ?? '',
+      prefabsJson: room.prefabs_json ?? '[]', sceneVersion: room.scene_version,
+    };
   },
   async loadWorkspace(_args, req) {
     // Sans base : session invité dégradée, l'éditeur s'ouvre quand même.

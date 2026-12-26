@@ -16,13 +16,16 @@ export interface Peer {
 }
 
 export interface ActionContract {
+  // 1 projet par room : create/join/save/get transportent le projet
+  // complet de la room (scène + Blueprint ID + prefabs du projet),
+  // distinct du projet solo (loadWorkspace/saveProject).
   createRoom: {
-    request: { pseudo: string; peerId: string; color: string; sceneJson: string };
-    response: { ok: boolean; code: string; peers: Peer[]; sceneJson: string; sceneVersion: number; error: string | null };
+    request: { pseudo: string; peerId: string; color: string; sceneJson: string; blueprintId?: string; prefabsJson?: string };
+    response: { ok: boolean; code: string; peers: Peer[]; sceneJson: string; blueprintId: string; prefabsJson: string; sceneVersion: number; error: string | null };
   };
   joinRoom: {
     request: { pseudo: string; peerId: string; color: string; code: string };
-    response: { ok: boolean; peers: Peer[]; sceneJson: string; sceneVersion: number; error: string | null };
+    response: { ok: boolean; peers: Peer[]; sceneJson: string; blueprintId: string; prefabsJson: string; sceneVersion: number; error: string | null };
   };
   heartbeat: {
     request: { code: string; peerId: string; pos: [number, number, number]; yaw: number; mic: boolean };
@@ -37,12 +40,12 @@ export interface ActionContract {
     response: { ok: boolean; signals: { id: number; fromPeer: string; payload: string }[]; lastId: number };
   };
   saveScene: {
-    request: { code: string; peerId: string; sceneJson: string };
+    request: { code: string; peerId: string; sceneJson: string; blueprintId?: string; prefabsJson?: string };
     response: { ok: boolean; sceneVersion: number };
   };
   getScene: {
     request: { code: string; peerId: string };
-    response: { ok: boolean; sceneJson: string; sceneVersion: number };
+    response: { ok: boolean; sceneJson: string; blueprintId: string; prefabsJson: string; sceneVersion: number };
   };
   loadWorkspace: {
     request: Record<string, never>;

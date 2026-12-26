@@ -17,7 +17,9 @@
 //
 // ajoute le bout en bout complet : createRoom/joinRoom/heartbeat/
 // postSignal/pollSignals/saveScene/getScene, workspace propriétaire local
-// vs invité via reverse-proxy (TURN jamais exposé).
+// vs invité via reverse-proxy (TURN jamais exposé), et le scénario
+// 1 projet par room : room A nommée/modifiée, solo intact, room B
+// différente, retour dans A = son projet retrouvé.
 // Nécessite Node >= 22 (WebSocket + fetch globaux côté test) ; le serveur
 // lui-même tourne sous Node >= 18 (+ pilote pg installé).
 import { spawn } from 'node:child_process';
@@ -169,6 +171,10 @@ function finalSchema(dir) {
       tables.set(m[1], columns);
     }
     for (const m of sql.matchAll(/DROP TABLE(?:\s+IF EXISTS)?\s+(\w+)\s*;/g)) tables.delete(m[1]);
+    for (const m of sql.matchAll(/ALTER TABLE\s+(\w+)\s+ADD COLUMN\s+(\w+)/g)) {
+      const columns = tables.get(m[1]);
+      if (columns && !columns.includes(m[2])) columns.push(m[2]);
+    }
   }
   return { files, tables };
 }
@@ -234,6 +240,43 @@ try {
     const saved = await action('saveScene', { code: created.code, peerId: 'peer-bbbb', sceneJson: '{"name":"V2","objects":[]}' });
     const fetched = await action('getScene', { code: created.code, peerId: 'peer-aaaa' });
     check('saveScene/getScene', saved.ok === true && saved.sceneVersion === 2 && fetched.sceneJson.includes('V2'));
+    // --- 1 projet par room : A nommée/modifiée, solo intact, B différente,
+    // retour dans A = projet de A retrouvé. Le solo n'est jamais
+    // synchronisé ni écrasé par un projet remote.
+    const soloScene = JSON.stringify({ name: 'Projet Solo', objects: [], scripts: [] });
+    await action('saveProject', { sceneJson: soloScene, prefabsJson: '[]', blueprintId: 'wrld_solo' });
+    const sceneA = JSON.stringify({ name: 'Projet Room A', objects: [{ id: 'a1', name: 'CubeA' }], scripts: [] });
+    const roomA = await action('createRoom', {
+      pseudo: 'Nico', peerId: 'peer-aaaa', color: '#ff7a1a',
+      sceneJson: sceneA, blueprintId: 'wrld_a', prefabsJson: '[{"name":"PrefabA","data":{"id":"pa"}}]',
+    });
+    check('room A créée avec son projet complet (blueprint + prefabs)',
+      roomA.ok === true && roomA.blueprintId === 'wrld_a' && roomA.prefabsJson.includes('PrefabA'), roomA.code);
+    const sceneAv2 = JSON.stringify({ name: 'Projet Room A v2', objects: [{ id: 'a1', name: 'CubeA2' }], scripts: [] });
+    await action('saveScene', {
+      code: roomA.code, peerId: 'peer-aaaa', sceneJson: sceneAv2,
+      blueprintId: 'wrld_a2', prefabsJson: '[{"name":"PrefabA2","data":{"id":"pa2"}}]',
+    });
+    const soloAfterA = await action('loadWorkspace', {});
+    check('solo intact après création + édition de la room A',
+      soloAfterA.sceneJson === soloScene && soloAfterA.blueprintId === 'wrld_solo');
+    const sceneB = JSON.stringify({ name: 'Projet Room B', objects: [], scripts: [] });
+    const roomB = await action('createRoom', {
+      pseudo: 'Nico', peerId: 'peer-aaaa', color: '#ff7a1a',
+      sceneJson: sceneB, blueprintId: '', prefabsJson: '[]',
+    });
+    check('room B différente de A (autre code, autre projet)',
+      roomB.ok === true && roomB.code !== roomA.code && roomB.sceneJson === sceneB);
+    const backInA = await action('joinRoom', { code: roomA.code, pseudo: 'Nico', peerId: 'peer-cccc', color: '#ff7a1a' });
+    check('retour dans A : projet de A retrouvé (v2, blueprint, prefabs)',
+      backInA.ok === true && backInA.sceneJson === sceneAv2
+      && backInA.blueprintId === 'wrld_a2' && backInA.prefabsJson.includes('PrefabA2'));
+    const backInB = await action('joinRoom', { code: roomB.code, pseudo: 'Ruby', peerId: 'peer-dddd', color: '#2dd4ee' });
+    check('room B inchangée par les éditions de A',
+      backInB.ok === true && backInB.sceneJson === sceneB && backInB.blueprintId === '');
+    const soloFinal = await action('loadWorkspace', {});
+    check('solo toujours intact après A + B (jamais synchronisé)',
+      soloFinal.sceneJson === soloScene && soloFinal.blueprintId === 'wrld_solo');
     const wsOwner = await action('loadWorkspace', {});
     check('loadWorkspace loopback = propriétaire, standalone', wsOwner.isOwner === true && wsOwner.standalone === true);
     await action('savePreferences', { pseudo: 'Nico', color: '#ff7a1a', relayUrl: '', turnUrl: 'turn:exemple.fr:3478', turnUser: 'u', turnCred: 'secret-test' });

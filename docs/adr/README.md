@@ -18,3 +18,4 @@ Format : contexte, décision, structure de données (diagrammes Mermaid `erDiagr
 | [0010](0010-typescript-sous-ensemble-udonsharp.md) | TypeScript → Udon# par sous-ensemble documenté, refus explicite | Accepté |
 | [0011](0011-placeholders-vrc-udon.md) | Composants VRChat exportés en placeholders documentés | Accepté |
 | [0012](0012-documentation-publique-specs-adr-internes.md) | Documentation utilisateur publique sur /docs, specs/ADR hors web | Accepté |
+| [0013](0013-un-projet-par-room-solo-non-synchronise.md) | 1 projet par room, projet solo jamais synchronisé, sync remote fluide (ops incrémentales) | Accepté |

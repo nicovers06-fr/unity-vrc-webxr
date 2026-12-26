@@ -37,7 +37,7 @@ Ton réseau bloque la connexion directe entre navigateurs. Présence et scène r
 L'URL de relais configurée dans Preferences ne répond pas. La room continue en signalisation intégrée. Corrige l'URL `wss://…` ou vide le champ pour revenir au défaut.
 
 **Je ne vois pas les modifications des autres / la scène a été remplacée.**
-En multi, la dernière version de scène gagne. Si tu rejoins une room, sa scène remplace la tienne (exporte ton solo en JSON avant). Si une resynchronisation te semble nécessaire, quitte et rejoins la room : tu recharges le snapshot à jour.
+En multi, le projet de la room est synchronisé en quasi temps réel (changements incrémentaux P2P) et la dernière version gagne si deux joueurs modifient le même objet en même temps. Rejoindre une room charge son projet propre : ton projet solo n'est pas écrasé, il est mis de côté et restauré quand tu quittes la room (vérifie le contexte affiché dans la barre de statut : Solo ou Room + code). Si une resynchronisation te semble nécessaire, quitte et rejoins la room : tu recharges le projet de la room à jour depuis le serveur.
 
 ## VR
 

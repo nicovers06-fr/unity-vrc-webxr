@@ -16,6 +16,7 @@ import {
   validateVRChat, vrcBudgets, zipFiles, type GameObjectData, type Kind, type SceneData, type Vec3,
 } from "./model";
 import { RoomNetwork, type DataMessage, type PeerInfo } from "./network";
+import { applyProjectOps, diffProject } from "./projectSync";
 import { registerWebMcpTools, toolOk, wrapTool, type WebMcpStatus, type WebMcpTool } from "./webmcp";
 import { CS_TEMPLATE, TS_TEMPLATE, cleanScriptName, compileScript, type ScriptAsset, type ScriptLanguage } from "./udon";
 import { api } from "./api";
@@ -26,10 +27,35 @@ interface LogEntry { id: number; type: LogType; text: string; time: string }
 interface MenuItem { label: string; shortcut?: string; action?: () => void; disabled?: boolean; sep?: boolean; children?: MenuItem[]; checked?: boolean }
 interface Prefab { name: string; data: GameObjectData }
 
+// 1 projet par room, et le solo à part : un projet complet = scène
+// (objets + scripts) + Blueprint ID + prefabs du projet. Le projet solo
+// vit dans le workspace propriétaire ; chaque room stocke le sien dans sa
+// ligne serveur. Les deux ne se lisent ni ne s'écrivent jamais l'un
+// l'autre : entrer dans une room met le solo de côté (snapshot mémoire,
+// déjà persisté si propriétaire), quitter le restaure tel quel.
+interface ProjectSnapshot { scene: SceneData; blueprintId: string; prefabs: Prefab[] }
+
+function parsePrefabsJson(json: string): Prefab[] {
+  try {
+    const parsed: unknown = JSON.parse(json);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (pf): pf is Prefab => Boolean(pf) && typeof pf === "object"
+        && typeof (pf as Prefab).name === "string" && Boolean((pf as Prefab).data),
+    );
+  } catch { return []; }
+}
+const cloneProject = (project: ProjectSnapshot): ProjectSnapshot => structuredClone(project);
+const projectFingerprint = (project: ProjectSnapshot): string => JSON.stringify({
+  scene: project.scene, blueprintId: project.blueprintId, prefabs: project.prefabs,
+});
+
 const PLAYER_COLORS = ["#ff7a1a", "#2dd4ee", "#4ade80", "#f472b6", "#facc15", "#a78bfa", "#fb7185", "#38bdf8"];
-// Persistance : base intégrée de l'espace via les actions serveur
-// (loadWorkspace / saveProject / savePreferences). Aucun stockage navigateur :
-// c'était lui qui bloquait la publication du lien public de l'espace.
+// Persistance : base intégrée de l'espace via les actions serveur.
+// loadWorkspace/saveProject = projet SOLO du propriétaire uniquement ;
+// createRoom/joinRoom/saveScene/getScene = projet de LA room concernée.
+// Aucun stockage navigateur : c'était lui qui bloquait la publication du
+// lien public de l'espace.
 
 function NumField({ label, value, onCommit, step = 0.1 }: { label: string; value: number; onCommit: (v: number) => void; step?: number }) {
   const [text, setText] = useState<string | null>(null);
@@ -176,6 +202,11 @@ export function App() {
   const [turnUser, setTurnUser] = useState("");
   const [turnCred, setTurnCred] = useState("");
   const [joinCode, setJoinCode] = useState("");
+  // Création de room : choix explicite du projet de la room — copie du
+  // projet solo courant, ou nouveau projet (nom ci-dessous). Dans les deux
+  // cas le solo reste intact et sera restauré en quittant la room.
+  const [createRoomSource, setCreateRoomSource] = useState<"copy" | "new">("copy");
+  const [createRoomProjectName, setCreateRoomProjectName] = useState("Nouvelle map VRChat");
   const [entered, setEntered] = useState(false);
   const [roomCode, setRoomCode] = useState<string | null>(null);
   const [signalingMode, setSignalingMode] = useState<"integree" | "relais" | null>(null);
@@ -235,6 +266,18 @@ export function App() {
   const initialSceneRef = useRef(scene);
   const prefabsRef = useRef(prefabs);
   const blueprintRef = useRef(blueprintId);
+  const roomCodeRef = useRef<string | null>(null);
+  // Projet solo mis de côté pendant qu'on est dans une room (restauré à la
+  // sortie). null hors room.
+  const soloProjectRef = useRef<ProjectSnapshot | null>(null);
+  // Empreinte du dernier projet reçu/appliqué depuis la room : l'autosave
+  // ne renvoie pas en écho ce qu'on vient de recevoir.
+  const lastRemoteProjectRef = useRef("");
+  // Dernier état du projet de la room connu comme synchronisé (envoyé en
+  // ops ou reçu) : base du diff incrémental. Hors room, inutilisé — le
+  // projet solo n'est synchronisé avec personne.
+  const lastSyncedProjectRef = useRef<ProjectSnapshot | null>(null);
+  const fetchingProjectRef = useRef(false);
 
   sceneRef.current = scene;
   selectedRef.current = selectedId;
@@ -242,6 +285,7 @@ export function App() {
   isOwnerRef.current = isOwner;
   prefabsRef.current = prefabs;
   blueprintRef.current = blueprintId;
+  roomCodeRef.current = roomCode;
 
   const log = useCallback((text: string, type: LogType = "log") => {
     logId.current += 1;
@@ -254,7 +298,7 @@ export function App() {
   // rouvre depuis Window ou l'onglet Room & Vocal, sans recharger.
   const closeWelcome = useCallback(() => {
     setEntered(true);
-    if (!roomCode) log("Mode solo : tu pourras créer/rejoindre une room depuis l'onglet Room & Vocal ou Window > Popup de démarrage.");
+    if (!roomCode) log(`Mode solo : projet « ${sceneRef.current.name} ». Tu pourras créer/rejoindre une room depuis l'onglet Room & Vocal ou Window > Popup de démarrage — chaque room a son propre projet, ton solo sera restauré tel quel à la sortie.`);
   }, [log, roomCode]);
   const reopenWelcome = useCallback(() => { setEntered(false); }, []);
 
@@ -286,7 +330,68 @@ export function App() {
     mutate((s) => ({ ...s, objects: s.objects.map((o) => (o.id === id ? { ...o, ...patch } : o)) }), undo);
   }, [mutate]);
 
-  // ---- Chargement du projet + préférences (base intégrée de l'espace) ----
+  // ---- Projet courant : solo ou room, jamais les deux à la fois ----
+  const currentProject = useCallback((): ProjectSnapshot => cloneProject({
+    scene: sceneRef.current, blueprintId: blueprintRef.current, prefabs: prefabsRef.current,
+  }), []);
+
+  // Bascule de contexte (entrer/quitter une room, nouveau projet) :
+  // sélection et historique ne traversent jamais d'un projet à l'autre
+  // (un undo ne doit pas ressusciter la scène d'une autre room dans le solo).
+  const switchProject = useCallback((project: ProjectSnapshot) => {
+    undoStack.current = [];
+    redoStack.current = [];
+    preDragRef.current = null;
+    setHistoryTick((t) => t + 1);
+    velocities.current.clear();
+    knownSceneVersion.current = 0;
+    lastDcSceneAt.current = 0;
+    applyingRemoteUntil.current = Date.now() + 400;
+    lastRemoteProjectRef.current = projectFingerprint(project);
+    lastSyncedProjectRef.current = cloneProject(project);
+    sceneRef.current = project.scene;
+    setSceneState(project.scene);
+    blueprintRef.current = project.blueprintId;
+    setBlueprintId(project.blueprintId);
+    prefabsRef.current = project.prefabs;
+    setPrefabs(project.prefabs);
+    setSelectedId(null);
+    setSelectedScriptId(null);
+    setExpanded(new Set());
+    setRenamingId(null);
+    setHierSearch("");
+    setContextMenu(null);
+  }, []);
+
+  // Projet reçu des autres joueurs de la room (DataChannel ou
+  // resynchronisation serveur) : appliqué au contexte room uniquement,
+  // sans polluer l'historique local ni le projet solo mis de côté.
+  const applyRemoteProject = useCallback((project: ProjectSnapshot) => {
+    applyingRemoteUntil.current = Date.now() + 400;
+    lastRemoteProjectRef.current = projectFingerprint(project);
+    lastSyncedProjectRef.current = cloneProject(project);
+    sceneRef.current = project.scene;
+    setSceneState(project.scene);
+    blueprintRef.current = project.blueprintId;
+    setBlueprintId(project.blueprintId);
+    prefabsRef.current = project.prefabs;
+    setPrefabs(project.prefabs);
+    if (selectedRef.current && !project.scene.objects.some((o) => o.id === selectedRef.current)) {
+      setSelectedId(null);
+    }
+  }, []);
+
+  const stopPlayIfNeeded = useCallback(() => {
+    if (playRef.current === "edit") return;
+    editorRef.current?.stopPlay();
+    if (editorRef.current) editorRef.current.physicsStep = null;
+    playSnapshot.current = null;
+    setPlayState("edit");
+    playRef.current = "edit";
+    setCenterTab("scene");
+  }, []);
+
+  // ---- Chargement du projet SOLO + préférences (base intégrée) ----
   useEffect(() => {
     let cancelled = false;
     void (async () => {
@@ -299,13 +404,11 @@ export function App() {
               const loaded = parseSceneJson(ws.sceneJson);
               sceneRef.current = loaded;
               setSceneState(loaded);
-              log(`Projet chargé depuis l'espace : ${loaded.name} (${loaded.objects.length} GameObjects).`);
+              log(`Projet solo chargé depuis l'espace : ${loaded.name} (${loaded.objects.length} GameObjects). Chaque room aura son propre projet, distinct de celui-ci.`);
             } catch { log("Projet sauvegardé illisible : scène par défaut conservée.", "warning"); }
           }
-          try {
-            const parsed = JSON.parse(ws.prefabsJson) as Prefab[];
-            if (Array.isArray(parsed)) setPrefabs((prev) => (prev.length ? prev : parsed));
-          } catch { /* prefabs illisibles : liste vide */ }
+          const loadedPrefabs = parsePrefabsJson(ws.prefabsJson);
+          if (loadedPrefabs.length) setPrefabs((prev) => (prev.length ? prev : loadedPrefabs));
           setBlueprintId((prev) => prev || ws.blueprintId);
           setPseudo((prev) => prev || ws.pseudo);
           setPlayerColor((prev) => (prev === PLAYER_COLORS[0] && ws.color ? ws.color : prev));
@@ -321,7 +424,7 @@ export function App() {
           }
           hydratedRef.current = true;
           if (!ws.isOwner) {
-            log("Session invité : tu pars de la scène par défaut et tes éditions restent dans cette session (exporte le zip/JSON, ou rejoins une room avec son code pour recevoir et conserver la map côté serveur).", "warning");
+            log("Session invité : ton projet solo part de la scène par défaut et reste dans cette session (exporte le zip/JSON pour le garder). Rejoindre une room charge le projet de cette room — distinct de ton solo, restauré quand tu la quittes.", "warning");
           }
           return;
         } catch (err) {
@@ -391,27 +494,80 @@ export function App() {
     editor.syncAvatars([...presences.values()], networkRef.current.peerId);
   }, [presences]);
 
-  // Autosave du projet dans la base intégrée de l'espace (propriétaire
-  // uniquement, après chargement initial, hors Play) + diffusion multi.
+  // Autosave STRICTEMENT par contexte (1 projet par room) :
+  // - en solo : projet solo -> workspace propriétaire (saveProject) ;
+  // - en room : projet de la room -> ligne de cette room (saveScene) +
+  //   diffusion P2P aux autres joueurs. Jamais l'inverse : éditer une
+  //   room n'écrase pas le solo, éditer le solo ne touche aucune room.
+  // Les valeurs sont capturées à la planification et le contexte est
+  // revérifié au déclenchement : un timer en attente ne peut pas écrire
+  // le projet d'un contexte dans l'autre après une bascule.
   useEffect(() => {
-    const t = window.setTimeout(() => {
-      if (hydratedRef.current && isOwnerRef.current === true && playRef.current === "edit") {
-        void api.saveProject({ sceneJson: JSON.stringify(sceneRef.current) }).catch(() => undefined);
-      }
-    }, 800);
-    const net = networkRef.current;
-    if (net && roomCode && Date.now() > applyingRemoteUntil.current && playRef.current === "edit") {
-      if (broadcastTimer.current) window.clearTimeout(broadcastTimer.current);
-      broadcastTimer.current = window.setTimeout(() => {
-        net.broadcast({ t: "scene", sceneJson: JSON.stringify(sceneRef.current) });
-      }, 180);
-      if (saveTimer.current) window.clearTimeout(saveTimer.current);
-      saveTimer.current = window.setTimeout(() => {
-        void net.saveScene(JSON.stringify(sceneRef.current)).then((v) => { if (v) knownSceneVersion.current = v; });
-      }, 1400);
+    if (playState !== "edit") return;
+    const project: ProjectSnapshot = { scene, blueprintId, prefabs };
+    if (!roomCode) {
+      if (!hydratedRef.current || isOwnerRef.current !== true) return;
+      const t = window.setTimeout(() => {
+        if (roomCodeRef.current) return; // bascule en room entre-temps
+        void api.saveProject({
+          sceneJson: JSON.stringify(project.scene),
+          prefabsJson: JSON.stringify(project.prefabs),
+          blueprintId: project.blueprintId,
+        }).catch(() => undefined);
+      }, 800);
+      return () => window.clearTimeout(t);
     }
-    return () => window.clearTimeout(t);
-  }, [scene, roomCode, isOwner]);
+    const net = networkRef.current;
+    if (!net) return;
+    // Écho de ce qu'on vient de recevoir de la room : rien à renvoyer.
+    if (projectFingerprint(project) === lastRemoteProjectRef.current) return;
+    const code = roomCode;
+    // Synchronisation fluide du projet remote : ops incrémentales
+    // throttlées à 50 ms (leading + trailing), PAS débouncées — pendant
+    // un drag de gizmo ou une saisie de script, les autres participants
+    // voient le mouvement en continu (~20 envois/s, seuls les objets
+    // modifiés voyagent), au lieu d'attendre la fin du geste. Le timer
+    // n'est volontairement pas annulé à chaque édition : il lira l'état
+    // le plus récent au déclenchement.
+    if (!broadcastTimer.current) {
+      broadcastTimer.current = window.setTimeout(() => {
+        broadcastTimer.current = null;
+        if (networkRef.current !== net || roomCodeRef.current !== code) return;
+        const current = currentProject();
+        const base = lastSyncedProjectRef.current;
+        if (!base) {
+          net.broadcast({
+            t: "project",
+            sceneJson: JSON.stringify(current.scene),
+            blueprintId: current.blueprintId,
+            prefabsJson: JSON.stringify(current.prefabs),
+          });
+        } else {
+          const ops = diffProject(base, current);
+          if (ops.length) net.broadcast({ t: "ops", ops });
+        }
+        lastSyncedProjectRef.current = current;
+        lastRemoteProjectRef.current = projectFingerprint(current);
+      }, 50);
+    }
+    // Snapshot serveur du projet complet de la room (arrivants tardifs,
+    // persistance, resynchronisation) : débouncé, ce n'est pas le chemin
+    // chaud — le temps réel passe par les ops ci-dessus.
+    const payload = {
+      sceneJson: JSON.stringify(project.scene),
+      blueprintId: project.blueprintId,
+      prefabsJson: JSON.stringify(project.prefabs),
+    };
+    if (saveTimer.current) window.clearTimeout(saveTimer.current);
+    saveTimer.current = window.setTimeout(() => {
+      if (networkRef.current === net && roomCodeRef.current === code) {
+        void net.saveProject(payload).then((v) => { if (v) knownSceneVersion.current = v; });
+      }
+    }, 900);
+    return () => {
+      if (saveTimer.current) window.clearTimeout(saveTimer.current);
+    };
+  }, [scene, blueprintId, prefabs, roomCode, isOwner, playState, currentProject]);
 
   // Préférences persistées côté serveur (propriétaire uniquement) ; pour un
   // invité elles restent en mémoire de session.
@@ -423,14 +579,8 @@ export function App() {
     return () => window.clearTimeout(t);
   }, [pseudo, relayUrl, turnUrl, turnUser, turnCred, playerColor, isOwner]);
 
-  // Blueprint ID persisté avec le projet (propriétaire uniquement).
-  useEffect(() => {
-    if (!hydratedRef.current || isOwnerRef.current !== true) return;
-    const t = window.setTimeout(() => {
-      void api.saveProject({ blueprintId }).catch(() => undefined);
-    }, 600);
-    return () => window.clearTimeout(t);
-  }, [blueprintId, isOwner]);
+  // Blueprint ID : persisté par l'autosave contextuelle ci-dessus, dans le
+  // projet courant uniquement (solo -> workspace, room -> ligne de la room).
 
   // ---- Actions d'édition (DX Unity) ----
   const createObject = useCallback((kind: Kind, parentId: string | null = null, pos?: Vec3, name?: string) => {
@@ -503,35 +653,63 @@ export function App() {
   };
   vrUndoRef.current = () => undo();
 
-  const saveLocal = useCallback(async (): Promise<{ ok: boolean; error: string | null }> => {
+  // Ctrl+S / File > Save : sauvegarde le projet du contexte courant, et
+  // lui seul — en room, le projet de la room (tout joueur, invité inclus) ;
+  // en solo, le projet solo du propriétaire.
+  const saveLocal = useCallback(async (): Promise<{ ok: boolean; error: string | null; context: "solo" | "room"; roomCode: string | null }> => {
+    const code = roomCodeRef.current;
+    const net = networkRef.current;
+    if (code && net) {
+      const project = currentProject();
+      const payload = {
+        sceneJson: JSON.stringify(project.scene),
+        blueprintId: project.blueprintId,
+        prefabsJson: JSON.stringify(project.prefabs),
+      };
+      net.broadcast({ t: "project", ...payload });
+      const version = await net.saveProject(payload);
+      if (version) {
+        knownSceneVersion.current = version;
+        lastRemoteProjectRef.current = projectFingerprint(project);
+        lastSyncedProjectRef.current = cloneProject(project);
+        log(`Projet de la room ${code} sauvegardé côté serveur : « ${project.scene.name} » (scène, scripts, Blueprint ID, prefabs). Ton projet solo n'a pas été touché.`);
+        setNotice(`Projet de la room ${code} sauvegardé.`);
+        return { ok: true, error: null, context: "room", roomCode: code };
+      }
+      const msg = `Sauvegarde du projet de la room ${code} impossible : serveur injoignable ou session expirée. Réessaie, ou exporte le zip/JSON.`;
+      log(msg, "error");
+      setNotice(msg);
+      return { ok: false, error: msg, context: "room", roomCode: code };
+    }
     if (!hydratedRef.current) {
-      log("Chargement du projet en cours : réessaie dans un instant.", "warning");
-      return { ok: false, error: "Chargement du projet en cours : réessaie dans un instant." };
+      log("Chargement du projet solo en cours : réessaie dans un instant.", "warning");
+      return { ok: false, error: "Chargement du projet solo en cours : réessaie dans un instant.", context: "solo", roomCode: null };
     }
     if (isOwnerRef.current !== true) {
-      log("Session invité : le projet n'est pas sauvegardé dans l'espace. Exporte le zip VRChat ou la scène en JSON (File), ou rejoins une room pour conserver la scène côté serveur.", "warning");
-      setNotice("Session invité : exporte le zip/JSON ou rejoins une room pour conserver la scène.");
-      return { ok: false, error: "Session invité : le projet n'est pas sauvegardé dans l'espace. Exporte le zip VRChat ou la scène en JSON, ou rejoins une room pour conserver la scène côté serveur." };
+      log("Session invité : le projet solo n'est pas sauvegardé dans l'espace. Exporte le zip VRChat ou la scène en JSON (File), ou crée/rejoins une room : son projet, lui, est conservé côté serveur.", "warning");
+      setNotice("Session invité : exporte le zip/JSON, ou crée/rejoins une room pour conserver son projet côté serveur.");
+      return { ok: false, error: "Session invité : le projet solo n'est pas sauvegardé dans l'espace. Exporte le zip VRChat ou la scène en JSON, ou crée/rejoins une room pour conserver son projet côté serveur.", context: "solo", roomCode: null };
     }
     try {
+      const project = currentProject();
       const res = await api.saveProject({
-        sceneJson: JSON.stringify(sceneRef.current),
-        prefabsJson: JSON.stringify(prefabsRef.current),
-        blueprintId: blueprintRef.current,
+        sceneJson: JSON.stringify(project.scene),
+        prefabsJson: JSON.stringify(project.prefabs),
+        blueprintId: project.blueprintId,
       });
       if (res.ok) {
-        log(`Scène sauvegardée dans l'espace : Assets/Scenes/${sceneRef.current.name}.unity (base intégrée, retrouvée à la prochaine ouverture).`);
-        setNotice("Scène sauvegardée dans l'espace.");
+        log(`Projet solo sauvegardé dans l'espace : « ${project.scene.name} » (Assets/Scenes/${project.scene.name}.unity, base intégrée, retrouvé à la prochaine ouverture). Aucune room n'a été touchée.`);
+        setNotice("Projet solo sauvegardé dans l'espace.");
       } else {
-        log(`Sauvegarde refusée : ${res.error ?? "erreur inconnue"}`, "error");
+        log(`Sauvegarde du projet solo refusée : ${res.error ?? "erreur inconnue"}`, "error");
       }
-      return res;
+      return { ...res, context: "solo" as const, roomCode: null };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      log(`Sauvegarde impossible : ${msg}`, "error");
-      return { ok: false, error: msg };
+      log(`Sauvegarde du projet solo impossible : ${msg}`, "error");
+      return { ok: false, error: msg, context: "solo", roomCode: null };
     }
-  }, [log]);
+  }, [log, currentProject]);
 
   // Même export que le bouton « Builder pour VRChat » ; download=false sert
   // aux outils WebMCP qui récupèrent le résumé (ou le zip en base64).
@@ -725,9 +903,35 @@ export function App() {
             });
             return next;
           });
-        } else if (msg.t === "scene") {
+        } else if (msg.t === "ops") {
+          // Synchronisation fluide : ops incrémentales d'un autre
+          // participant, appliquées au projet de la room uniquement.
+          // L'éditeur 3D réconcilie par id (pas de rechargement de scène).
           lastDcSceneAt.current = Date.now();
-          try { setScene(parseSceneJson(msg.sceneJson), { remote: true }); } catch { /* ignore */ }
+          try {
+            if (playRef.current === "edit" && Array.isArray(msg.ops)) {
+              applyRemoteProject(applyProjectOps(currentProject(), msg.ops));
+            }
+          } catch { /* ignore */ }
+        } else if (msg.t === "project") {
+          lastDcSceneAt.current = Date.now();
+          try {
+            applyRemoteProject({
+              scene: parseSceneJson(msg.sceneJson),
+              blueprintId: msg.blueprintId ?? "",
+              prefabs: parsePrefabsJson(msg.prefabsJson ?? "[]"),
+            });
+          } catch { /* ignore */ }
+        } else if (msg.t === "scene") {
+          // Ancien client : scène seule, Blueprint/prefabs de la room gardés.
+          lastDcSceneAt.current = Date.now();
+          try {
+            applyRemoteProject({
+              scene: parseSceneJson(msg.sceneJson),
+              blueprintId: blueprintRef.current,
+              prefabs: prefabsRef.current,
+            });
+          } catch { /* ignore */ }
         }
       },
       onLog: log,
@@ -744,18 +948,31 @@ export function App() {
         return { pos: p.pos, yaw: p.yaw, mic: networkRef.current?.micOn ?? false };
       },
       onSceneVersion: (version, updatedBy) => {
-        if (version > knownSceneVersion.current && updatedBy !== networkRef.current?.peerId) {
+        // Filet de sécurité : le snapshot serveur de la room est plus
+        // récent que ce qu'on connaît (arrivant tardif, ops manquées
+        // pendant une coupure P2P…) -> on recharge le projet complet de
+        // la room. Le temps réel normal passe par les ops DataChannel.
+        if (version <= knownSceneVersion.current) return;
+        if (updatedBy === networkRef.current?.peerId) {
           knownSceneVersion.current = version;
-          if (Date.now() - lastDcSceneAt.current > 3000) {
-            void networkRef.current?.fetchScene().then((res) => {
-              if (res && playRef.current === "edit") {
-                try { setScene(parseSceneJson(res.sceneJson), { remote: true }); } catch { /* ignore */ }
-              }
-            });
-          }
-        } else if (version > knownSceneVersion.current) {
-          knownSceneVersion.current = version;
+          return;
         }
+        if (fetchingProjectRef.current || playRef.current !== "edit") return;
+        fetchingProjectRef.current = true;
+        void networkRef.current?.fetchProject().then((res) => {
+          fetchingProjectRef.current = false;
+          if (!res || playRef.current !== "edit") return;
+          knownSceneVersion.current = Math.max(knownSceneVersion.current, res.sceneVersion);
+          // Ne pas réappliquer un snapshot identique à l'état courant.
+          const project: ProjectSnapshot = {
+            scene: parseSceneJson(res.sceneJson),
+            blueprintId: res.blueprintId,
+            prefabs: parsePrefabsJson(res.prefabsJson),
+          };
+          if (projectFingerprint(project) !== projectFingerprint(currentProject())) {
+            applyRemoteProject(project);
+          }
+        }).catch(() => { fetchingProjectRef.current = false; });
       },
     }, {
       // Auto-hébergé (standalone) : sans URL configurée, le relais est
@@ -767,23 +984,80 @@ export function App() {
     });
     networkRef.current = net;
     return net;
-  }, [log, relayUrl, standalone, turnUrl, turnUser, turnCred, setScene]);
+  }, [log, relayUrl, standalone, turnUrl, turnUser, turnCred, applyRemoteProject, currentProject]);
 
-  // overrides : utilisés par les outils WebMCP (pseudo/code/couleur passés en
-  // paramètres) ; sans eux, ce sont les champs de l'UI qui font foi.
+  // Quitter une room : le projet de la room est d'abord sauvegardé dans SA
+  // ligne serveur (flush, même si l'autosave débouncée n'a pas encore
+  // tourné), puis le projet solo mis de côté à l'entrée est restauré tel
+  // quel. Le solo n'a jamais été lu ni écrit pendant la room.
+  const leaveRoom = useCallback(async (): Promise<{ left: boolean; restoredProjectName: string | null }> => {
+    const net = networkRef.current;
+    const code = roomCodeRef.current;
+    if (!net && !code) return { left: false, restoredProjectName: null };
+    if (broadcastTimer.current) { window.clearTimeout(broadcastTimer.current); broadcastTimer.current = null; }
+    if (saveTimer.current) { window.clearTimeout(saveTimer.current); saveTimer.current = null; }
+    if (net && code) {
+      const project = currentProject();
+      const payload = {
+        sceneJson: JSON.stringify(project.scene),
+        blueprintId: project.blueprintId,
+        prefabsJson: JSON.stringify(project.prefabs),
+      };
+      net.broadcast({ t: "project", ...payload });
+      const version = await net.saveProject(payload);
+      if (version) knownSceneVersion.current = version;
+      else log(`Projet de la room ${code} non confirmé côté serveur avant la sortie (réseau ?) : la dernière autosave fait foi.`, "warning");
+    }
+    await net?.leave();
+    networkRef.current = null;
+    roomCodeRef.current = null;
+    setRoomCode(null);
+    setPlayers([]);
+    setPresences(new Map());
+    setMicOn(false);
+    setSignalingMode(null);
+    stopPlayIfNeeded();
+    const solo = soloProjectRef.current;
+    soloProjectRef.current = null;
+    if (solo) {
+      switchProject(solo);
+      log(`Room ${code ?? ""} quittée : projet de la room conservé côté serveur (rejoins-la avec son code pour le retrouver), projet solo « ${solo.scene.name} » restauré tel quel.`);
+      setNotice(`Projet solo « ${solo.scene.name} » restauré.`);
+      return { left: true, restoredProjectName: solo.scene.name };
+    }
+    log("Room quittée. Édition solo.");
+    return { left: true, restoredProjectName: null };
+  }, [log, currentProject, switchProject, stopPlayIfNeeded]);
+
+  // overrides : utilisés par les outils WebMCP (pseudo/code/couleur/source
+  // du projet passés en paramètres) ; sans eux, ce sont les champs de
+  // l'UI qui font foi. 1 projet par room : créer = nouveau projet de room
+  // (copie du solo ou nouveau projet, choix explicite) ; rejoindre =
+  // charger le projet de cette room. Dans les deux cas, le solo est mis
+  // de côté intact et restauré à la sortie.
   const enterRoom = useCallback(async (
     mode: "create" | "join",
-    overrides?: { pseudo?: string; code?: string; color?: string },
-  ): Promise<{ ok: boolean; code: string | null; error: string | null; mode: "integree" | "relais" | null }> => {
+    overrides?: {
+      pseudo?: string; code?: string; color?: string;
+      projectSource?: "copy" | "new"; projectName?: string; template?: "vrchat" | "empty";
+    },
+  ): Promise<{ ok: boolean; code: string | null; error: string | null; mode: "integree" | "relais" | null; projectName: string | null; soloProjectName: string | null }> => {
     const name = (overrides?.pseudo ?? pseudo).trim();
     const code = (overrides?.code ?? joinCode).trim().toUpperCase();
     const color = overrides?.color ?? playerColor;
+    const fail = (error: string) => ({ ok: false, code: null, mode: null, error, projectName: null, soloProjectName: null });
     if (!name) {
       setNotice("Choisis un pseudo avant de rejoindre la room.");
-      return { ok: false, code: null, mode: null, error: "Choisis un pseudo avant de rejoindre la room (paramètre pseudo)." };
+      return fail("Choisis un pseudo avant de rejoindre la room (paramètre pseudo).");
     }
     if (mode === "join" && !code) {
-      return { ok: false, code: null, mode: null, error: "Code de room manquant : fournis le code partagé par l'hôte (format MAP-XXXX-XXXX)." };
+      return fail("Code de room manquant : fournis le code partagé par l'hôte (format MAP-XXXX-XXXX).");
+    }
+    const source = overrides?.projectSource ?? createRoomSource;
+    const newProjectName = cleanProjectName(overrides?.projectName ?? createRoomProjectName);
+    if (mode === "create" && source === "new" && !newProjectName) {
+      setNotice("Donne un nom au nouveau projet de la room.");
+      return fail("Donne un nom au nouveau projet de la room (paramètre projectName).");
     }
     if (overrides?.pseudo) setPseudo(name);
     if (overrides?.color) setPlayerColor(color);
@@ -791,23 +1065,61 @@ export function App() {
     setJoining(true);
     setNotice("");
     try {
-      if (networkRef.current) await networkRef.current.leave();
+      // Déjà dans une room : on la quitte proprement (son projet est
+      // sauvegardé, le solo restauré) avant d'en créer/rejoindre une
+      // autre — le projet d'une room ne fuit jamais dans une autre.
+      if (networkRef.current || roomCodeRef.current) await leaveRoom();
+      stopPlayIfNeeded();
+      const solo = currentProject();
+      // Solo propriétaire : persisté avant la bascule, pour qu'aucune
+      // édition récente (< délai d'autosave) ne soit perdue.
+      if (hydratedRef.current && isOwnerRef.current === true) {
+        await api.saveProject({
+          sceneJson: JSON.stringify(solo.scene),
+          prefabsJson: JSON.stringify(solo.prefabs),
+          blueprintId: solo.blueprintId,
+        }).catch(() => undefined);
+      }
       const net = makeNetwork();
       let roomCodeResult: string;
+      let roomProject: ProjectSnapshot;
       if (mode === "create") {
-        const res = await net.create(JSON.stringify(sceneRef.current), name, color);
+        roomProject = source === "copy"
+          ? cloneProject(solo)
+          : {
+              scene: (overrides?.template ?? "vrchat") === "vrchat"
+                ? defaultScene(newProjectName)
+                : emptyScene(newProjectName),
+              blueprintId: "",
+              // Prefabs : copiés comme point de départ, puis indépendants
+              // (ceux de la room et ceux du solo divergeront sans se toucher).
+              prefabs: structuredClone(solo.prefabs),
+            };
+        const res = await net.create({
+          sceneJson: JSON.stringify(roomProject.scene),
+          blueprintId: roomProject.blueprintId,
+          prefabsJson: JSON.stringify(roomProject.prefabs),
+        }, name, color);
         knownSceneVersion.current = res.sceneVersion;
-        setRoomCode(res.code);
         roomCodeResult = res.code;
-        log(`Room créée : ${res.code}. Partage ce code pour inviter (max 8 joueurs, mesh P2P).`);
+        log(source === "copy"
+          ? `Room créée : ${res.code}, avec une copie de ton projet solo « ${solo.scene.name} » comme projet de la room. À partir de maintenant ils sont indépendants : éditer la room ne touche pas le solo, restauré tel quel à la sortie. Partage le code pour inviter (max 8 joueurs, mesh P2P).`
+          : `Room créée : ${res.code}, avec le nouveau projet « ${roomProject.scene.name} » (ton projet solo « ${solo.scene.name} » reste intact, restauré à la sortie). Partage le code pour inviter (max 8 joueurs, mesh P2P).`);
       } else {
         const res = await net.join(code, name, color);
         knownSceneVersion.current = res.sceneVersion;
-        setRoomCode(code);
         roomCodeResult = code;
-        if (res.sceneJson) setScene(parseSceneJson(res.sceneJson), { remote: true });
-        log(`Room rejointe : ${code} (${res.peers.length} joueur(s)). Snapshot de scène chargé.`);
+        roomProject = {
+          scene: parseSceneJson(res.sceneJson),
+          blueprintId: res.blueprintId,
+          prefabs: parsePrefabsJson(res.prefabsJson),
+        };
+        log(`Room rejointe : ${code} (${res.peers.length} joueur(s)). Projet de la room chargé : « ${roomProject.scene.name} ». Ton projet solo « ${solo.scene.name} » est mis de côté intact et sera restauré quand tu quitteras la room.`);
       }
+      soloProjectRef.current = solo;
+      switchProject(roomProject);
+      roomCodeRef.current = roomCodeResult;
+      setRoomCode(roomCodeResult);
       setSignalingMode(net.mode);
       setEntered(true);
       setBottomTab("room");
@@ -816,29 +1128,22 @@ export function App() {
           ? "Signalisation : relais WebSocket du serveur auto-hébergé (/relay, même port que le front et le back)."
           : "Signalisation : relais WebSocket public configuré.")
         : "Signalisation : intégrée via le serveur de l'espace (le relais local de Muse n'est pas joignable publiquement).");
-      return { ok: true, code: roomCodeResult, mode: net.mode, error: null };
+      return {
+        ok: true, code: roomCodeResult, mode: net.mode, error: null,
+        projectName: roomProject.scene.name, soloProjectName: solo.scene.name,
+      };
     } catch (err) {
+      // Échec : on reste en solo, projet solo intact (jamais remplacé).
+      if (networkRef.current && !roomCodeRef.current) networkRef.current = null;
+      soloProjectRef.current = null;
       const msg = err instanceof Error ? err.message : String(err);
       setNotice(msg);
-      log(`Connexion room refusée : ${msg}`, "error");
-      return { ok: false, code: null, mode: null, error: msg };
+      log(`Connexion room refusée : ${msg} Tu restes sur ton projet solo, intact.`, "error");
+      return fail(msg);
     } finally {
       setJoining(false);
     }
-  }, [pseudo, playerColor, joinCode, makeNetwork, log, setScene, standalone, relayUrl]);
-
-  const leaveRoom = useCallback(async () => {
-    const wasInRoom = Boolean(networkRef.current);
-    await networkRef.current?.leave();
-    networkRef.current = null;
-    setRoomCode(null);
-    setPlayers([]);
-    setPresences(new Map());
-    setMicOn(false);
-    setSignalingMode(null);
-    if (wasInRoom) log("Room quittée. Édition solo.");
-    return wasInRoom;
-  }, [log]);
+  }, [pseudo, playerColor, joinCode, createRoomSource, createRoomProjectName, makeNetwork, log, standalone, relayUrl, leaveRoom, currentProject, switchProject, stopPlayIfNeeded]);
 
   // ---- Help > Documentation ----
   // La documentation utilisateur vit sur /docs du serveur auto-hébergé
@@ -867,64 +1172,67 @@ export function App() {
     setNewProjectOpen(true);
   }, []);
 
-  // Cœur de création de projet, partagé par le dialogue File > New Project…
-  // (formulaire + confirmation) et l'outil WebMCP new_project (annoté
-  // consequential : l'accord se joue côté agent appelant).
+  // Cœur de création de projet, partagé par le dialogue File > New
+  // Project… (formulaire + confirmation) et l'outil WebMCP new_project
+  // (annoté consequential : l'accord se joue côté agent appelant).
+  // 1 projet par room : en room, seul le projet DE LA ROOM est remplacé
+  // (diffusé aux autres joueurs, sauvegardé dans sa ligne serveur) ; le
+  // projet solo mis de côté n'est pas touché. En solo, seul le solo est
+  // remplacé ; aucune room n'est touchée.
   const createNewProject = useCallback(async (rawName: string, template: "vrchat" | "empty") => {
     const name = cleanProjectName(rawName);
     if (!name) {
       throw new Error("Donne un nom au projet (lettres, chiffres et espaces ; les caractères interdits dans un nom de fichier sont retirés).");
     }
-    // Quitter la room AVANT de remplacer la scène : le nouveau projet ne
-    // doit jamais être diffusé aux autres joueurs de l'ancienne room.
-    const wasInRoom = roomCode;
-    if (wasInRoom || networkRef.current) await leaveRoom();
-    if (playRef.current !== "edit") {
-      editorRef.current?.stopPlay();
-      if (editorRef.current) editorRef.current.physicsStep = null;
-      playSnapshot.current = null;
-      setPlayState("edit");
-      setCenterTab("scene");
-    }
+    stopPlayIfNeeded();
+    const code = roomCodeRef.current;
+    const net = networkRef.current;
     const next = template === "vrchat" ? defaultScene(name) : emptyScene(name);
-    undoStack.current = [];
-    redoStack.current = [];
-    preDragRef.current = null;
-    setHistoryTick((t) => t + 1);
-    velocities.current.clear();
-    knownSceneVersion.current = 0;
-    lastDcSceneAt.current = 0;
-    applyingRemoteUntil.current = 0;
-    setScene(next);
-    setSelectedId(null);
-    setExpanded(new Set());
-    setRenamingId(null);
-    setHierSearch("");
-    setContextMenu(null);
+    // Prefabs du contexte courant conservés (assets réutilisables du
+    // projet) ; Blueprint ID réinitialisé (nouveau monde VRChat).
+    const project: ProjectSnapshot = {
+      scene: next, blueprintId: "", prefabs: structuredClone(prefabsRef.current),
+    };
+    switchProject(project);
     setOpenMenu(null);
     setProjectFolder("Assets");
-    // Nouveau projet = nouveau monde VRChat : l'ancien Blueprint ID ne doit
-    // pas suivre. Les prefabs personnels sont des assets réutilisables :
-    // ils sont conservés.
-    setBlueprintId("");
-    blueprintRef.current = "";
-    if (hydratedRef.current && isOwnerRef.current === true) {
+    if (code && net) {
+      const payload = {
+        sceneJson: JSON.stringify(next), blueprintId: "",
+        prefabsJson: JSON.stringify(project.prefabs),
+      };
+      net.broadcast({ t: "project", ...payload });
+      const version = await net.saveProject(payload);
+      if (version) knownSceneVersion.current = version;
+      setNotice(`Nouveau projet de la room ${code} créé : ${name}`);
+      log(
+        `Nouveau projet « ${name} » créé dans la room ${code} (modèle ${template === "vrchat" ? "Map VRChat" : "Vide"}, ${next.objects.length} GameObjects) : `
+        + `seul le projet de cette room est remplacé, diffusé aux autres joueurs et sauvegardé côté serveur. `
+        + `Ton projet solo${soloProjectRef.current ? ` « ${soloProjectRef.current.scene.name} »` : ""} n'a pas été touché et sera restauré à la sortie. `
+        + `Sélection, historique undo/redo et Blueprint ID réinitialisés ; ${project.prefabs.length} prefab(s) du projet conservé(s).`,
+      );
+    } else if (hydratedRef.current && isOwnerRef.current === true) {
       const res = await api.saveProject({
         sceneJson: JSON.stringify(next),
-        prefabsJson: JSON.stringify(prefabsRef.current),
+        prefabsJson: JSON.stringify(project.prefabs),
         blueprintId: "",
       });
-      if (!res.ok) log(`Nouveau projet créé, mais sauvegarde workspace refusée : ${res.error ?? "erreur inconnue"}`, "warning");
+      if (!res.ok) log(`Nouveau projet solo créé, mais sauvegarde workspace refusée : ${res.error ?? "erreur inconnue"}`, "warning");
+      setNotice(`Nouveau projet solo créé : ${name}`);
+      log(
+        `Nouveau projet solo « ${name} » créé (modèle ${template === "vrchat" ? "Map VRChat" : "Vide"}, ${next.objects.length} GameObjects) et sauvegardé dans l'espace. `
+        + `Aucune room n'a été touchée. Sélection, historique undo/redo et Blueprint ID réinitialisés ; ${project.prefabs.length} prefab(s) du projet conservé(s).`,
+      );
+    } else {
+      setNotice(`Nouveau projet solo créé : ${name}`);
+      log(
+        `Nouveau projet solo « ${name} » créé (modèle ${template === "vrchat" ? "Map VRChat" : "Vide"}, ${next.objects.length} GameObjects). `
+        + `Session invité : conservé dans cette session, aucune room touchée. `
+        + `Sélection, historique undo/redo et Blueprint ID réinitialisés ; ${project.prefabs.length} prefab(s) du projet conservé(s).`,
+      );
     }
-    setNotice(`Nouveau projet créé : ${name}`);
-    log(
-      `Nouveau projet « ${name} » créé (modèle ${template === "vrchat" ? "Map VRChat" : "Vide"}, ${next.objects.length} GameObjects). `
-      + `Sélection, historique undo/redo et Blueprint ID réinitialisés ; ${prefabsRef.current.length} prefab(s) personnel(s) conservé(s).`
-      + (wasInRoom ? ` Room ${wasInRoom} quittée avant le remplacement.` : "")
-      + (isOwnerRef.current === true ? " Projet sauvegardé dans l'espace." : " Session invité : projet conservé dans cette session."),
-    );
     return next;
-  }, [roomCode, leaveRoom, setScene, log]);
+  }, [log, switchProject, stopPlayIfNeeded]);
 
   const submitNewProject = useCallback(async () => {
     const name = cleanProjectName(newProjectName);
@@ -972,10 +1280,14 @@ export function App() {
 
   // ---- Prefabs (mêmes fonctions pour le menu Assets, le panneau Project
   // et les outils WebMCP) ----
+  // Prefabs du projet courant : en solo propriétaire, persistés tout de
+  // suite dans le workspace ; en room, l'autosave contextuelle les écrit
+  // dans la ligne de la room (et le flush de sortie les confirme) —
+  // jamais dans le workspace solo.
   const persistPrefabs = useCallback((next: Prefab[]) => {
     setPrefabs(next);
     prefabsRef.current = next;
-    if (hydratedRef.current && isOwnerRef.current === true) {
+    if (!roomCodeRef.current && hydratedRef.current && isOwnerRef.current === true) {
       void api.saveProject({ prefabsJson: JSON.stringify(next) }).catch(() => undefined);
     }
   }, []);
@@ -983,7 +1295,11 @@ export function App() {
   const createPrefabFromObject = useCallback((obj: GameObjectData) => {
     const next = [...prefabsRef.current.filter((p) => p.name !== obj.name), { name: obj.name, data: structuredClone(obj) }];
     persistPrefabs(next);
-    log(`Prefab créé : Assets/Prefabs/${obj.name}.prefab${isOwnerRef.current === true ? " (sauvegardé dans l'espace)" : " (session invité : non persisté)"}`);
+    log(`Prefab créé : Assets/Prefabs/${obj.name}.prefab${roomCodeRef.current
+      ? ` (prefab du projet de la room ${roomCodeRef.current}, sauvegardé avec lui)`
+      : isOwnerRef.current === true
+        ? " (prefab du projet solo, sauvegardé dans l'espace)"
+        : " (session invité solo : non persisté)"}`);
     setBottomTab("project"); setProjectFolder("Prefabs");
     return obj.name;
   }, [persistPrefabs, log]);
@@ -1091,6 +1407,7 @@ export function App() {
     scene, selectedId, tool, snapOn, snapInc, playState, centerTab, bottomTab,
     showHierarchy, showInspector, showBottom, platform, blueprintId, prefabs,
     pseudo, playerColor, relayUrl, standalone, isOwner, roomCode, signalingMode,
+    soloProjectName: soloProjectRef.current?.scene.name ?? null,
     players, micOn, voicePeers, logs, turnConfigured: Boolean(turnUrl.trim()),
     undoDepth: undoStack.current.length, redoDepth: redoStack.current.length,
     createObject, deleteObject, duplicateObject, updateObject, mutate, setScene,
@@ -1210,6 +1527,10 @@ export function App() {
       const a = A();
       return {
         inRoom: Boolean(a.roomCode), code: a.roomCode, signaling: a.signalingMode,
+        // 1 projet par room : nom du projet de la room, et nom du projet
+        // solo mis de côté (restauré à la sortie, jamais écrasé).
+        projectName: a.roomCode ? a.scene.name : null,
+        soloProjectName: a.roomCode ? a.soloProjectName : a.scene.name,
         pseudo: a.pseudo, micOn: a.micOn,
         players: a.players.map((p) => ({
           id: p.id, pseudo: p.pseudo, color: p.color, mic: p.mic,
@@ -1223,6 +1544,12 @@ export function App() {
       const sel = a.scene.objects.find((o) => o.id === a.selectedId) ?? null;
       return {
         project: a.scene.name, sceneName: a.scene.name,
+        // Contexte du projet courant : "solo" (workspace propriétaire) ou
+        // "room" (projet propre à cette room). Toutes les modifications
+        // et sauvegardes ne touchent que ce contexte.
+        context: a.roomCode ? "room" : "solo",
+        roomCode: a.roomCode,
+        soloProjectName: a.roomCode ? a.soloProjectName : a.scene.name,
         objectCount: a.scene.objects.length,
         selection: sel ? summary(sel) : null,
         tool: a.tool, snap: { enabled: a.snapOn, increment: a.snapInc },
@@ -1241,7 +1568,7 @@ export function App() {
       // ---------- Lecture ----------
       {
         name: "get_editor_state",
-        description: "État complet de l'éditeur : projet/scène, nombre d'objets, sélection, outil actif, snap, Play/Pause, onglets et panneaux, plateforme VRChat, Blueprint ID, propriétaire/invité, historique undo/redo, prefabs et room (code, joueurs, micro).",
+        description: "État complet de l'éditeur : projet/scène et son contexte (context solo = projet solo du workspace, context room = projet propre à la room rejointe, avec soloProjectName = projet solo mis de côté intact), nombre d'objets, sélection, outil actif, snap, Play/Pause, onglets et panneaux, plateforme VRChat, Blueprint ID du projet courant, propriétaire/invité, historique undo/redo, prefabs du projet courant et room (code, joueurs, micro).",
         inputSchema: schema({}),
         annotations: { readOnly: true },
         execute: () => toolOk({ state: editorState() }),
@@ -1281,10 +1608,11 @@ export function App() {
       },
       {
         name: "list_prefabs",
-        description: "Liste des prefabs personnels (Assets/Prefabs) avec le type et le nom de l'objet source.",
+        description: "Liste des prefabs du projet courant (Assets/Prefabs ; projet solo ou projet de la room selon le contexte) avec le type et le nom de l'objet source.",
         inputSchema: schema({}),
         annotations: { readOnly: true },
         execute: () => toolOk({
+          context: A().roomCode ? "room" : "solo", roomCode: A().roomCode,
           prefabs: A().prefabs.map((p) => ({ name: p.name, kind: p.data.kind, kindLabel: kindLabel(p.data.kind) })),
         }),
       },
@@ -1759,7 +2087,7 @@ export function App() {
       // ---------- Projet / scène ----------
       {
         name: "new_project",
-        description: "Crée un nouveau projet (File > New Project…) : remplace la scène par le modèle choisi, réinitialise sélection, historique undo/redo et Blueprint ID, conserve les prefabs, quitte la room avant remplacement et sauvegarde dans l'espace si propriétaire. DESTRUCTIF pour le projet courant.",
+        description: "Crée un nouveau projet (File > New Project…) DANS LE CONTEXTE COURANT : en room, seul le projet de la room est remplacé (diffusé aux joueurs, sauvegardé dans la room) et le projet solo mis de côté n'est pas touché ; en solo, seul le projet solo est remplacé (sauvegardé dans l'espace si propriétaire) et aucune room n'est touchée. Réinitialise sélection, historique undo/redo et Blueprint ID, conserve les prefabs du projet courant. DESTRUCTIF pour le projet du contexte courant.",
         inputSchema: schema({
           name: { type: "string", description: "Nom du projet (devient le nom de la scène et des fichiers exportés)." },
           template: { type: "string", enum: ["vrchat", "empty"], description: "vrchat = map VRChat minimale valide ; empty = caméra + lumière seulement. Défaut vrchat." },
@@ -1769,12 +2097,17 @@ export function App() {
           const name = reqString(args, "name");
           const template = asEnum(args, "template", ["vrchat", "empty"] as const) ?? "vrchat";
           const scene = await A().createNewProject(name, template);
-          return toolOk({ project: scene.name, template, objectCount: scene.objects.length, objects: scene.objects.map(summary) });
+          return toolOk({
+            project: scene.name, template, objectCount: scene.objects.length,
+            objects: scene.objects.map(summary),
+            context: A().roomCode ? "room" : "solo", roomCode: A().roomCode,
+            soloProjectName: A().roomCode ? A().soloProjectName : scene.name,
+          });
         },
       },
       {
         name: "new_scene",
-        description: "Nouvelle scène (File > New Scene) dans le projet courant : remplace les objets (annulable par undo), sans toucher au Blueprint ID ni aux prefabs.",
+        description: "Nouvelle scène (File > New Scene) dans le projet du contexte courant (solo ou room) : remplace les objets (annulable par undo), sans toucher au Blueprint ID ni aux prefabs, et sans toucher à l'autre contexte.",
         inputSchema: schema({
           name: { type: "string", description: "Nom de la scène (défaut SampleScene, ou EmptyScene si template=empty)." },
           template: { type: "string", enum: ["vrchat", "empty"], description: "vrchat = map minimale valide ; empty = caméra + lumière. Défaut vrchat." },
@@ -1794,7 +2127,7 @@ export function App() {
       },
       {
         name: "rename_scene",
-        description: "Renomme la scène/le projet courant (le nom sert à l'export VRChat : .unity et zip).",
+        description: "Renomme la scène/le projet du contexte courant (solo ou room ; le nom sert à l'export VRChat : .unity et zip). L'autre contexte garde son nom.",
         inputSchema: schema({ name: { type: "string", description: "Nouveau nom de scène." } }, ["name"]),
         execute: (args) => {
           const name = cleanProjectName(reqString(args, "name"));
@@ -1806,13 +2139,13 @@ export function App() {
       },
       {
         name: "save_project",
-        description: "Sauvegarde le projet (scène, prefabs, Blueprint ID) dans la base intégrée de l'espace, comme Ctrl+S. Propriétaire uniquement ; en session invité, renvoie l'explication et les alternatives (export, room).",
+        description: "Sauvegarde le projet du contexte courant, comme Ctrl+S : en room, le projet de la room côté serveur (tout joueur) ; en solo, le projet solo dans la base intégrée de l'espace (propriétaire uniquement ; en session invité solo, renvoie l'explication et les alternatives). Ne touche jamais l'autre contexte.",
         inputSchema: schema({}),
         annotations: { consequential: true },
         execute: async () => {
           const res = await A().saveLocal();
           if (!res.ok) fail(res.error ?? "Sauvegarde refusée.");
-          return toolOk({ saved: A().scene.name });
+          return toolOk({ saved: A().scene.name, context: res.context, roomCode: res.roomCode });
         },
       },
       {
@@ -1859,7 +2192,7 @@ export function App() {
       },
       {
         name: "import_scene_json",
-        description: "Importe une scène JSON de l'éditeur passée en paramètre (remplace la scène courante, annulable par undo), comme File > Open Scene… avec un .json.",
+        description: "Importe une scène JSON de l'éditeur passée en paramètre (remplace la scène du contexte courant solo ou room, annulable par undo, diffusée/sauvegardée dans ce contexte seul), comme File > Open Scene… avec un .json.",
         inputSchema: schema({
           sceneJson: { type: "string", description: "Contenu JSON de la scène (format export_scene_json)." },
         }, ["sceneJson"]),
@@ -1878,7 +2211,7 @@ export function App() {
       },
       {
         name: "import_unity_scene",
-        description: "Importe une scène .unity YAML (Force Text) passée en paramètre, comme File > Open Scene… avec un .unity. Un .unity binaire est refusé avec explication. Remplace la scène courante (annulable par undo).",
+        description: "Importe une scène .unity YAML (Force Text) passée en paramètre, comme File > Open Scene… avec un .unity. Un .unity binaire est refusé avec explication. Remplace la scène du contexte courant solo ou room (annulable par undo).",
         inputSchema: schema({
           yaml: { type: "string", description: "Contenu texte du fichier .unity (YAML Force Text)." },
           fileName: { type: "string", description: "Nom du fichier d'origine (défaut ImportedScene.unity, donne le nom de la scène)." },
@@ -1899,7 +2232,7 @@ export function App() {
       },
       {
         name: "set_blueprint_id",
-        description: "Règle le Blueprint ID VRChat du monde (wrld_…, champ Content Manager de l'onglet VRChat SDK), persisté avec le projet si propriétaire. Chaîne vide pour l'effacer.",
+        description: "Règle le Blueprint ID VRChat du projet du contexte courant (wrld_…, champ Content Manager de l'onglet VRChat SDK) : persisté avec le projet solo si propriétaire en solo, avec le projet de la room en room. Chaîne vide pour l'effacer.",
         inputSchema: schema({
           blueprintId: { type: "string", description: "Blueprint ID (wrld_xxxxxxxx-…) ou chaîne vide." },
         }, ["blueprintId"]),
@@ -1907,7 +2240,7 @@ export function App() {
           const value = (asString(args, "blueprintId") ?? "").trim();
           A().setBlueprintId(value);
           A().log(value ? `Blueprint ID réglé : ${value}.` : "Blueprint ID effacé.");
-          return toolOk({ blueprintId: value });
+          return toolOk({ blueprintId: value, context: A().roomCode ? "room" : "solo", roomCode: A().roomCode });
         },
       },
 
@@ -2110,24 +2443,34 @@ export function App() {
       // ---------- Multi-joueurs ----------
       {
         name: "create_room",
-        description: "Crée une room multi-joueurs protégée par un code généré (MAP-XXXX-XXXX) avec la scène courante comme snapshot, comme le bouton « Créer une room ». Renvoie le code à partager (max 8 joueurs, mesh P2P, vocal).",
+        description: "Crée une room multi-joueurs protégée par un code généré (MAP-XXXX-XXXX) avec SON projet (1 projet par room), comme le bouton « Créer une room » : projectSource copy = copie du projet solo courant, new = nouveau projet (projectName + template). Le projet solo reste intact, mis de côté et restauré en quittant la room ; éditer la room ne le touche jamais. Si déjà dans une room, elle est quittée proprement d'abord. Renvoie le code à partager (max 8 joueurs, mesh P2P, vocal).",
         inputSchema: schema({
           pseudo: { type: "string", description: "Pseudo dans la room (défaut : préférence actuelle)." },
           color: { type: "string", pattern: "^#[0-9a-fA-F]{6}$", description: "Couleur d'avatar #rrggbb." },
+          projectSource: { type: "string", enum: ["copy", "new"], description: "copy = projet de la room copié depuis le projet solo courant (défaut, ou choix de l'UI) ; new = nouveau projet pour cette room." },
+          projectName: { type: "string", description: "Nom du nouveau projet de la room (projectSource=new ; défaut : nom saisi dans l'UI)." },
+          template: { type: "string", enum: ["vrchat", "empty"], description: "Modèle du nouveau projet de la room (projectSource=new) : vrchat = map minimale valide, empty = caméra + lumière. Défaut vrchat." },
         }),
         annotations: { consequential: true },
         execute: async (args) => {
           const res = await A().enterRoom("create", {
             pseudo: asString(args, "pseudo"),
             color: asColor(args, "color"),
+            projectSource: asEnum(args, "projectSource", ["copy", "new"] as const),
+            projectName: asString(args, "projectName"),
+            template: asEnum(args, "template", ["vrchat", "empty"] as const),
           });
           if (!res.ok) fail(`Création de room refusée : ${res.error ?? "erreur inconnue"}`);
-          return toolOk({ code: res.code, signaling: res.mode, room: roomState() });
+          return toolOk({
+            code: res.code, signaling: res.mode, context: "room",
+            projectName: res.projectName, soloProjectName: res.soloProjectName,
+            room: roomState(),
+          });
         },
       },
       {
         name: "join_room",
-        description: "Rejoint une room existante par son code (MAP-XXXX-XXXX) : charge le snapshot de scène de la room et remplace la scène locale, comme le bouton « Rejoindre ».",
+        description: "Rejoint une room existante par son code (MAP-XXXX-XXXX) : charge le projet propre à cette room (scène, scripts, Blueprint ID, prefabs), comme le bouton « Rejoindre ». Le projet solo est mis de côté intact et restauré en quittant la room — il n'est jamais écrasé. Si déjà dans une autre room, elle est quittée proprement d'abord (son projet sauvegardé).",
         inputSchema: schema({
           code: { type: "string", description: "Code de la room partagé par l'hôte." },
           pseudo: { type: "string", description: "Pseudo dans la room (défaut : préférence actuelle)." },
@@ -2141,18 +2484,22 @@ export function App() {
             color: asColor(args, "color"),
           });
           if (!res.ok) fail(`Connexion à la room refusée : ${res.error ?? "erreur inconnue"}`);
-          return toolOk({ code: res.code, signaling: res.mode, sceneName: A().scene.name, room: roomState() });
+          return toolOk({
+            code: res.code, signaling: res.mode, context: "room",
+            sceneName: res.projectName, projectName: res.projectName,
+            soloProjectName: res.soloProjectName, room: roomState(),
+          });
         },
       },
       {
         name: "leave_room",
-        description: "Quitte la room multi-joueurs (bouton « Quitter la room ») et repasse en édition solo ; la scène locale est conservée.",
+        description: "Quitte la room multi-joueurs (bouton « Quitter la room ») : le projet de la room est sauvegardé côté serveur (retrouvable en rejoignant avec son code), et le projet solo mis de côté à l'entrée est restauré tel quel.",
         inputSchema: schema({}),
         annotations: { consequential: true },
         execute: async () => {
           const was = await A().leaveRoom();
-          if (!was) fail("Aucune room rejointe : rien à quitter.");
-          return toolOk({ left: true });
+          if (!was.left) fail("Aucune room rejointe : rien à quitter.");
+          return toolOk({ left: true, context: "solo", restoredProjectName: was.restoredProjectName });
         },
       },
       {
@@ -2173,7 +2520,7 @@ export function App() {
       // ---------- Prefabs ----------
       {
         name: "create_prefab",
-        description: "Crée un prefab personnel depuis un objet (Assets > Create Prefab from Selected), sauvegardé dans l'espace si propriétaire. Un prefab du même nom est remplacé.",
+        description: "Crée un prefab du projet courant depuis un objet (Assets > Create Prefab from Selected) : sauvegardé avec le projet solo si propriétaire en solo, avec le projet de la room en room. Un prefab du même nom est remplacé.",
         inputSchema: schema({ object: objProp }),
         execute: (args) => {
           const obj = resolveObject(args);
@@ -2183,7 +2530,7 @@ export function App() {
       },
       {
         name: "instantiate_prefab",
-        description: "Instancie un prefab personnel dans la scène (double-clic dans Project > Prefabs), éventuellement sous un parent et à une position. L'instance devient la sélection.",
+        description: "Instancie un prefab du projet courant dans la scène (double-clic dans Project > Prefabs), éventuellement sous un parent et à une position. L'instance devient la sélection.",
         inputSchema: schema({
           name: { type: "string", description: "Nom du prefab (voir list_prefabs)." },
           parent: { type: "string", description: "Parent : id ou nom exact (défaut : racine)." },
@@ -2201,7 +2548,7 @@ export function App() {
       },
       {
         name: "delete_prefab",
-        description: "Supprime un prefab personnel (Assets/Prefabs), persisté dans l'espace si propriétaire. Les instances déjà dans la scène ne sont pas touchées.",
+        description: "Supprime un prefab du projet courant (Assets/Prefabs ; solo ou room selon le contexte). Les instances déjà dans la scène ne sont pas touchées.",
         inputSchema: schema({
           name: { type: "string", description: "Nom du prefab à supprimer (voir list_prefabs)." },
         }, ["name"]),
@@ -2613,6 +2960,52 @@ export function App() {
 
   const isMobilePanel = (which: "hierarchy" | "inspector" | "bottom") => mobilePanel === which;
 
+  // Choix explicite du projet de la room à créer (1 projet par room) :
+  // copie du solo courant ou nouveau projet. Le solo reste intact dans
+  // les deux cas et sera restauré en quittant la room.
+  const createRoomChoice = (
+    <fieldset className="mt-3">
+      <legend className="text-xs text-[var(--dim)]">Projet de la room (ton projet solo « {scene.name} » reste intact)</legend>
+      <label className={`flex gap-2.5 mt-2 p-2.5 rounded border cursor-pointer text-[12.5px] ${createRoomSource === "copy" ? "border-[var(--cyan)] bg-[var(--surface2)]" : "border-[var(--border)]"}`}>
+        <input
+          type="radio"
+          name="create-room-source"
+          aria-label="Copier mon projet solo dans la room"
+          checked={createRoomSource === "copy"}
+          onChange={() => setCreateRoomSource("copy")}
+        />
+        <span>
+          <span className="font-semibold block">Copier mon projet solo « {scene.name} »</span>
+          <span className="text-[var(--dim)]">La room démarre sur une copie ; ensuite, room et solo sont indépendants.</span>
+        </span>
+      </label>
+      <label className={`flex gap-2.5 mt-2 p-2.5 rounded border cursor-pointer text-[12.5px] ${createRoomSource === "new" ? "border-[var(--cyan)] bg-[var(--surface2)]" : "border-[var(--border)]"}`}>
+        <input
+          type="radio"
+          name="create-room-source"
+          aria-label="Nouveau projet pour la room"
+          checked={createRoomSource === "new"}
+          onChange={() => setCreateRoomSource("new")}
+        />
+        <span className="flex-1 min-w-0">
+          <span className="font-semibold block">Nouveau projet pour cette room</span>
+          <span className="text-[var(--dim)] block">Map VRChat minimale valide, propre à cette room.</span>
+          {createRoomSource === "new" && (
+            <input
+              aria-label="Nom du nouveau projet de la room"
+              className="field w-full mt-1.5"
+              value={createRoomProjectName}
+              maxLength={64}
+              onChange={(e) => setCreateRoomProjectName(e.target.value)}
+              onClick={(e) => e.stopPropagation()}
+              placeholder="Nom du projet de la room"
+            />
+          )}
+        </span>
+      </label>
+    </fieldset>
+  );
+
   return (
     <div className="flex flex-col h-dvh-safe bg-[var(--bg)] overflow-hidden select-none" onClick={() => { setOpenMenu(null); setContextMenu(null); setCompMenu(null); }}>
       <input
@@ -2677,8 +3070,11 @@ export function App() {
           </div>
         ))}
         <span className="ml-auto hidden md:flex items-center gap-2 text-[11.5px] text-[var(--dim)] flex-none">
+          <span>Projet : <strong className="text-[var(--text)]">{scene.name}</strong></span>
+          {roomCode
+            ? <span className="mono text-green-400">Room {roomCode} · {players.length}/8</span>
+            : <span className="mono text-[var(--cyan)]">Solo</span>}
           <span className="mono">{scene.name}.unity</span>
-          {roomCode && <span className="mono text-green-400">Room {roomCode} · {players.length}/8</span>}
         </span>
       </div>
 
@@ -3040,7 +3436,7 @@ export function App() {
                       se font dans Unity avec le SDK Worlds — aucune publication directe depuis ici.
                     </p>
                     <label className="flex flex-col gap-1 text-[11px] text-[var(--dim)] mt-2">
-                      Content Manager — Blueprint ID (wrld_…)
+                      Content Manager — Blueprint ID du projet {roomCode ? `de la room ${roomCode}` : "solo"} (wrld_…)
                       <input
                         {...FIELDS.saveProject.blueprintId}
                         aria-label="Blueprint ID"
@@ -3236,6 +3632,7 @@ export function App() {
                     <button type="button" className="btn btn-accent" disabled={joining} onClick={() => void enterRoom("create")}>
                       <Users size={14} /> Créer une room
                     </button>
+                    {entered && <div className="w-full max-w-[560px]">{createRoomChoice}</div>}
                     <label className="flex flex-col gap-1 text-xs text-[var(--dim)]">
                       Code de la room
                       <input aria-label="Code de la room" className="field mono w-44 uppercase" value={joinCode} onChange={(e) => setJoinCode(e.target.value.toUpperCase())} placeholder="MAP-XXXX-XXXX" />
@@ -3247,6 +3644,9 @@ export function App() {
                       Popup de démarrage
                     </button>
                     <p className="text-[11px] text-[var(--dim)] w-full">
+                      1 projet par room : créer une room lui donne son propre projet (copie de ton solo ou nouveau,
+                      au choix ci-dessus), rejoindre charge le projet de cette room. Ton projet solo « {scene.name} »
+                      n'est jamais écrasé : il est restauré tel quel quand tu quittes la room.
                       Rooms protégées par code, mesh P2P WebRTC (max ~8 joueurs), vocal client-à-client.
                       Signalisation {relayUrl.trim()
                         ? "via ton relais WebSocket public"
@@ -3275,7 +3675,13 @@ export function App() {
                     <button type="button" className="btn" onClick={() => setSettingsOpen(true)}>
                       <Settings size={13} /> Relais / TURN
                     </button>
-                    <button type="button" className="btn" onClick={() => void leaveRoom()}>Quitter la room</button>
+                    <button type="button" className="btn" onClick={() => void leaveRoom()}>Quitter la room (restaurer mon projet solo)</button>
+                    <span className="w-full text-[11.5px] text-[var(--dim)]">
+                      Projet de cette room : <strong className="text-[var(--text)]">« {scene.name} »</strong> — scène, scripts,
+                      Blueprint ID et prefabs propres à la room {roomCode}, sauvegardés côté serveur.
+                      Ton projet solo est mis de côté intact : quitter la room le restaure tel quel,
+                      et revenir dans cette room avec son code retrouvera ce projet-ci.
+                    </span>
                     <span className="w-full flex flex-wrap gap-1.5">
                       {players.map((p) => (
                         <span key={p.id} className="flex items-center gap-1.5 bg-[var(--header)] px-2 py-1 rounded-full text-[11.5px]">
@@ -3296,13 +3702,17 @@ export function App() {
 
       {/* Barre de statut + navigation mobile */}
       <div className="flex items-center gap-3 px-3 h-[26px] bg-[var(--header)] border-t border-[var(--border)] text-[11.5px] text-[var(--dim)] flex-none pb-safe">
+        <span className="truncate max-w-[46vw] sm:max-w-none" title={roomCode ? `Projet propre à la room ${roomCode} — ton projet solo est mis de côté intact` : "Projet solo (workspace propriétaire)"}>
+          Projet : <strong className="text-[var(--text)]">{scene.name}</strong>{" · "}
+          {roomCode ? <span className="mono text-green-400">Room {roomCode}</span> : <span className="mono text-[var(--cyan)]">Solo</span>}
+        </span>
         <span className="hidden sm:inline">{selected ? `Sélection : ${selected.name} (${kindLabel(selected.kind)})` : "Aucune sélection"}</span>
         <span className="hidden md:inline">{scene.objects.length} GameObjects</span>
         <span className="hidden xl:inline" title="Version de référence du projet (supportée par VRChat / Creator Companion)">{UNITY_REFERENCE_LABEL}</span>
         <span className="hidden lg:inline">
           {roomCode
-            ? `Multi : room ${roomCode} · ${signalingMode === "relais" ? "relais WS" : "signalisation intégrée"} · mesh P2P max 8`
-            : "Solo — crée ou rejoins une room pour éditer à plusieurs"}
+            ? `Multi : room ${roomCode} · ${signalingMode === "relais" ? "relais WS" : "signalisation intégrée"} · mesh P2P max 8 · solo mis de côté intact`
+            : "Solo — crée ou rejoins une room pour éditer à plusieurs (1 projet par room)"}
         </span>
         <span className="flex-1" />
         <span className="flex md:hidden gap-1">
@@ -3374,6 +3784,7 @@ export function App() {
                 />
               ))}
             </div>
+            {createRoomChoice}
             <button type="button" className="btn btn-accent w-full justify-center mt-4 !py-2.5" disabled={joining || !pseudo.trim()} onClick={() => void enterRoom("create")}>
               <Users size={15} /> Créer une room (code généré)
             </button>
@@ -3397,6 +3808,8 @@ export function App() {
               Éditer en solo (sans room)
             </button>
             <p className="text-[11px] text-[var(--dim)] mt-2">
+              1 projet par room : rejoindre une room charge son projet propre ; ton projet solo
+              « {scene.name} » n'est jamais écrasé et sera restauré tel quel quand tu la quitteras.
               Multi P2P WebRTC (données + vocal client-à-client), max ~8 joueurs en mesh.
               Signalisation intégrée par défaut ; relais WebSocket public configurable dans Edit &gt; Preferences.
             </p>
@@ -3463,7 +3876,10 @@ export function App() {
                   </label>
                 </fieldset>
                 <p className="text-[11.5px] text-[var(--dim)] mt-3">
-                  Tes prefabs personnels ({prefabs.length}) sont conservés : ce sont des assets réutilisables.
+                  {roomCode
+                    ? <>Tu es dans la room <span className="mono">{roomCode}</span> : seul le projet de cette room sera remplacé (et diffusé aux autres joueurs). Ton projet solo mis de côté n'est pas touché.</>
+                    : <>Tu es en solo : seul ton projet solo sera remplacé. Aucune room n'est touchée.</>}
+                  {" "}Les prefabs du projet courant ({prefabs.length}) sont conservés : ce sont des assets réutilisables.
                   Le Blueprint ID, lui, sera réinitialisé (nouveau monde VRChat).
                 </p>
               </>
@@ -3474,11 +3890,17 @@ export function App() {
                   {" "}(modèle {newProjectTemplate === "vrchat" ? "Map VRChat" : "Vide"}) remplacera le projet courant :
                 </p>
                 <ul className="list-disc pl-5 text-[var(--dim)] space-y-1.5 mt-2">
-                  <li>La scène actuelle « {scene.name} » ({scene.objects.length} GameObjects) sera remplacée{isOwner === true ? " et le projet sauvegardé dans l'espace sera écrasé" : " dans cette session invité"}.</li>
-                  {roomCode && <li>Tu quitteras d'abord la room <span className="mono">{roomCode}</span> : le nouveau projet ne sera pas diffusé aux autres joueurs.</li>}
+                  {roomCode ? (
+                    <>
+                      <li>Le projet actuel de la room <span className="mono">{roomCode}</span>, « {scene.name} » ({scene.objects.length} GameObjects), sera remplacé, diffusé aux autres joueurs et sauvegardé dans la room.</li>
+                      <li>Ton projet solo mis de côté n'est <strong>pas</strong> touché : il sera restauré tel quel quand tu quitteras la room.</li>
+                    </>
+                  ) : (
+                    <li>Ton projet solo actuel « {scene.name} » ({scene.objects.length} GameObjects) sera remplacé{isOwner === true ? " et le projet solo sauvegardé dans l'espace sera écrasé" : " dans cette session invité"}. Aucune room n'est touchée.</li>
+                  )}
                   {playState !== "edit" && <li>Le mode Play sera arrêté.</li>}
                   <li>Sélection et historique undo/redo réinitialisés{blueprintId ? " ; Blueprint ID actuel effacé" : ""}.</li>
-                  <li>Tes prefabs personnels ({prefabs.length}) sont conservés.</li>
+                  <li>Les prefabs du projet courant ({prefabs.length}) sont conservés.</li>
                 </ul>
                 <p className="text-[var(--dim)] mt-3">
                   Pour garder le travail actuel, annule et exporte-le d'abord (File &gt; Save As… en JSON, ou Builder pour VRChat).
@@ -3605,7 +4027,7 @@ export function App() {
                 ["Q / W / E / R", "Hand / Move / Rotate / Scale Tool"],
                 ["Ctrl+D", "Duplicate"],
                 ["Ctrl+Z / Ctrl+Y", "Undo / Redo"],
-                ["Ctrl+S", "Save (projet sauvegardé dans l'espace)"],
+                ["Ctrl+S", "Save (projet du contexte courant : solo dans l'espace, ou projet de la room côté serveur)"],
                 ["Ctrl+Shift+N", "Create Empty"],
                 ["F", "Cadrer la sélection (ou la map entière si rien n'est sélectionné)"],
                 ["Suppr", "Delete"],

@@ -2,7 +2,9 @@
 
 Un éditeur de map **type Unity**, dans le navigateur et en **WebXR**, pensé
 d'abord pour créer des maps destinées à **VRChat**, et utilisable à plusieurs
-en même temps : rooms protégées par code, édition synchronisée, avatars
+en même temps : rooms protégées par code (**1 projet par room**, synchronisé
+en quasi temps réel entre participants ; le projet solo n'est jamais
+synchronisé ni écrasé), avatars
 « boule avec 2 yeux » avec nametag, et canal vocal **P2P WebRTC** de client
 en client.
 
@@ -45,12 +47,20 @@ Version de référence, celle supportée par VRChat via le Creator Companion
 - **Disposition Unity** : menus File / Edit / Assets / GameObject / Component /
   Window / Help, Hierarchy à gauche, Scene/Game au centre, Inspector à
   droite, Project/Console en bas, panneau VRChat SDK et Room & Vocal.
+- **1 projet par room, solo à part** : le projet solo n'est jamais
+  synchronisé ; chaque room a son projet complet (scène, scripts, Blueprint
+  ID, prefabs) sauvegardé côté serveur et synchronisé en quasi temps réel
+  entre participants (ops incrémentales P2P throttlées à 50 ms + snapshot
+  serveur). Créer une room : copie ponctuelle du solo ou nouveau projet, au
+  choix. Entrer met le solo de côté intact, quitter le restaure. Contexte
+  courant affiché en permanence (Projet · Solo / Room CODE).
 - **Nouveau projet** : File > New Project… (nom + modèle « Map VRChat »
   minimale valide ou « Vide » caméra + lumière), avec confirmation explicite
-  avant remplacement : sortie propre de la room en cours, sélection et
-  historique undo/redo réinitialisés, Blueprint ID effacé, prefabs personnels
-  conservés, sauvegarde workspace mise à jour pour le propriétaire. Le nom du
-  projet nomme la scène et l'export VRChat (`.unity`, zip).
+  avant remplacement, **dans le contexte courant uniquement** : en room seul
+  le projet de la room est remplacé (solo intact), en solo seul le solo.
+  Sélection et historique undo/redo réinitialisés, Blueprint ID du contexte
+  effacé, prefabs du projet conservés. Le nom du projet nomme la scène et
+  l'export VRChat (`.unity`, zip).
 - **Édition de scène** : GameObjects (primitives, lumières, caméra, spawn,
   miroir, écran vidéo, portail, piédestal d'avatar, chaise…), Transform,
   matériaux (couleur, roughness, metalness), colliders, Rigidbody, tags et
@@ -103,8 +113,9 @@ Version de référence, celle supportée par VRChat via le Creator Companion
 
 ## Scripts : TypeScript → Udon# et Udon# direct
 
-L'onglet **Scripts** (panneau du bas) gère les scripts du projet, sauvegardés
-avec le workspace et synchronisés en room comme les objets. Deux langages,
+L'onglet **Scripts** (panneau du bas) gère les scripts du projet courant :
+sauvegardés avec le projet solo en solo (jamais synchronisés), synchronisés
+en quasi temps réel avec le projet de la room en multi. Deux langages,
 même gestion (créer, renommer, supprimer, attacher/détacher à un objet via
 son Udon Behaviour, template de départ pour chaque langage) :
 
@@ -166,7 +177,7 @@ Edit > Preferences. Les objets se référencent par id ou nom exact
 
 ### Lecture (readOnly)
 
-- `get_editor_state` (`readOnly`) — État complet de l'éditeur : projet/scène, nombre d'objets, sélection, outil actif, snap, Play/Pause, onglets et panneaux, plateforme VRChat, Blueprint ID, propriétaire/invité, historique undo/redo, prefabs et room (code, joueurs, micro).
+- `get_editor_state` (`readOnly`) — État complet de l'éditeur : projet/scène et contexte (solo ou room, solo mis de côté), nombre d'objets, sélection, outil actif, snap, Play/Pause, onglets et panneaux, plateforme VRChat, Blueprint ID du projet courant, propriétaire/invité, historique undo/redo, prefabs du projet courant et room (code, joueurs, micro).
 - `list_objects` (`readOnly`) — Hiérarchie complète de la scène : chaque GameObject avec id, nom, type, parent, actif, position/rotation/échelle. Les id servent de référence aux autres outils.
 - `get_object` (`readOnly`) — Détail complet d'un GameObject (comme l'Inspector) : Transform, matériau, collider, rigidbody, lumière/caméra et tous les composants VRChat avec leurs réglages.
 - `validate_vrchat` (`readOnly`) — Validations VRChat de la map (spawn, Scene Descriptor, colliders, pickups, miroirs, budgets) et budgets performance estimés avec rang PC/Quest, comme l'onglet VRChat SDK.
@@ -211,15 +222,15 @@ Edit > Preferences. Les objets se référencent par id ou nom exact
 
 ### Projet et scène
 
-- `new_project` (`consequential`) — Crée un nouveau projet (File > New Project…) : remplace la scène par le modèle choisi, réinitialise sélection, historique undo/redo et Blueprint ID, conserve les prefabs, quitte la room avant remplacement et sauvegarde dans l'espace si propriétaire. DESTRUCTIF pour le projet courant.
+- `new_project` (`consequential`) — Crée un nouveau projet (File > New Project…) dans le contexte courant : en room seul le projet de la room est remplacé (solo intact), en solo seul le solo. Réinitialise sélection, historique undo/redo et Blueprint ID, conserve les prefabs du projet. DESTRUCTIF pour le projet du contexte courant.
 - `new_scene` (`consequential`) — Nouvelle scène (File > New Scene) dans le projet courant : remplace les objets (annulable par undo), sans toucher au Blueprint ID ni aux prefabs.
 - `rename_scene` — Renomme la scène/le projet courant (le nom sert à l'export VRChat : .unity et zip).
-- `save_project` (`consequential`) — Sauvegarde le projet (scène, prefabs, Blueprint ID) dans la base intégrée de l'espace, comme Ctrl+S. Propriétaire uniquement ; en session invité, renvoie l'explication et les alternatives (export, room).
+- `save_project` (`consequential`) — Sauvegarde le projet du contexte courant, comme Ctrl+S : projet de la room côté serveur en room (tout joueur), projet solo dans l'espace en solo (propriétaire uniquement).
 - `export_scene_json` (`consequential`) — Exporte la scène en JSON réimportable (File > Save As…) : le JSON complet est renvoyé dans sceneJson ; download=true déclenche aussi le téléchargement du fichier .scene.json comme le menu.
 - `export_vrchat_zip` (`consequential`) — Builder pour VRChat : génère le zip Unity (.unity YAML Force Text, .meta, matériaux, ProjectSettings/ProjectVersion.txt, README d'import) comme le bouton. download=true (défaut) déclenche le téléchargement ; includeBase64=true renvoie aussi le zip encodé en base64 (raisonnable pour une map de primitives). Le Build & Publish final se fait dans Unity + SDK Worlds.
 - `import_scene_json` (`consequential`) — Importe une scène JSON de l'éditeur passée en paramètre (remplace la scène courante, annulable par undo), comme File > Open Scene… avec un .json.
 - `import_unity_scene` (`consequential`) — Importe une scène .unity YAML (Force Text) passée en paramètre, comme File > Open Scene… avec un .unity. Un .unity binaire est refusé avec explication. Remplace la scène courante (annulable par undo).
-- `set_blueprint_id` — Règle le Blueprint ID VRChat du monde (wrld_…, champ Content Manager de l'onglet VRChat SDK), persisté avec le projet si propriétaire. Chaîne vide pour l'effacer.
+- `set_blueprint_id` — Règle le Blueprint ID VRChat du projet du contexte courant (wrld_…, champ Content Manager de l'onglet VRChat SDK), persisté avec ce projet (solo ou room). Chaîne vide pour l'effacer.
 
 ### Édition et vue
 
@@ -236,9 +247,9 @@ Edit > Preferences. Les objets se référencent par id ou nom exact
 
 ### Multi-joueurs
 
-- `create_room` (`consequential`) — Crée une room multi-joueurs protégée par un code généré (MAP-XXXX-XXXX) avec la scène courante comme snapshot, comme le bouton « Créer une room ». Renvoie le code à partager (max 8 joueurs, mesh P2P, vocal).
-- `join_room` (`consequential`) — Rejoint une room existante par son code (MAP-XXXX-XXXX) : charge le snapshot de scène de la room et remplace la scène locale, comme le bouton « Rejoindre ».
-- `leave_room` (`consequential`) — Quitte la room multi-joueurs (bouton « Quitter la room ») et repasse en édition solo ; la scène locale est conservée.
+- `create_room` (`consequential`) — Crée une room protégée par un code généré (MAP-XXXX-XXXX) avec SON projet (`projectSource` copy = copie ponctuelle du solo, new = nouveau projet `projectName`/`template`), comme le bouton « Créer une room ». Le solo reste intact, restauré à la sortie. Renvoie le code à partager (max 8 joueurs, mesh P2P, vocal).
+- `join_room` (`consequential`) — Rejoint une room existante par son code (MAP-XXXX-XXXX) : charge le projet propre à cette room, solo mis de côté intact, comme le bouton « Rejoindre ».
+- `leave_room` (`consequential`) — Quitte la room (bouton « Quitter la room ») : projet de la room sauvegardé côté serveur, projet solo restauré tel quel.
 - `set_microphone` (`consequential`) — Active ou coupe le micro du canal vocal P2P de la room (bouton micro), avec la permission navigateur habituelle.
 
 ### Prefabs
@@ -264,11 +275,16 @@ Edit > Preferences. Les objets se référencent par id ou nom exact
   requêtes, jamais dans une URL.
 - **8 joueurs max** par room : c'est un mesh P2P complet, chaque client est
   connecté à chaque autre (au-delà, il faudrait une SFU).
-- Présence, positions et éditions de scène passent par des DataChannels
-  WebRTC ; le **vocal** passe en piste audio WebRTC, directement de client
-  en client. Le serveur ne transporte ni l'audio ni les données de jeu : il
-  ne sert qu'à la signalisation (offer / answer / ICE) et au snapshot de
-  scène pour les arrivants tardifs.
+- **1 projet par room** : chaque room stocke son projet complet (scène,
+  scripts, Blueprint ID, prefabs) côté serveur ; le projet solo n'est
+  jamais synchronisé ni écrasé (mis de côté à l'entrée, restauré à la
+  sortie). Deux rooms = deux projets indépendants.
+- Présence, positions et **ops incrémentales du projet remote** (objets
+  modifiés seulement, throttle 50 ms) passent par des DataChannels WebRTC ;
+  le **vocal** passe en piste audio WebRTC, directement de client en
+  client. Le serveur ne transporte ni l'audio ni les éditions en régime
+  établi : signalisation (offer / answer / ICE) et snapshot du projet de la
+  room pour les arrivants tardifs, la persistance et la resynchronisation.
 - STUN public par défaut ; un serveur **TURN** optionnel peut être configuré
   dans les préférences (utile derrière des NAT stricts). Sans TURN, certains
   réseaux empêcheront la connexion P2P directe.
@@ -283,6 +299,8 @@ client/                  Frontend React + Three.js (éditeur, WebXR)
   src/udon.ts            Scripts TypeScript -> UdonSharp + validation Udon# direct
   src/webmcp.ts          Enregistrement des 63 outils WebMCP (annotations honnêtes)
   src/network.ts         Mesh WebRTC P2P (DataChannel + vocal), signalisation
+  src/projectSync.ts     Ops incrémentales du projet remote (diff/apply)
+  test-project-sync.ts   Test sync fluide + isolation solo (bun)
   src/api.ts             Client RPC typé vers les actions serveur
 server/
   standalone.mjs         Serveur auto-hébergé : FRONT + BACK, une commande
@@ -295,9 +313,9 @@ server/
                          en bout complet avec TEST_DATABASE_URL)
   migrate.mjs            Migration PostgreSQL dédiée (même code qu'au
                          démarrage du standalone, lançable seule / en CI)
-  src/actions.ts         Actions serveur : rooms, signalisation intégrée,
-                         snapshot de scène, projet et préférences du
-                         propriétaire
+  src/actions.ts         Actions serveur : rooms (1 projet par room),
+                         signalisation intégrée, projet solo et
+                         préférences du propriétaire
   src/schema.ts          Schéma Drizzle (SQLite) : rooms, peers, signals,
                          workspace_state
   postgres/migrations/   Migrations PostgreSQL du standalone, miroir

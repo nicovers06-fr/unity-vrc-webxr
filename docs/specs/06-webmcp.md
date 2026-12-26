@@ -43,7 +43,7 @@ sequenceDiagram
 - **Matériaux/composants** : `set_material`, `set_collider`, `set_rigidbody`, `set_light`, `set_camera_fov`, `set_vrc_component`.
 - **Projet/scène** : `new_project`†, `new_scene`†, `rename_scene`, `save_project`†, `export_scene_json`†, `export_vrchat_zip`†, `import_scene_json`†, `import_unity_scene`†, `set_blueprint_id`.
 - **Édition/vue** : `select_object`, `undo`, `redo`, `set_play_state`, `set_tool`, `set_snap`, `set_editor_view` (onglets, panneaux, plateforme, dossier Project, recherche Hierarchy, dialogues help/settings/vrHelp/newProject/documentation), `clear_console`, `set_preferences`, `enter_vr`†.
-- **Multi** : `create_room`†, `join_room`†, `leave_room`†, `set_microphone`†.
+- **Multi** : `create_room`† (paramètres `projectSource` copy/new, `projectName`, `template` : projet propre à la room), `join_room`† (charge le projet de la room, solo mis de côté), `leave_room`† (flush room + restauration solo), `set_microphone`†. `get_editor_state`/`get_room_state` exposent le contexte (`context` solo/room, `roomCode`, `soloProjectName`) ; aucun outil ne peut écrire dans l'autre contexte (ADR-0013).
 - **Prefabs** : `create_prefab`, `instantiate_prefab`, `delete_prefab`†.
 - **Scripts** : `create_script`, `update_script`, `delete_script`†, `attach_script`.
 

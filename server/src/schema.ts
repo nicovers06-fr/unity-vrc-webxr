@@ -1,8 +1,13 @@
 import { integer, real, sqliteTable, text } from "drizzle-orm/sqlite-core";
 
+// 1 projet par room : chaque room porte SON projet complet (scène +
+// scripts dans scene_json, Blueprint ID, prefabs du projet), totalement
+// distinct du projet solo de workspace_state et des autres rooms.
 export const rooms = sqliteTable("rooms", {
   codeHash: text("code_hash").primaryKey(),
   sceneJson: text("scene_json").notNull(),
+  blueprintId: text("blueprint_id").notNull().default(""),
+  prefabsJson: text("prefabs_json").notNull().default("[]"),
   sceneVersion: integer("scene_version").notNull().default(1),
   updatedBy: text("updated_by").notNull().default(""),
   createdAt: integer("created_at").notNull(),
