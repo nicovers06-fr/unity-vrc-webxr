@@ -7,6 +7,8 @@
 // unique sur la cible (alwaysdata…) avec Node >= 18 :
 //   client/dist/                 le front buildé
 //   server/standalone.mjs        front + back, un seul port
+//   server/docs.mjs              rendu de la documentation utilisateur /docs
+//   docs/utilisateur/            documentation utilisateur publique (/docs)
 //   server/migrate.mjs           migration PostgreSQL dédiée
 //   server/postgres/migrations/  migrations PostgreSQL
 //   server/websocket-relay/      relais WebSocket (logique partagée)
@@ -14,6 +16,11 @@
 //   .env                         copie du fichier généré (secrets) —
 //                                présent UNIQUEMENT dans le bundle
 //                                déployé, jamais commité
+//
+// JAMAIS dans le bundle : docs/specs/ (specs fonctionnelles) et docs/adr/
+// (décisions d'architecture). Ces documents internes vivent dans le repo
+// uniquement et ne doivent pas être accessibles depuis le web ; le
+// garde-fou en fin d'assemblage refuse tout bundle qui les contiendrait.
 //
 // Les dépendances de production s'installent ensuite dans le bundle :
 //     npm --prefix bundle install --omit=dev --ignore-scripts --no-bin-links
@@ -44,6 +51,8 @@ if (outDir === rootDir || !outDir.startsWith(`${rootDir}${path.sep}`)) {
 const requiredFiles = [
   'client/dist/index.html',
   'server/standalone.mjs',
+  'server/docs.mjs',
+  'docs/utilisateur/index.md',
   'server/migrate.mjs',
   'server/websocket-relay/relay.mjs',
   'server/websocket-relay/server.mjs',
@@ -78,6 +87,10 @@ const copy = (from, to) => {
 };
 copy('client/dist', 'client/dist');
 copy('server/standalone.mjs', 'server/standalone.mjs');
+copy('server/docs.mjs', 'server/docs.mjs');
+// Documentation utilisateur publique uniquement (servie sur /docs).
+// docs/specs et docs/adr ne sont volontairement PAS copiés.
+copy('docs/utilisateur', 'docs/utilisateur');
 copy('server/migrate.mjs', 'server/migrate.mjs');
 copy('server/postgres/migrations', 'server/postgres/migrations');
 copy('server/websocket-relay/relay.mjs', 'server/websocket-relay/relay.mjs');
@@ -105,10 +118,23 @@ const bundlePackage = {
 };
 fs.writeFileSync(path.join(outDir, 'package.json'), `${JSON.stringify(bundlePackage, null, 2)}\n`);
 
+// Garde-fou non-exposition : specs fonctionnelles et ADR sont internes au
+// repo, inaccessibles depuis le web. Si un jour un copier-coller les
+// glissait dans le bundle, l'assemblage échoue ici plutôt que de les
+// déployer en silence.
+for (const forbidden of ['docs/specs', 'docs/adr', 'specs', 'adr']) {
+  if (fs.existsSync(path.join(outDir, forbidden))) {
+    fail(`document interne interdit dans le bundle : ${forbidden}/ (specs/ADR = repo uniquement, jamais déployés ni servis).`);
+  }
+}
+const bundledDocs = fs.readdirSync(path.join(outDir, 'docs', 'utilisateur'))
+  .filter((file) => file.endsWith('.md')).sort();
+if (bundledDocs.length === 0) fail('aucune page de documentation utilisateur dans le bundle (docs/utilisateur/*.md).');
+
 // Le .env généré (secrets) ne vit que dans le bundle déployé.
 const bundleEnv = path.join(outDir, '.env');
 fs.copyFileSync(envFile, bundleEnv);
 fs.chmodSync(bundleEnv, 0o600);
 
-console.log(`[bundle] bundle autonome assemblé dans ${path.relative(rootDir, outDir)}/ : front buildé, serveur unique, ${migrations.length} migration(s) PostgreSQL, relais, package.json (pg ${bundlePackage.dependencies.pg}), .env inclus (permissions 600).`);
+console.log(`[bundle] bundle autonome assemblé dans ${path.relative(rootDir, outDir)}/ : front buildé, serveur unique, documentation utilisateur /docs (${bundledDocs.length} pages Markdown, specs/ADR exclus et vérifiés absents), ${migrations.length} migration(s) PostgreSQL, relais, package.json (pg ${bundlePackage.dependencies.pg}), .env inclus (permissions 600).`);
 console.log('[bundle] étape suivante : npm --prefix bundle install --omit=dev --ignore-scripts --no-bin-links');

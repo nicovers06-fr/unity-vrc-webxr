@@ -1,0 +1,86 @@
+# Spec 01 — Éditeur
+
+Documents internes, inaccessibles depuis le web (voir [README](README.md)).
+
+Implémentation : `client/src/App.tsx` (UI, menus, panneaux, dialogues), `client/src/Editor3D.ts` (vue 3D Three.js, gizmo, caméra, Play, VR), `client/src/model.ts` (modèle de scène), `client/src/theme.css` (disposition Unity).
+
+## 1. Objet
+
+Éditeur de maps VRChat dans le navigateur, UX calquée sur l'éditeur Unity par défaut (référence Unity 2022.3.22f1 / SDK Worlds 3.10.7) : menus File/Edit/Assets/GameObject/Component/Window/Help, Hierarchy | Scene/Game | Inspector, Project/Console/VRChat SDK/Room & Vocal/Scripts en bas, barre de statut. Thème sombre unique (pas de mode clair). Mobile : panneaux en feuilles superposées (62dvh), navigation par la barre de statut, menus défilants horizontalement.
+
+```mermaid
+flowchart LR
+    subgraph "Éditeur (client)"
+        UI["App.tsx<br/>menus, Hierarchy, Inspector,<br/>panneaux, dialogues"]
+        E3D["Editor3D.ts<br/>Three.js, gizmo,<br/>caméra, Play, VR"]
+        MODEL["model.ts<br/>SceneData, export/import,<br/>validations, budgets"]
+        UDON["udon.ts<br/>TS → Udon#, validation .cs"]
+        NET["network.ts<br/>mesh WebRTC"]
+        WMCP["webmcp.ts<br/>enregistrement des outils"]
+    end
+    UI <--> E3D
+    UI --> MODEL
+    MODEL --> UDON
+    UI <--> NET
+    UI --> WMCP
+    UI -->|"POST ./actions"| SRV["Serveur<br/>(espace ou standalone)"]
+    NET -->|"signalisation + snapshot"| SRV
+```
+
+## 2. Modèle de scène
+
+`SceneData { name, objects: GameObjectData[], scripts: ScriptAsset[] }` (`model.ts`). Un `GameObjectData` porte : `id`, `name`, `parentId`, `active`, `kind`, `pos/rot/scale` (Vec3 ; rotation en degrés XYZ), `color`, `roughness`, `metalness`, `collider` (`none|box|sphere|capsule`), `isTrigger`, `rigidbody {enabled, mass, gravity, kinematic}`, `tag`, `layer`, `light {intensity, range, angle, color}`, `cameraFov`, `vrc: VrcComponents`, `scriptId`.
+
+Types d'objets (`Kind`, 17) : `empty`, `cube`, `sphere`, `capsule`, `cylinder`, `plane`, `quad`, `dirLight`, `pointLight`, `spotLight`, `camera`, `spawn`, `mirror`, `video`, `portal`, `pedestal`, `chair`. Défauts par type dans `makeObject` (positions, couleurs, collider box pour les mesh, composants VRChat pré-activés : spawn→sceneDescriptor, mirror→mirror + layer MirrorReflection, video→videoPlayer, portal→portalMarker, pedestal→avatarPedestal, chair→station). Noms uniques par suffixe ` (n)`.
+
+Tags : Untagged, Respawn, Finish, EditorOnly, MainCamera, Player, GameController. Layers (14, ordre = index exporté) : Default, TransparentFX, Ignore Raycast, Water, UI, Player, PlayerLocal, Environment, Pickup, PickupNoEnvironment, MirrorReflection, Walkthrough, Reserved1, Reserved2.
+
+Modèles de scène : `defaultScene(name)` = caméra, lumière directionnelle, Ground (plane), cube, spawn, miroir + script `InteractExample` TypeScript ; `emptyScene(name)` = caméra + lumière. `cleanProjectName` : caractères interdits fichier → espaces, 64 caractères max, vide = refusé par l'UI.
+
+## 3. Édition
+
+- Sélection unique (Hierarchy, clic 3D par raycast, VR gâchette, WebMCP). Inspector : en-tête (actif, nom, tag, layer, parent), Transform, Mesh Renderer, Collider, Rigidbody, Light, Camera, sections VRChat présentes, Add Component. Menus ⋮ par composant (Reset, Remove Component). Champs numériques : virgule décimale acceptée, validation Entrée/blur.
+- Outils Q/W/E/R (Main/Déplacer/Rotation/Échelle), gizmo TransformControls, snap optionnel (translation 0,1/0,25/0,5/1 m, rotation 15°, échelle 0,1).
+- Caméra Scene : Alt+glisser gauche orbite ; zoom molette vers curseur, Alt+glisser droit, boutons +/− (appui maintenu, facteurs 0,92/1,09), touches +/− (0,88/1,14) ; pan outil Main ou clic milieu ; vol clic droit + WASD/QE (Shift rapide) ; F cadre sélection ou map ; tactile 1 doigt orbite/tap-sélection, 2 doigts pincement + pan. Distance caméra bornée [0,5 ; 120].
+- Hierarchy : recherche par nom (déplie), renommage double-clic/F2, menu contextuel (créer enfant, Rename, Duplicate, Delete, Set Parent avec exclusion soi+descendants, Activate/Deactivate), œil actif/inactif.
+- Undo/Redo : piles de snapshots JSON de scène ; un glisser gizmo / saisie grip = une étape (snapshot pré-drag commité au relâcher) ; modifications distantes multi exclues de l'historique local ; plafond implicite par mémoire (pas de borne explicite — limite connue).
+- Raccourcis : Ctrl+S, Ctrl+Z, Ctrl+Y / Ctrl+Shift+Z, Ctrl+D, Ctrl+Shift+N, Q/W/E/R, F, Suppr/Retour arrière, Échap ; inactifs en saisie de champ ; Q/W/E/R suspendus pendant le vol clic droit et en Play (hors Ctrl+*).
+
+## 4. Play / Pause / Step
+
+```mermaid
+stateDiagram-v2
+    [*] --> Edit
+    Edit --> Play: Play (snapshot scène,<br/>avatar au spawn)
+    Play --> Paused: Pause
+    Paused --> Play: Pause (reprise)
+    Paused --> Paused: Step (1 frame physique 1/60 s)
+    Play --> Edit: Stop (restaure le snapshot)
+    Paused --> Edit: Stop (restaure le snapshot)
+    Edit --> Play: Step (démarre Play)
+```
+
+Physique Play : gravité −9,81 m/s² sur les Rigidbody actifs, non-kinematic, avec gravité ; sol plancher à `|scaleY|/2` ; pas de collisions entre objets (limite connue). Avatar : WASD/ZQSD, glisser pour regarder, Espace saut, Shift course. La vue centrale bascule Game en Play, Scene au Stop.
+
+## 5. Projet, sauvegarde, import
+
+- **New Project…** : formulaire (nom validé, modèle vrchat/empty) → confirmation explicite listant les effets → création : sortie de room préalable, arrêt Play, reset sélection/historique/Blueprint ID, prefabs conservés, sauvegarde workspace si propriétaire. Le cœur `createNewProject` est partagé avec l'outil WebMCP `new_project`.
+- **New Scene** : `defaultScene()` remplace la scène, undoable, Blueprint ID et prefabs intacts.
+- **Save (Ctrl+S)** : `saveProject` serveur si propriétaire ; invité = message explicite, session seulement. Persistance automatique débouncée côté propriétaire pour scène/prefabs/préférences.
+- **Save As JSON** : téléchargement `<nom>.scene.json` (scène complète).
+- **Import** `.json` (`parseSceneJson` : normalisation défensive, fusion des défauts VRChat, scripts filtrés par langage) et `.unity` YAML Force Text (`parseUnityYaml` : GameObject/Transform/MeshFilter builtin/Collider/Light/Camera ; binaire refusé avec message ; aucun GameObject = erreur). Import = remplacement undoable, diffusé en multi.
+- **Prefabs** : capture d'un seul GameObject (pas de sous-arbre — limite connue), nom = nom de l'objet (remplacement si doublon), instanciation par double-clic Project ou WebMCP, persistés avec le projet (propriétaire), conservés entre projets.
+- **Blueprint ID** : champ Content Manager, persisté avec le projet, réinitialisé par New Project.
+- **Preferences** : relais WebSocket, TURN (URL/user/mot de passe) ; persistées si propriétaire, session si invité ; appliquées à la prochaine connexion room.
+- **Help > Documentation** : ouvre `/docs` en nouvel onglet (même origine en standalone ; documentation publique de production depuis l'espace hébergé) ; fenêtre bloquée = notice avec l'URL. Parité WebMCP via `set_editor_view` dialog=`documentation`.
+
+## 6. Écran d'accueil et présence locale
+
+Overlay initial : pseudo (max 24, requis pour créer/rejoindre), 8 couleurs d'avatar, créer/rejoindre/solo. Avatar : sphère colorée, 2 yeux, nametag pseudo, indicateur micro. Présence bureau = position caméra ; Play = avatar ; VR = tête réelle.
+
+## 7. Limites connues
+
+- Pas de multi-sélection, pas d'Animator/terrain/meshes importés/textures, pas de C# Unity général (Udon uniquement).
+- Physique Play simplifiée (chute verticale, sol plat).
+- Historique Undo sans borne explicite ; scènes limitées par les plafonds serveur (snapshot 600 000 caractères, voir spec 03/07).
+- Un seul projet/workspace par instance (ligne `main`), pas de comptes utilisateurs.

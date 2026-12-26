@@ -1,0 +1,137 @@
+# Piloter l'éditeur avec WebMCP
+
+**WebMCP** permet à un agent compatible de découvrir et d'appeler des outils structurés exposés par une page web. Cet éditeur expose **63 outils** qui couvrent **tout ce qui se fait à la main** : objets, Transform, matériaux, composants VRChat, scripts, projet, Play, rooms, prefabs, export.
+
+Chaque outil appelle exactement les mêmes fonctions que l'interface manuelle : Undo/Redo, diffusion multi-joueurs, sauvegarde du projet et validations VRChat s'appliquent à l'identique. Tu vois le résultat dans l'éditeur, en direct.
+
+## Prérequis
+
+WebMCP est une API navigateur expérimentale (draft W3C). Il faut un navigateur compatible, par exemple Chrome avec le flag WebMCP activé, et un client/agent WebMCP pour découvrir et appeler les outils de la page ouverte.
+
+Sans l'API, rien ne casse : l'éditeur fonctionne exactement comme avant, un message discret dans la Console indique que les outils ne sont pas exposés, et la liste complète reste visible dans **Help > Outils WebMCP**, avec l'état d'enregistrement dans ton navigateur.
+
+## Annotations : readOnly et consequential
+
+- **`readOnly`** (12 outils) : lecture seule, aucun effet de bord. Un agent peut les appeler librement pour comprendre l'état de ta map.
+- **`consequential`** (15 outils) : action destructrice ou externe — suppression, nouveau projet, sauvegarde, export, import, room, micro, VR. Un client WebMCP sérieux demande ton accord avant de les appeler (par exemple un flag de confirmation côté CLI).
+- Les autres outils modifient l'éditeur de façon réversible (Undo) sans conséquence externe.
+
+Les identifiants et le mot de passe **TURN ne transitent jamais par WebMCP**, ni en lecture ni en écriture. Les préférences exposées sont limitées au pseudo, à la couleur, à l'URL du relais et à l'état propriétaire/standalone.
+
+## Les 63 outils
+
+### Lecture (readOnly)
+
+| Outil | Rôle |
+| --- | --- |
+| `get_editor_state` | État complet : projet, objets, sélection, outil, snap, Play, onglets, room, Undo |
+| `list_objects` | Hiérarchie complète avec id, nom, type, parent, Transform |
+| `get_object` | Détail d'un GameObject, comme l'Inspector |
+| `validate_vrchat` | Validations VRChat et budgets (PC ou Quest) |
+| `list_prefabs` | Prefabs personnels |
+| `list_materials` | Matériaux utilisés et objets concernés |
+| `get_preferences` | Préférences non secrètes |
+| `get_room_state` | Room, code, signalisation, joueurs, vocal |
+| `get_console_logs` | Derniers messages de la Console |
+| `list_scripts` | Scripts du projet, langage et attachements |
+| `get_script` | Source complète d'un script |
+| `compile_script` | Compile un script (ou tous) : C# généré ou erreurs |
+
+### Objets
+
+| Outil | Rôle |
+| --- | --- |
+| `create_object` | Créer Empty, primitives, lumières, caméra, objets VRChat |
+| `delete_object` | Supprimer un objet et ses enfants — **consequential** |
+| `duplicate_object` | Dupliquer un objet et son sous-arbre |
+| `rename_object` | Renommer |
+| `set_parent` | Reparenter (ou remettre à la racine) |
+| `set_object_active` | Activer / désactiver |
+| `set_tag_layer` | Tag et Layer |
+
+### Transform et caméra
+
+| Outil | Rôle |
+| --- | --- |
+| `set_transform` | Position / rotation / échelle absolues |
+| `move_object` | Déplacement relatif (delta en mètres) |
+| `rotate_object` | Rotation relative (delta en degrés) |
+| `scale_object` | Échelle par facteur, uniforme ou par axe |
+| `reset_transform` | Position 0,0,0, rotation 0, échelle 1 |
+| `focus_object` | Cadrer la caméra sur un objet (touche F) |
+| `frame_all` | Cadrer toute la map |
+| `zoom_camera` | Zoomer sans molette, par facteur |
+
+### Matériaux et composants
+
+| Outil | Rôle |
+| --- | --- |
+| `set_material` | Couleur, roughness, metalness |
+| `set_collider` | Box / Sphere / Capsule / aucun, Is Trigger |
+| `set_rigidbody` | Activation, masse, gravité, kinematic |
+| `set_light` | Couleur, intensité, portée, angle |
+| `set_camera_fov` | Champ de vision d'une caméra |
+| `set_vrc_component` | Activer/régler un composant VRChat SDK Worlds |
+
+### Projet et scène
+
+| Outil | Rôle |
+| --- | --- |
+| `new_project` | Nouveau projet (File > New Project…) — **consequential** |
+| `new_scene` | Nouvelle scène — **consequential** |
+| `rename_scene` | Renommer la scène / le projet |
+| `save_project` | Sauvegarder (Ctrl+S) — **consequential** |
+| `export_scene_json` | Exporter le JSON de scène — **consequential** |
+| `export_vrchat_zip` | Générer le zip Unity VRChat — **consequential** |
+| `import_scene_json` | Importer une scène JSON — **consequential** |
+| `import_unity_scene` | Importer une scène `.unity` YAML — **consequential** |
+| `set_blueprint_id` | Blueprint ID du monde |
+
+### Édition et vue
+
+| Outil | Rôle |
+| --- | --- |
+| `select_object` | Sélectionner (ou désélectionner) |
+| `undo` / `redo` | Annuler / refaire |
+| `set_play_state` | Play, Pause, reprise, Step, Stop |
+| `set_tool` | Outil Main / Déplacer / Rotation / Échelle |
+| `set_snap` | Snap to Grid et incrément |
+| `set_editor_view` | Onglets, panneaux, plateforme, dialogues, documentation |
+| `clear_console` | Vider la Console |
+| `set_preferences` | Pseudo, couleur, URL du relais |
+| `enter_vr` | Entrer en VR immersive — **consequential** |
+
+### Multi-joueurs
+
+| Outil | Rôle |
+| --- | --- |
+| `create_room` | Créer une room protégée par code — **consequential** |
+| `join_room` | Rejoindre une room par son code (remplace la scène locale) — **consequential** |
+| `leave_room` | Quitter la room — **consequential** |
+| `set_microphone` | Activer / couper le micro — **consequential** |
+
+### Prefabs
+
+| Outil | Rôle |
+| --- | --- |
+| `create_prefab` | Créer un prefab depuis un objet |
+| `instantiate_prefab` | Instancier un prefab dans la scène |
+| `delete_prefab` | Supprimer un prefab — **consequential** |
+
+### Scripts
+
+| Outil | Rôle |
+| --- | --- |
+| `create_script` | Créer un script TypeScript ou Udon# direct |
+| `update_script` | Remplacer la source, renommer |
+| `delete_script` | Supprimer et détacher — **consequential** |
+| `attach_script` | Attacher / détacher via l'Udon Behaviour |
+
+## Exemples d'enchaînements pour un agent
+
+- **Construire une pièce** : `new_project` (modèle Map VRChat), puis `create_object` pour les murs, `set_transform` pour les placer, `set_material` pour les couleurs, `validate_vrchat` pour vérifier, `export_vrchat_zip` pour livrer.
+- **Corriger une map** : `validate_vrchat` pour lister les problèmes, `list_objects` pour retrouver les objets fautifs, `set_collider` / `set_vrc_component` pour corriger, `validate_vrchat` à nouveau.
+- **Session à plusieurs** : `create_room`, partager le code renvoyé, `get_room_state` pour suivre les joueurs, `set_microphone` pour le vocal.
+- **Script interactif** : `create_script` en TypeScript, `attach_script` sur un cube, `compile_script` pour récupérer le C# ou les erreurs ligne par ligne.
+
+Les erreurs d'outils sont renvoyées en français, de façon exploitable par l'agent (objet introuvable, nom ambigu avec les id candidats, paramètre invalide avec les valeurs possibles…), jamais en exception brute illisible.

@@ -16,6 +16,30 @@ Version de référence, celle supportée par VRChat via le Creator Companion
 > L'UX reprend les codes de l'éditeur Unity (disposition des panneaux, menus,
 > raccourcis) pour que les créateurs de mondes VRChat s'y retrouvent.
 
+## Documentation
+
+- **Documentation utilisateur (publique, sur le web)** :
+  <https://unity-multi-vrc.nicovers06.fr/docs> — démarrage, interface,
+  projet, objets et composants VRChat, scripts TypeScript/Udon#,
+  multi-joueurs et vocal, contrôles VR Quest, export vers Unity, les
+  63 outils WebMCP, raccourcis, auto-hébergement et dépannage. Elle est
+  servie par le serveur auto-hébergé sur `/docs` (chaque page aussi en
+  Markdown brut via `/docs/<page>.md`), accessible depuis l'éditeur par
+  le menu **Help > Documentation** (nouvel onglet), et sa source
+  versionnée vit dans [`docs/utilisateur/`](docs/utilisateur/).
+- **Spécifications fonctionnelles (internes, repo uniquement)** :
+  [`docs/specs/`](docs/specs/) — specs par domaine avec diagrammes
+  Mermaid. **Inaccessibles depuis le web** : elles ne sont ni copiées
+  dans le bundle de déploiement, ni servies par le serveur (404 sur
+  `/specs`, `/docs/specs` et tout `.md` hors `/docs`), ni liées depuis
+  l'éditeur ou la documentation publique.
+- **ADR — décisions d'architecture (internes, repo uniquement)** :
+  [`docs/adr/`](docs/adr/) — décisions numérotées (VRChat-first,
+  SQLite/PostgreSQL et migrations parallèles, front+back un seul port,
+  mesh WebRTC, déploiement SCP, WebMCP, TypeScript → Udon#…) avec
+  diagrammes Mermaid. Même règle que les specs : **inaccessibles depuis
+  le web**, jamais dans le bundle, 404 sur `/adr` et `/docs/adr`.
+
 ## Ce que fait l'éditeur
 
 - **Disposition Unity** : menus File / Edit / Assets / GameObject / Component /
@@ -263,7 +287,10 @@ client/                  Frontend React + Three.js (éditeur, WebXR)
 server/
   standalone.mjs         Serveur auto-hébergé : FRONT + BACK, une commande
                          Node, un seul port (front statique, POST /actions,
-                         relais WebSocket /relay, /health) + PostgreSQL
+                         relais WebSocket /relay, documentation utilisateur
+                         /docs, /health) + PostgreSQL
+  docs.mjs               Rendu HTML de la documentation utilisateur
+                         publique (docs/utilisateur/*.md, liste blanche)
   test-standalone.mjs    Test du serveur unique (dégradé sans base, bout
                          en bout complet avec TEST_DATABASE_URL)
   migrate.mjs            Migration PostgreSQL dédiée (même code qu'au
@@ -279,7 +306,19 @@ server/
                          relay.mjs ; lanceur autonome server.mjs, Node >= 18,
                          zéro dépendance)
 drizzle/                 Migrations SQLite de la base intégrée de l'espace
-scripts/bundle.mjs       Assemble le bundle déployable autonome (bundle/)
+docs/
+  utilisateur/           Documentation utilisateur publique, servie sur
+                         /docs (Help > Documentation) et copiée dans le
+                         bundle de déploiement
+  specs/                 Spécifications fonctionnelles (Mermaid) —
+                         INTERNES : repo uniquement, jamais déployées
+                         ni servies sur le web
+  adr/                   ADR, décisions d'architecture (Mermaid) —
+                         INTERNES : repo uniquement, jamais déployés
+                         ni servis sur le web
+scripts/bundle.mjs       Assemble le bundle déployable autonome (bundle/ ;
+                         doc utilisateur incluse, specs/ADR exclus et
+                         vérifiés absents, sinon échec d'assemblage)
 .github/workflows/       CI/CD : tests PostgreSQL réel, puis build, bundle,
                          migration, déploiement alwaysdata via SCP et
                          redémarrage du site via l'API REST alwaysdata

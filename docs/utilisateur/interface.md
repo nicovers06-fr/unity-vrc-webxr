@@ -1,0 +1,113 @@
+# L'interface façon Unity
+
+L'éditeur reprend la disposition par défaut d'Unity. De haut en bas, de gauche à droite :
+
+- **Barre de menus** : File, Edit, Assets, GameObject, Component, Window, Help.
+- **Barre d'outils** : outils Main / Déplacer / Rotation / Échelle (Q / W / E / R), Undo, Redo, Save, Snap to Grid, puis **Play / Pause / Step** centrés comme dans Unity, et à droite **Entrer en VR**, le micro et **Builder pour VRChat**.
+- **Hierarchy** à gauche, **Scene / Game** au centre, **Inspector** à droite.
+- **Panneau du bas** : onglets Project, Console, VRChat SDK, Room & Vocal, Scripts.
+- **Barre de statut** en bas : sélection courante, nombre de GameObjects, version de référence Unity / SDK, état multi, et le lien **Aide / raccourcis**.
+
+Sur mobile, les panneaux Hierarchy, Inspector et Project s'ouvrent en feuilles par-dessus la vue 3D, depuis les boutons de la barre de statut. Le menu **Window** permet d'afficher ou masquer chaque panneau, et d'ouvrir directement le panneau VRChat SDK, Room & Vocal ou la Console.
+
+## Les menus
+
+### File
+
+- **New Project…** : crée un nouveau projet (nom + modèle de départ, avec confirmation). Voir [Créer et gérer un projet](projet.md).
+- **New Scene** : remplace la scène par le modèle Map VRChat par défaut (annulable par Undo).
+- **Open Scene… (.unity / .json)** : importe une scène exportée d'ici (JSON) ou une scène Unity en YAML texte (Force Text).
+- **Save** (Ctrl+S) : sauvegarde le projet côté serveur si tu es propriétaire.
+- **Save As… (JSON de scène)** : télécharge la scène complète en JSON réimportable — ta copie de sécurité.
+- **Build Settings… (VRChat)** et **Builder pour VRChat (.zip Unity)** : génèrent le zip d'export Unity. Voir [Exporter vers VRChat](export-vrchat.md).
+
+### Edit
+
+- **Undo / Redo** (Ctrl+Z / Ctrl+Y), **Duplicate** (Ctrl+D), **Delete** (Suppr).
+- **Preferences… (relais / TURN)** : URL du relais WebSocket public et serveur TURN optionnel pour le multi. Voir [Multi-joueurs](multi-joueurs.md).
+
+### Assets
+
+- **Create** : même menu de création que GameObject.
+- **Import New Asset… (.unity / .json)** : comme File > Open Scene.
+- **Create Prefab from Selected** : transforme l'objet sélectionné en prefab personnel réutilisable (Assets/Prefabs).
+
+### GameObject
+
+Créer des objets : **Create Empty** (Ctrl+Shift+N), **3D Object** (Cube, Sphere, Capsule, Cylinder, Plane, Quad), **Light** (Directional, Point, Spot), **Camera**, et **VRChat** (Spawn Point + Scene Descriptor, Mirror, Video Player / ProTV, Portal Marker, Avatar Pedestal, Chair). L'objet créé devient la sélection.
+
+### Component
+
+Ajouter des composants à l'objet sélectionné : **Physics** (Box / Sphere / Capsule Collider, Rigidbody), **Mesh** (Mesh Renderer), **VRChat SDK Worlds** (Scene Descriptor, Object Sync, Pickup, Station, Mirror Reflection, Video Player / ProTV, Portal Marker, Audio Source, Spatial Audio Source, Avatar Pedestal, UI Shape, Udon Behaviour).
+
+### Window
+
+Afficher / masquer Hierarchy, Inspector, Project / Console ; ouvrir VRChat SDK (Control Panel), Room & Vocal, Console ; **Entrer en VR (WebXR)**.
+
+### Help
+
+- **Documentation** : ouvre cette documentation (`/docs`) dans un nouvel onglet.
+- **Raccourcis Unity**, **Outils WebMCP**, **Limites VRChat / multi** : la fenêtre d'aide intégrée.
+- **Scripts TypeScript / Udon#** : ouvre l'onglet Scripts.
+
+## Hierarchy
+
+La liste des GameObjects de ta scène, en arbre : les enfants sont indentés sous leur parent.
+
+- **Clic** : sélectionner (l'Inspector et le gizmo suivent).
+- **Double-clic** ou **F2** (menu contextuel) : renommer.
+- **Clic droit** : menu contextuel complet — créer un enfant, Rename, Duplicate, Delete, **Set Parent** (reparenter, ou remettre à la racine), Activate / Deactivate.
+- **Œil** à droite de chaque ligne : activer / désactiver l'objet (un objet inactif n'est ni rendu ni exporté comme actif).
+- **Recherche** en haut du panneau : filtre par nom, en dépliant l'arbre.
+- Bouton **+** en haut du panneau : menu de création, sous l'objet sélectionné si tu veux un enfant.
+
+## Vue Scene et vue Game
+
+- **Scene** : la vue d'édition 3D. Clique un objet pour le sélectionner, glisse le gizmo pour le transformer.
+- **Game** : ce que voit le joueur. Hors Play, un bandeau t'invite à appuyer sur Play ; en Play, tu incarnes ton avatar au Spawn Point.
+
+Gestes caméra de la vue Scene (détail complet dans [Raccourcis](raccourcis.md)) :
+
+- **Alt + glisser gauche** : orbiter autour du point focal.
+- **Zoom** : molette, pincement trackpad, **Alt + glisser droit**, boutons **+/−** en bas à droite de la vue (appui maintenu accepté), ou touches **+ / −**. Aucune molette n'est requise.
+- **Pan** (déplacer la vue) : outil Main (**Q**) + glisser, ou clic milieu glissé si ta souris en a un.
+- **Vol** : clic droit maintenu + **WASD/QE** (Q bas, E haut, Shift rapide), comme dans Unity.
+- **F** : cadrer la sélection, ou toute la map si rien n'est sélectionné.
+- **Tactile** : un doigt pour orbiter (tap = sélection), deux doigts pour pincer-zoomer et déplacer.
+
+En multi, les joueurs présents s'affichent en pastilles en haut à gauche de la vue, avec leur couleur, l'état de leur micro et la connexion vocale P2P.
+
+## Inspector
+
+Quand un objet est sélectionné, l'Inspector affiche ses composants en sections dépliables, chacune avec son menu **⋮** (Reset, Remove Component…) :
+
+- **En-tête** : case actif, nom, type d'objet, **Tag** et **Layer** (listes Unity / VRChat réelles), **Parent**.
+- **Transform** : Position (mètres), Rotation (degrés, ordre XYZ), Scale. Menu ⋮ > Reset pour revenir à 0,0,0 / 0° / échelle 1.
+- **Mesh Renderer** (objets mesh) : nom du matériau généré, couleur, **Roughness** et **Metalness** (0 à 1). Deux objets avec la même couleur et les mêmes roughness/metalness partagent le même matériau à l'export.
+- **Collider** : type (Box / Sphere / Capsule / Aucun) et **Is Trigger**.
+- **Rigidbody** : Mass (kg), Use Gravity, Is Kinematic.
+- **Light** : couleur, Intensity, Range (Point/Spot), Spot Angle (Spot).
+- **Camera** : Field of View (degrés).
+- **Composants VRChat** présents sur l'objet : par exemple VRC Scene Descriptor (Capacity, Respawn Y), VRC Pickup (Proximity, Orientation), Udon Behaviour (script attaché). Voir [Objets et composants VRChat](objets-composants.md).
+- **Add Component** en bas : ajouter Physics, Mesh ou un composant VRChat SDK Worlds, comme le menu Component.
+
+Les champs numériques acceptent la virgule décimale (`1,5`) et se valident avec Entrée ou en quittant le champ.
+
+## Panneau du bas
+
+- **Project** : tes assets — dossiers Assets, Scenes, Materials, Prefabs, Scripts. Double-clique un prefab pour l'instancier, clique un matériau pour sélectionner un objet qui l'utilise, clique un script pour l'ouvrir. Le bouton Import .unity / .json y est aussi.
+- **Console** : les messages de l'éditeur (log, warning, error), filtrables par type, avec bouton Clear. C'est là que les erreurs détaillées s'affichent, en français.
+- **VRChat SDK** : le Control Panel façon SDK — plateforme cible PC / Quest, Build & Test, Build & Publish (guidé), Blueprint ID, validations VRChat et budgets de performance. Voir [Exporter vers VRChat](export-vrchat.md).
+- **Room & Vocal** : créer / rejoindre une room, code à partager, joueurs présents, micro, réglages relais / TURN.
+- **Scripts** : créer, éditer, attacher et compiler tes scripts TypeScript et Udon#. Voir [Scripts](scripts.md).
+
+## Play, Pause, Step
+
+- **Play** : snapshot de la scène, avatar incarné au Spawn Point, physique simple active (les Rigidbody avec gravité tombent au sol). WASD/ZQSD + glisser pour regarder, Espace sauter, Shift courir.
+- **Pause** : fige la physique et le temps de jeu, sans quitter Play.
+- **Step** : avance d'une frame de physique (1/60 s). Hors Play, Step démarre Play.
+- **Stop** (recliquer Play) : la scène est restaurée à l'état d'avant Play, exactement comme dans Unity. Tes expériences en Play ne cassent jamais ta map.
+
+## Snap to Grid
+
+Le bouton aimant de la barre d'outils active l'accrochage à la grille pour le gizmo : incrément de déplacement au choix (0,1 / 0,25 / 0,5 / 1 m), rotation par pas de 15°, échelle par pas de 0,1.

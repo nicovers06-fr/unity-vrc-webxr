@@ -828,6 +828,24 @@ export function App() {
     return wasInRoom;
   }, [log]);
 
+  // ---- Help > Documentation ----
+  // La documentation utilisateur vit sur /docs du serveur auto-hébergé
+  // (production : https://unity-multi-vrc.nicovers06.fr/docs). En mode
+  // standalone on ouvre le /docs de la même origine ; dans l'espace Muse
+  // hébergé (fenêtre intégrée, pas de route /docs), on ouvre la même
+  // documentation publique de production, dans un nouvel onglet dans les
+  // deux cas. Aucun lien vers les documents internes du repo (specs/ADR),
+  // qui ne sont pas servis sur le web.
+  const openDocumentation = useCallback(() => {
+    const url = standalone ? "/docs" : "https://unity-multi-vrc.nicovers06.fr/docs";
+    const win = window.open(url, "_blank", "noopener");
+    if (!win) {
+      setNotice(`Documentation : ${url} — si l'onglet a été bloqué par le navigateur, ouvre ce lien manuellement.`);
+    }
+    log(`Documentation utilisateur ouverte : ${url}`);
+    return url;
+  }, [standalone, log]);
+
   // ---- File > New Project… ----
   const openNewProject = useCallback(() => {
     setNewProjectName("Nouvelle map VRChat");
@@ -1073,7 +1091,7 @@ export function App() {
     setPseudo, setPlayerColor, setRelayUrl, setBlueprintId, setPlatform,
     setCenterTab, setBottomTab, setShowHierarchy, setShowInspector, setShowBottom,
     setProjectFolder, setHierSearch, setLogs, setHelpOpen, setSettingsOpen,
-    setVrHelpOpen, openNewProject, log,
+    setVrHelpOpen, openNewProject, openDocumentation, log,
     editor: () => editorRef.current,
     selfPeerId: () => networkRef.current?.peerId ?? null,
   };
@@ -1977,7 +1995,7 @@ export function App() {
       },
       {
         name: "set_editor_view",
-        description: "Disposition de l'éditeur comme le menu Window et les onglets : vue centrale Scene/Game, onglet du bas (Project, Console, VRChat SDK, Room, Scripts), panneaux Hierarchy/Inspector/bas affichés ou masqués, plateforme VRChat PC/Quest, dossier Project, recherche Hierarchy, et ouverture d'un dialogue (Aide, Preferences, aide VR, New Project).",
+        description: "Disposition de l'éditeur comme le menu Window et les onglets : vue centrale Scene/Game, onglet du bas (Project, Console, VRChat SDK, Room, Scripts), panneaux Hierarchy/Inspector/bas affichés ou masqués, plateforme VRChat PC/Quest, dossier Project, recherche Hierarchy, et ouverture d'un dialogue (Aide, Preferences, aide VR, New Project) ou de la documentation utilisateur (Help > Documentation, /docs dans un nouvel onglet).",
         inputSchema: schema({
           centerTab: { type: "string", enum: ["scene", "game"], description: "Onglet central." },
           bottomTab: { type: "string", enum: ["project", "console", "vrcsdk", "room", "scripts"], description: "Onglet du panneau du bas." },
@@ -1987,7 +2005,7 @@ export function App() {
           platform: { type: "string", enum: ["pc", "quest"], description: "Plateforme cible VRChat (onglet SDK)." },
           projectFolder: { type: "string", enum: ["Assets", "Scenes", "Materials", "Prefabs", "Scripts"], description: "Dossier affiché dans Project." },
           hierarchySearch: { type: "string", description: "Recherche dans la Hierarchy (chaîne vide pour effacer)." },
-          dialog: { type: "string", enum: ["none", "help", "settings", "vrHelp", "newProject"], description: "Dialogue à ouvrir (none = fermer Aide/Preferences/aide VR)." },
+          dialog: { type: "string", enum: ["none", "help", "settings", "vrHelp", "newProject", "documentation"], description: "Dialogue à ouvrir (none = fermer Aide/Preferences/aide VR ; documentation = Help > Documentation, ouvre /docs dans un nouvel onglet)." },
         }),
         execute: (args) => {
           const a = A();
@@ -1995,7 +2013,7 @@ export function App() {
           const bottomTab = asEnum(args, "bottomTab", ["project", "console", "vrcsdk", "room", "scripts"] as const);
           const platform = asEnum(args, "platform", ["pc", "quest"] as const);
           const projectFolder = asEnum(args, "projectFolder", ["Assets", "Scenes", "Materials", "Prefabs", "Scripts"] as const);
-          const dialog = asEnum(args, "dialog", ["none", "help", "settings", "vrHelp", "newProject"] as const);
+          const dialog = asEnum(args, "dialog", ["none", "help", "settings", "vrHelp", "newProject", "documentation"] as const);
           if (centerTab) a.setCenterTab(centerTab);
           if (bottomTab) { a.setShowBottom(true); a.setBottomTab(bottomTab); }
           if (platform) a.setPlatform(platform);
@@ -2012,6 +2030,7 @@ export function App() {
           else if (dialog === "settings") a.setSettingsOpen(true);
           else if (dialog === "vrHelp") a.setVrHelpOpen(true);
           else if (dialog === "newProject") a.openNewProject();
+          else if (dialog === "documentation") a.openDocumentation();
           else if (dialog === "none") { a.setHelpOpen(false); a.setSettingsOpen(false); a.setVrHelpOpen(false); }
           return toolOk({
             view: {
@@ -2460,6 +2479,8 @@ export function App() {
       { label: "Entrer en VR (WebXR)", action: () => void enterVR() },
     ],
     Help: [
+      { label: "Documentation", action: () => { openDocumentation(); } },
+      { sep: true, label: "" },
       { label: "Raccourcis Unity", action: () => setHelpOpen(true) },
       { label: "Outils WebMCP", action: () => setHelpOpen(true) },
       { label: "Scripts TypeScript / Udon#", action: () => { setShowBottom(true); setBottomTab("scripts"); setMobilePanel("bottom"); } },
@@ -3546,6 +3567,14 @@ export function App() {
               <h2 className="font-semibold">Raccourcis &amp; limites</h2>
               <button type="button" aria-label="Fermer" onClick={() => setHelpOpen(false)}><X size={16} /></button>
             </div>
+            <p className="text-[var(--dim)] mt-2">
+              Guide complet pas à pas (démarrage, objets VRChat, scripts, multi, VR, export, WebMCP, dépannage) :
+              menu <strong className="text-[var(--text)]">Help &gt; Documentation</strong>, ou directement{" "}
+              <button type="button" className="text-[var(--cyan)] underline" onClick={() => { openDocumentation(); }}>
+                ouvrir la documentation (/docs)
+              </button>{" "}
+              dans un nouvel onglet.
+            </p>
             <div className="grid grid-cols-[130px_1fr] gap-y-1.5 mt-3">
               {[
                 ["Q / W / E / R", "Hand / Move / Rotate / Scale Tool"],

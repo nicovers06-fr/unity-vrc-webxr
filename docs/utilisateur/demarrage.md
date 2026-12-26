@@ -1,0 +1,51 @@
+# Démarrage
+
+## Ouvrir l'éditeur
+
+Ouvre l'éditeur dans ton navigateur : en production, c'est [unity-multi-vrc.nicovers06.fr](https://unity-multi-vrc.nicovers06.fr/). Aucune installation, aucun compte à créer pour éditer.
+
+Au premier affichage, un écran d'accueil te demande :
+
+1. **Ton pseudo** — il s'affichera en nametag au-dessus de la tête de ton avatar (une boule avec 2 yeux) quand tu seras en multi ou en Play. 24 caractères maximum.
+2. **La couleur de ton avatar** — choisis une des 8 couleurs proposées.
+
+Ensuite, trois choix :
+
+- **Créer une room (code généré)** : tu démarres une session multi-joueurs avec ta scène actuelle, et l'éditeur génère un code du type `MAP-XXXX-XXXX` à partager à tes invités.
+- **Rejoindre** : saisis le code qu'on t'a donné, puis clique sur **Rejoindre**. La scène de la room remplace ta scène locale.
+- **Éditer en solo d'abord** : tu entres directement dans l'éditeur, sans room. Tu pourras créer ou rejoindre une room plus tard depuis l'onglet **Room & Vocal** en bas de l'écran.
+
+> Le bouton de création de room reste désactivé tant que le pseudo est vide. C'est normal : choisis un pseudo d'abord.
+
+## Ta première map en 2 minutes
+
+Si tu débutes, pars du modèle **Map VRChat** (c'est la scène par défaut) : un sol, un Spawn Point avec VRC Scene Descriptor, une lumière, une caméra, un cube et un miroir. Elle est déjà valide pour VRChat.
+
+1. Clique sur le **Cube** dans la Hierarchy (à gauche) ou directement dans la vue 3D : il se sélectionne et l'Inspector (à droite) affiche ses composants.
+2. Appuie sur **W** (Move Tool) et glisse les flèches du gizmo pour le déplacer. **E** pour tourner, **R** pour redimensionner, **Q** pour l'outil Main (déplacer la vue).
+3. Menu **GameObject > 3D Object > Sphere** : une sphère apparaît, sélectionnée, prête à placer.
+4. Appuie sur **F** pour cadrer la caméra sur l'objet sélectionné (ou sur toute la map si rien n'est sélectionné).
+5. Clique sur le bouton **Play** (au centre de la barre d'outils) : tu incarnes ton avatar au Spawn Point. **WASD/ZQSD** pour marcher, glisser la souris pour regarder, **Espace** pour sauter, **Shift** pour courir. Reclique sur Play (devenu Stop) pour revenir à l'édition : la scène est restaurée comme avant Play, comme dans Unity.
+6. **Ctrl+S** pour sauvegarder ton projet (voir [Créer et gérer un projet](projet.md) pour savoir où il est sauvegardé selon ton mode d'accès).
+
+## Solo ou multi ?
+
+- **Solo** : tout se passe dans ton navigateur ; la sauvegarde dépend de ton mode d'accès (propriétaire ou invité, voir ci-dessous).
+- **Multi** : jusqu'à 8 joueurs dans la même room, édition synchronisée en temps réel et vocal P2P. Le détail est dans [Multi-joueurs : rooms et vocal](multi-joueurs.md).
+
+Tu peux passer de l'un à l'autre à tout moment depuis l'onglet **Room & Vocal** (panneau du bas) ou le menu **Window > Room & Vocal**.
+
+## Propriétaire ou invité : où vit ton projet ?
+
+L'éditeur distingue deux situations, et c'est important pour ne pas perdre ton travail :
+
+- **Propriétaire** : ton projet (scène, prefabs, Blueprint ID) et tes préférences (pseudo, couleur, relais, TURN) sont sauvegardés côté serveur, dans la base intégrée de l'espace ou de ton instance auto-hébergée. Tu retrouves tout à la prochaine ouverture. **Ctrl+S** sauvegarde explicitement, et la plupart des modifications sont aussi persistées automatiquement.
+- **Invité** (lien public partagé, ou visiteur distant d'une instance auto-hébergée) : tu pars de la scène par défaut et ton travail vit **dans ta session**. Pour le conserver, exporte-le : **File > Save As… (JSON de scène)** pour le réimporter plus tard, ou **Builder pour VRChat** pour le zip Unity. En multi, la scène de la room est en plus conservée côté serveur pour les arrivants tardifs.
+
+Dans les deux cas, l'export JSON et le zip VRChat sont toujours disponibles : c'est ta copie de sécurité universelle.
+
+## Et ensuite ?
+
+- Découvre [l'interface façon Unity](interface.md) en détail.
+- Crée ton propre projet avec **File > New Project…** : voir [Créer et gérer un projet](projet.md).
+- Un souci dès le départ ? La page [Dépannage](depannage.md) liste les erreurs réelles rencontrées et leurs solutions.

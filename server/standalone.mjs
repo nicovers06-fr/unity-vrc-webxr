@@ -13,7 +13,14 @@
 //                       projet + préférences du propriétaire local
 //   WS   /relay         le relais WebSocket de signalisation WebRTC
 //                       (même logique partagée que server/websocket-relay/)
-//   GET  /health        santé du serveur unique (front, base, relais)
+//   GET  /docs          documentation utilisateur (docs/utilisateur/*.md,
+//                       rendue en HTML, navigation incluse ; /docs/<page>
+//                       pour chaque page, /docs/<page>.md pour le Markdown
+//                       brut). Liste blanche stricte : les specs
+//                       fonctionnelles (docs/specs/) et les ADR (docs/adr/)
+//                       du repo ne sont JAMAIS servis (404), ni copiés dans
+//                       le bundle de déploiement.
+//   GET  /health        santé du serveur unique (front, base, relais, docs)
 //
 // Base de données : PostgreSQL, via DATABASE_URL (obligatoire pour le back
 // rooms/workspace ; voir .env.example). Même modèle de données que
@@ -66,6 +73,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createRelay, loadDotEnv, MAX_PEERS_PER_ROOM } from './websocket-relay/relay.mjs';
 import { runPostgresMigrations } from './migrate.mjs';
+import { serveDocs, docsAvailable } from './docs.mjs';
 
 const serverDir = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.join(serverDir, '..');
@@ -81,6 +89,9 @@ const PORT = Number(platformPort || process.env.PORT || 18765);
 const HOST = platformHost || process.env.HOST || process.env.IP || '127.0.0.1';
 const DATABASE_URL = (process.env.DATABASE_URL || '').trim();
 const DIST_DIR = path.join(rootDir, 'client', 'dist');
+// Documentation utilisateur publique uniquement. docs/specs et docs/adr
+// (repo seulement) ne sont référencés nulle part dans ce serveur.
+const DOCS_DIR = path.join(rootDir, 'docs', 'utilisateur');
 const startedAt = Date.now();
 
 const PEER_TTL_MS = 20_000;
@@ -444,6 +455,7 @@ const server = http.createServer((req, res) => {
     return res.end(JSON.stringify({
       ok: true, service: 'unity-vrc-webxr-standalone', front: frontBuilt(),
       database: dbStatus, ...(dbStatus === 'ok' ? {} : { databaseError: dbError }),
+      docs: docsAvailable(DOCS_DIR),
       relay: relay.stats(), uptimeSec: Math.floor((Date.now() - startedAt) / 1000),
     }));
   }
@@ -486,6 +498,22 @@ const server = http.createServer((req, res) => {
     return;
   }
 
+  // Documentation utilisateur publique : /docs + pages en liste blanche.
+  if (serveDocs(req, res, pathname, DOCS_DIR)) return;
+
+  // Garde-fou specs/ADR : ces documents internes (repo uniquement) ne sont
+  // servis sous AUCUNE route. Sans ce refus explicite, le repli SPA
+  // ci-dessous répondrait l'éditeur en 200 sur ces chemins ; on veut un
+  // 404 clair, y compris pour tout .md demandé hors de /docs.
+  if (
+    pathname === '/specs' || pathname.startsWith('/specs/')
+    || pathname === '/adr' || pathname.startsWith('/adr/')
+    || pathname.endsWith('.md')
+  ) {
+    res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
+    return res.end(req.method === 'HEAD' ? undefined : 'Introuvable.\n');
+  }
+
   if (req.method === 'GET' || req.method === 'HEAD') return serveFront(req, res, pathname);
   res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
   res.end('Introuvable.\n');
@@ -504,6 +532,7 @@ server.listen(PORT, HOST, () => {
   console.log(`[standalone]   front  : ${frontBuilt() ? 'éditeur servi à /' : 'client/dist absent, instructions servies à / (bun install && bun run build:client, une fois)'}`);
   console.log('[standalone]   back   : POST /actions (rooms, signalisation intégrée, workspace local) — PostgreSQL via DATABASE_URL');
   console.log(`[standalone]   relais : ws://${HOST}:${PORT}/relay (signalisation WebRTC, même port)`);
+  console.log(`[standalone]   docs   : http://${HOST}:${PORT}/docs (documentation utilisateur${docsAvailable(DOCS_DIR) ? '' : ' — docs/utilisateur absent, /docs répondra 404'} ; specs/ADR du repo jamais servis)`);
   console.log(`[standalone]   santé  : http://${HOST}:${PORT}/health`);
   console.log('[standalone]   propriétaire = accès loopback direct (sans reverse-proxy) ; tout visiteur distant est invité, sans accès aux préférences/TURN.');
 });

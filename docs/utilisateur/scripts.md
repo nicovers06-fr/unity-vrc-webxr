@@ -1,0 +1,93 @@
+# Scripts TypeScript et Udon#
+
+Ta map peut avoir de la logique : boutons qui changent de couleur, portes, compteurs, zones qui réagissent aux joueurs… Dans VRChat, cette logique s'écrit en **UdonSharp (Udon#)**, le C# restreint du SDK Worlds. Ici, tu as deux façons d'écrire tes scripts, dans le même onglet **Scripts** (panneau du bas, ou Help > Scripts TypeScript / Udon#) :
+
+- **TypeScript `.ts`** : converti automatiquement en Udon# `.cs` à l'export VRChat.
+- **Udon# direct `.cs`** : écrit en C# UdonSharp, exporté **tel quel**, sans conversion.
+
+Les scripts vivent dans la scène : ils sont sauvegardés avec le projet, annulables par Undo, et synchronisés aux autres joueurs en multi, comme les objets.
+
+## Créer et attacher un script, pas à pas
+
+1. Ouvre l'onglet **Scripts** en bas de l'éditeur.
+2. Clique sur **+ TypeScript** ou **+ Udon#** : un script est créé depuis un template `Interact` fonctionnel (compteur d'interactions, objet activé/désactivé en alternance).
+3. Renomme-le dans le champ en haut de l'éditeur de script (le nom de la classe dans la source suit automatiquement). Le nom ne garde que lettres, chiffres et `_` ; un nom commençant par un chiffre est préfixé `Script`.
+4. Écris ton code dans la zone d'édition (numéros de ligne à gauche, Tabulation insère deux espaces).
+5. **Attache le script à un objet** : menu « Attacher à » en haut du panneau, ou depuis l'Inspector de l'objet (section Udon Behaviour). L'attachement active automatiquement le composant Udon Behaviour de l'objet. Un même script peut être attaché à plusieurs objets ; **Détacher** le retire partout.
+6. Vérifie les erreurs : elles s'affichent en français, avec le numéro de ligne, au-dessus du code, et aussi dans les validations de l'onglet VRChat SDK. Le bouton **Voir le C# généré** (TypeScript) montre exactement le `.cs` qui partira dans le zip ; pour l'Udon# direct, le bouton **Validation** montre le résultat des contrôles.
+7. À l'export, chaque script valide devient `Assets/Scripts/<Nom>.cs` (+ son `.meta`), et l'Udon Behaviour des objets attachés référence ce programme.
+
+> Un script en erreur n'est **jamais** exporté en C# faux : le zip contient alors sa source (`.source.txt`) et un rapport `ERREURS.txt` expliquant quoi corriger. Corrige dans l'éditeur, puis réexporte.
+
+## TypeScript : le sous-ensemble converti
+
+Le convertisseur couvre un sous-ensemble honnête et documenté. La forme attendue :
+
+```typescript
+export class MonBouton extends UdonSharpBehaviour {
+  public clickCount: int = 0;
+  public target: GameObject;
+  public highlightColor: Color;
+
+  Start(): void {
+    Debug.Log("MonBouton prêt");
+  }
+
+  Interact(): void {
+    this.clickCount = this.clickCount + 1;
+    if (this.target != null) {
+      this.target.SetActive(this.clickCount % 2 == 0);
+    }
+    Debug.Log("Interactions : " + this.clickCount);
+  }
+}
+```
+
+### Ce qui est supporté
+
+- **Une classe exportée** par fichier, héritant de `UdonSharpBehaviour`. Les `using` UdonSharp / UnityEngine / VRC.SDKBase / VRC.Udon sont générés automatiquement.
+- **Champs typés** : `public nom: Type = valeur;` (aussi `private`, `protected`, `readonly`). Un champ public devient un champ réglable dans l'Inspector Unity. Préfixe un champ de `// @UdonSynced` (ou `@UdonSynced`) pour générer l'attribut `[UdonSynced]` de synchronisation réseau.
+- **Types** : `number`/`float`, `int`, `double`, `string`, `boolean`/`bool`, `void`, `Vector3`, `Vector2`, `Quaternion`, `Color`, `GameObject`, `Transform`, `AudioSource`, `Renderer`, `Material`, `Collider`, `Rigidbody`, `Light`, `Camera`, `VRCPlayerApi`, `UdonBehaviour`, `object`, et les tableaux `Type[]`.
+- **Méthodes** : `Start`, `Update`, tes méthodes propres, et les événements VRChat reconnus, convertis en `public override` automatiquement : `Interact`, `OnPlayerJoined`, `OnPlayerLeft`, `OnPlayerTriggerEnter/Exit/Stay`, `OnPlayerCollisionEnter/Exit/Stay`, `OnPlayerRespawn`, `OnPickup`, `OnDrop`, `OnPickupUseDown/Up`, `OnOwnershipTransferred`, `OnDeserialization`, `OnPostSerialization`, `OnVideoReady/Play/Pause/End`, `OnStationEntered/Exited`.
+- **Paramètres typés** obligatoires : `MaMethode(compteur: int, nom: string): void`.
+- **Corps de méthode** : `if/else`, `for` classique, `for (const x of liste)` (converti en `foreach`), `while`, opérateurs habituels, déclarations locales typées (`const vitesse: float = 2.5;`) ou `var` implicites, appels Unity/VRChat courants (`Debug.Log`, `transform.position`, `gameObject.SetActive`, `Networking.LocalPlayer`…).
+- **Conversions automatiques** : `===` → `==`, `!==` → `!=`, `console.log` → `Debug.Log`, `Math.` → `Mathf.`, template literals (texte entre backticks avec `${…}`) → chaînes interpolées C# `$"…"`.
+
+### Ce qui est refusé, avec un message clair
+
+Chaque construction hors sous-ensemble produit une erreur française avec le numéro de ligne — jamais une conversion silencieusement fausse :
+
+- `import` (les using sont générés), autre chose qu'une classe au niveau du fichier, héritage d'une autre classe que `UdonSharpBehaviour` ;
+- `async`/`await`, fonctions fléchées `=>`, fonctions libres, `interface`/`type`/`enum` ;
+- méthodes de tableau `map/filter/forEach/reduce/find/some/every` (utilise une boucle `for`), spread `...`, `new Promise/Map/Set` ;
+- `console.warn/error/info/debug` (utilise `Debug.LogWarning` / `Debug.LogError`), génériques `<T>()`, `typeof`, `instanceof`, optional chaining `?.` (teste `!= null` explicitement) ;
+- paramètre sans type, type inconnu, membre de classe illisible, accolades déséquilibrées, contenu après la fin de la classe.
+
+Si ton besoin tombe dans ces cas, écris le script en **Udon# direct** : c'est fait pour ça.
+
+## Udon# direct : validation de base
+
+Le `.cs` est exporté tel quel. L'éditeur ne compile pas le C# dans le navigateur ; il fait des contrôles structurels honnêtes :
+
+- une classe déclarée, héritant de `UdonSharpBehaviour` (sinon erreur) ;
+- `using UdonSharp;` et `using UnityEngine;` présents (sinon avertissement) ;
+- accolades équilibrées (sinon erreur) ;
+- classe et fichier du même nom (sinon avertissement : le zip contiendra `<Classe>.cs`, comme l'exige Unity).
+
+Le template fourni montre la forme attendue, avec `public override void Interact()`.
+
+## Quand choisir quel langage ?
+
+- **TypeScript** : écrire vite, avec les types de l'éditeur et des erreurs guidées en français. Idéal pour les interactions courantes.
+- **Udon# direct** : tout ce que le sous-ensemble ne couvre pas — API SDK avancées, attributs fins, code copié d'un tutoriel UdonSharp existant.
+
+Dans les deux cas, la **compilation Udon finale est validée dans Unity** avec le SDK Worlds : l'éditeur convertit et valide la structure, Unity compile le programme Udon. Si Unity signale une erreur dans un `.cs` généré depuis TypeScript, corrige le `.ts` ici puis réexporte — n'édite pas le `.cs` généré à la main, il serait écrasé à la prochaine exportation.
+
+## Scripts et validations
+
+L'onglet **VRChat SDK** intègre les erreurs de scripts dans ses validations, préfixées du nom du fichier et de la ligne. Il signale aussi :
+
+- un objet dont le script attaché a été supprimé (erreur : détache ou rattache) ;
+- un Udon Behaviour sans script attaché (avertissement : placeholder exporté).
+
+Supprimer un script le détache automatiquement des objets qui l'utilisaient, et reste annulable par Ctrl+Z.

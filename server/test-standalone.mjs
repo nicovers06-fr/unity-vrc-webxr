@@ -6,6 +6,8 @@
 //   1. DATABASE_URL absent  -> /health database:"absent", front servi,
 //      loadWorkspace invité, createRoom = erreur claire en français (503),
 //      relais WebSocket /relay fonctionnel, le tout sur le même port.
+//      Documentation : /docs + pages liées en 200 (rendu et .md brut),
+//      specs fonctionnelles et ADR du repo en 404 sous toutes leurs URL.
 //   2. DATABASE_URL invalide -> /health database:"erreur" sans jamais
 //      exposer le mot de passe, front toujours servi.
 // Avec un vrai PostgreSQL (le tien, ou `docker compose up -d`) :
@@ -94,6 +96,43 @@ async function checkFront(health) {
       && html.includes('bun run build:client'));
   }
 }
+// Documentation : /docs sert la doc utilisateur (rendue + Markdown brut),
+// et les specs fonctionnelles / ADR du repo restent inaccessibles (404)
+// sous toutes leurs formes d'URL. Ce contrôle tourne sans base : la doc
+// ne dépend pas de PostgreSQL.
+async function checkDocs(health) {
+  check('/health docs: true (documentation utilisateur présente)', health.docs === true,
+    JSON.stringify(health));
+  const index = await fetch(`${BASE}/docs`);
+  const indexHtml = await index.text();
+  check('GET /docs sert la documentation rendue (200 + navigation)',
+    index.status === 200 && indexHtml.includes('/docs/demarrage') && indexHtml.includes('<h1'),
+    `HTTP ${index.status}`);
+  const page = await fetch(`${BASE}/docs/demarrage`);
+  const pageHtml = await page.text();
+  check('GET /docs/demarrage page liée rendue (200)',
+    page.status === 200 && pageHtml.includes('<h1'), `HTTP ${page.status}`);
+  const raw = await fetch(`${BASE}/docs/demarrage.md`);
+  const rawText = await raw.text();
+  check('GET /docs/demarrage.md Markdown brut (200)',
+    raw.status === 200 && (raw.headers.get('content-type') ?? '').includes('text/markdown')
+      && rawText.startsWith('#'),
+    `HTTP ${raw.status} ${raw.headers.get('content-type')}`);
+  // Non-exposition des documents internes : specs + ADR, toutes formes.
+  for (const forbidden of [
+    '/docs/specs', '/docs/adr', '/docs/specs/', '/docs/adr/',
+    '/docs/specs/README.md', '/docs/adr/README.md',
+    '/specs', '/adr', '/specs/README.md', '/adr/README.md',
+    '/docs/%2e%2e%2fspecs%2fREADME.md', '/docs/..%2fadr%2fREADME.md',
+    '/README.md', '/docs/page-inexistante',
+  ]) {
+    const res = await fetch(`${BASE}${forbidden}`);
+    const body = await res.text();
+    check(`GET ${forbidden} = 404 (specs/ADR jamais servis)`,
+      res.status === 404 && !body.includes('ADR') && !body.includes('Spécification'),
+      `HTTP ${res.status}`);
+  }
+}
 async function checkRelay(code) {
   const a = wsClient(), b = wsClient();
   await Promise.all([a.open(), b.open()]);
@@ -154,6 +193,7 @@ try {
   check('sans DATABASE_URL : /health database absent', health.ok === true && health.database === 'absent',
     JSON.stringify(health));
   await checkFront(health);
+  await checkDocs(health);
   const wsGuest = await action('loadWorkspace', {});
   check('sans base : loadWorkspace invité standalone (éditeur ouvrable en solo)',
     wsGuest.isOwner === false && wsGuest.standalone === true);
