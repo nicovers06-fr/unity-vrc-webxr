@@ -249,6 +249,15 @@ export function App() {
     setLogs((prev) => [...prev.slice(-299), { id: logId.current, type, text, time }]);
   }, []);
 
+  // Popup de démarrage (pseudo / créer ou rejoindre une room) : la croix,
+  // Échap et « Éditer en solo » la ferment sans créer de room ; elle se
+  // rouvre depuis Window ou l'onglet Room & Vocal, sans recharger.
+  const closeWelcome = useCallback(() => {
+    setEntered(true);
+    if (!roomCode) log("Mode solo : tu pourras créer/rejoindre une room depuis l'onglet Room & Vocal ou Window > Popup de démarrage.");
+  }, [log, roomCode]);
+  const reopenWelcome = useCallback(() => { setEntered(false); }, []);
+
   const enterVR = useCallback(async () => {
     const spawn = sceneRef.current.objects.find((o) => o.kind === "spawn");
     const result = await editorRef.current?.enterVR(spawn?.pos);
@@ -622,6 +631,9 @@ export function App() {
   // ---- Raccourcis Unity ----
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      // Échap ferme la popup de démarrage (édition solo), même depuis le
+      // champ pseudo qui a le focus à l'ouverture.
+      if (!entered && e.key === "Escape") { e.preventDefault(); closeWelcome(); return; }
       const target = e.target as HTMLElement;
       const typing = target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable;
       if (typing) return;
@@ -657,7 +669,7 @@ export function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [saveLocal, undo, redo, duplicateObject, createObject, deleteObject]);
+  }, [saveLocal, undo, redo, duplicateObject, createObject, deleteObject, entered, closeWelcome]);
 
   // Regard souris en Play (glisser)
   useEffect(() => {
@@ -2475,6 +2487,7 @@ export function App() {
       { sep: true, label: "" },
       { label: "VRChat SDK (Control Panel)", action: () => { setShowBottom(true); setBottomTab("vrcsdk"); setMobilePanel("bottom"); } },
       { label: "Room & Vocal", action: () => { setShowBottom(true); setBottomTab("room"); setMobilePanel("bottom"); } },
+      { label: "Popup de démarrage (créer / rejoindre une room)", disabled: Boolean(roomCode), action: () => reopenWelcome() },
       { label: "Console", action: () => { setShowBottom(true); setBottomTab("console"); setMobilePanel("bottom"); } },
       { label: "Entrer en VR (WebXR)", action: () => void enterVR() },
     ],
@@ -3230,6 +3243,9 @@ export function App() {
                     <button type="button" className="btn" disabled={joining || !joinCode.trim()} onClick={() => void enterRoom("join")}>
                       Rejoindre
                     </button>
+                    <button type="button" className="btn" onClick={reopenWelcome}>
+                      Popup de démarrage
+                    </button>
                     <p className="text-[11px] text-[var(--dim)] w-full">
                       Rooms protégées par code, mesh P2P WebRTC (max ~8 joueurs), vocal client-à-client.
                       Signalisation {relayUrl.trim()
@@ -3317,9 +3333,18 @@ export function App() {
 
       {/* Écran d'accueil : pseudo avant de rejoindre */}
       {!entered && (
-        <div className="fixed inset-0 z-[70] bg-black/55 flex items-center justify-center p-4" role="dialog" aria-label="Rejoindre une room">
-          <div className="bg-[var(--surface)] border border-[var(--border)] rounded-md shadow-2xl w-full max-w-[440px] p-5">
-            <h1 className="text-lg font-semibold">Éditeur de map Unity WebXR</h1>
+        <div className="fixed inset-0 z-[70] bg-black/55 flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-label="Rejoindre une room">
+          <div className="relative bg-[var(--surface)] border border-[var(--border)] rounded-md shadow-2xl w-full max-w-[440px] p-5">
+            <button
+              type="button"
+              aria-label="Fermer et éditer en solo"
+              title="Fermer et éditer en solo (Échap)"
+              className="absolute top-2.5 right-2.5 flex items-center justify-center w-9 h-9 rounded text-[var(--dim)] hover:text-white hover:bg-[var(--surface2)] cursor-pointer"
+              onClick={closeWelcome}
+            >
+              <X size={20} />
+            </button>
+            <h1 className="text-lg font-semibold pr-10">Éditeur de map Unity WebXR</h1>
             <p className="text-[13px] text-[var(--dim)] mt-1">
               Construis des maps compatibles VRChat, seul ou à plusieurs dans une room protégée par code.
               Ton avatar : une boule avec 2 yeux, ton pseudo en nametag au-dessus de la tête.
@@ -3367,9 +3392,9 @@ export function App() {
             <button
               type="button"
               className="w-full text-center text-[12.5px] text-[var(--dim)] hover:text-white mt-3 py-1"
-              onClick={() => { setEntered(true); log("Mode solo : tu pourras créer/rejoindre une room depuis l'onglet Room & Vocal."); }}
+              onClick={closeWelcome}
             >
-              Éditer en solo d'abord
+              Éditer en solo (sans room)
             </button>
             <p className="text-[11px] text-[var(--dim)] mt-2">
               Multi P2P WebRTC (données + vocal client-à-client), max ~8 joueurs en mesh.

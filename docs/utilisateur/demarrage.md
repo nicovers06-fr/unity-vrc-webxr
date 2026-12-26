@@ -13,7 +13,7 @@ Ensuite, trois choix :
 
 - **Créer une room (code généré)** : tu démarres une session multi-joueurs avec ta scène actuelle, et l'éditeur génère un code du type `MAP-XXXX-XXXX` à partager à tes invités.
 - **Rejoindre** : saisis le code qu'on t'a donné, puis clique sur **Rejoindre**. La scène de la room remplace ta scène locale.
-- **Éditer en solo d'abord** : tu entres directement dans l'éditeur, sans room. Tu pourras créer ou rejoindre une room plus tard depuis l'onglet **Room & Vocal** en bas de l'écran.
+- **Éditer en solo (sans room)** : tu entres directement dans l'éditeur, sans room. La **croix en haut à droite** de la popup (ou la touche **Échap**) fait exactement la même chose. Tu pourras créer ou rejoindre une room plus tard depuis l'onglet **Room & Vocal** en bas de l'écran, ou rouvrir cette popup sans recharger via **Window > Popup de démarrage** (ou le bouton **Popup de démarrage** de l'onglet Room & Vocal).
 
 > Le bouton de création de room reste désactivé tant que le pseudo est vide. C'est normal : choisis un pseudo d'abord.
 
