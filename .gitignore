@@ -41,3 +41,6 @@ audits/
 .DS_Store
 .idea/
 .vscode/
+
+# Bundle de déploiement généré par la CI (contient le .env de production)
+bundle/

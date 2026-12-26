@@ -35,7 +35,9 @@
     "relay": "node server/websocket-relay/server.mjs",
     "test:relay": "node server/websocket-relay/test.mjs",
     "test:standalone": "node server/test-standalone.mjs",
-    "typecheck": "bun x tsc --noEmit -p client/tsconfig.json && bun x tsc --noEmit -p server/tsconfig.json"
+    "typecheck": "bun x tsc --noEmit -p client/tsconfig.json && bun x tsc --noEmit -p server/tsconfig.json",
+    "migrate": "node server/migrate.mjs",
+    "bundle": "node scripts/bundle.mjs"
   },
   "type": "module",
   "version": "0.1.0"

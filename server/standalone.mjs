@@ -3,7 +3,9 @@
 //     node server/standalone.mjs
 //     # équivalent : npm start / bun run start
 //
-// Sur le MÊME port (PORT, défaut 18765 ; HOST, défaut 127.0.0.1) :
+// Sur le MÊME port (PORT, défaut 18765 ; HOST, défaut 127.0.0.1 ; les
+// variables HOST/IP et PORT fournies par la plateforme d'hébergement —
+// par exemple alwaysdata — ont priorité sur les valeurs de repli du .env) :
 //   GET  /              le front : l'éditeur buildé (client/dist), en statique
 //   POST /actions       le back : API des actions serveur, compatible avec le
 //                       client existant (POST {action, args} -> {data})
@@ -18,8 +20,11 @@
 // l'espace Muse — rooms, peers, signals, workspace_state — avec DEUX
 // systèmes de migrations parallèles, même numérotation, même intention :
 // drizzle/*.sql (SQLite, espace Muse) et server/postgres/migrations/*.sql
-// (PostgreSQL, appliquées automatiquement au démarrage ci-dessous, suivies
-// dans la table _migrations). Tout changement de schéma = une migration
+// (PostgreSQL, appliquées automatiquement au démarrage ci-dessous via le
+// code partagé de server/migrate.mjs — aussi lançable seul avec
+// « node server/migrate.mjs », par exemple depuis la CI avant un
+// déploiement — et suivies dans la table _migrations). Tout changement de
+// schéma = une migration
 // dans CHAQUE système, même numéro, jamais un seul des deux. L'espace Muse
 // hébergé, lui, garde sa base
 // SQLite intégrée : un stockage externe y bloquerait la publication du
@@ -60,13 +65,20 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createRelay, loadDotEnv, MAX_PEERS_PER_ROOM } from './websocket-relay/relay.mjs';
+import { runPostgresMigrations } from './migrate.mjs';
 
 const serverDir = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.join(serverDir, '..');
+// Une plateforme d'hébergement (alwaysdata…) impose l'IP et le port
+// d'écoute via l'environnement (HOST/IP et PORT) : ces valeurs, capturées
+// AVANT le chargement du .env, ont priorité sur les valeurs de repli
+// écrites dans le .env déployé.
+const platformPort = process.env.PORT;
+const platformHost = process.env.HOST || process.env.IP;
 loadDotEnv(path.join(rootDir, '.env'));
 
-const PORT = Number(process.env.PORT || 18765);
-const HOST = process.env.HOST || '127.0.0.1';
+const PORT = Number(platformPort || process.env.PORT || 18765);
+const HOST = platformHost || process.env.HOST || process.env.IP || '127.0.0.1';
 const DATABASE_URL = (process.env.DATABASE_URL || '').trim();
 const DIST_DIR = path.join(rootDir, 'client', 'dist');
 const startedAt = Date.now();
@@ -132,40 +144,6 @@ async function initDb() {
     try { await pool?.end(); } catch { /* déjà fermé */ }
     pool = null;
   }
-}
-/**
- * Applique les migrations PostgreSQL de server/postgres/migrations/
- * (0001, 0002, 0003… — miroir numéroté des migrations SQLite de drizzle/)
- * qui ne l'ont pas encore été, chacune dans sa transaction, suivies dans
- * la table _migrations. Renvoie le nombre de migrations appliquées.
- */
-async function runPostgresMigrations(db) {
-  const dir = path.join(serverDir, 'postgres', 'migrations');
-  const files = fs.readdirSync(dir).filter((f) => /^\d{4}_.+\.sql$/.test(f)).sort();
-  await db.query(`CREATE TABLE IF NOT EXISTS _migrations (
-    id TEXT PRIMARY KEY, applied_at BIGINT NOT NULL)`);
-  const { rows } = await db.query('SELECT id FROM _migrations');
-  const done = new Set(rows.map((r) => r.id));
-  let applied = 0;
-  for (const file of files) {
-    if (done.has(file)) continue;
-    const sql = fs.readFileSync(path.join(dir, file), 'utf8');
-    const client = await db.connect();
-    try {
-      await client.query('BEGIN');
-      await client.query(sql);
-      await client.query('INSERT INTO _migrations (id, applied_at) VALUES ($1, $2)', [file, Date.now()]);
-      await client.query('COMMIT');
-      applied += 1;
-      console.log(`[standalone] migration PostgreSQL appliquée : ${file}`);
-    } catch (err) {
-      await client.query('ROLLBACK').catch(() => undefined);
-      throw new Error(`migration ${file} échouée : ${sanitizeDbError(err)}`);
-    } finally {
-      client.release();
-    }
-  }
-  return applied;
 }
 async function ensureDb() {
   if (dbStatus === 'ok' && pool) return pool;

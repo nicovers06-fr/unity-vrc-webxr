@@ -82,6 +82,8 @@ server/
                          relais WebSocket /relay, /health) + PostgreSQL
   test-standalone.mjs    Test du serveur unique (dégradé sans base, bout
                          en bout complet avec TEST_DATABASE_URL)
+  migrate.mjs            Migration PostgreSQL dédiée (même code qu'au
+                         démarrage du standalone, lançable seule / en CI)
   src/actions.ts         Actions serveur : rooms, signalisation intégrée,
                          snapshot de scène, projet et préférences du
                          propriétaire
@@ -93,6 +95,9 @@ server/
                          relay.mjs ; lanceur autonome server.mjs, Node >= 18,
                          zéro dépendance)
 drizzle/                 Migrations SQLite de la base intégrée de l'espace
+scripts/bundle.mjs       Assemble le bundle déployable autonome (bundle/)
+.github/workflows/       CI/CD : tests PostgreSQL réel, puis build, bundle,
+                         migration et déploiement alwaysdata via SCP
 docker-compose.yml       PostgreSQL local optionnel (volume persistant)
 space.json               Métadonnées de l'espace Muse d'origine
 ```
@@ -260,6 +265,92 @@ TEST_DATABASE_URL=postgres://unity_vrc:unity_vrc@localhost:5432/unity_vrc_webxr 
 
 Les tests demandent Node >= 22 (WebSocket/fetch globaux côté test) ; le
 serveur lui-même tourne sous Node >= 18.
+
+## Déploiement GitHub Actions → alwaysdata
+
+Le workflow [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml)
+automatise, dans cet ordre :
+
+1. **Tests** : checkout, Node.js 22 + Bun, installation, typecheck, test
+   du relais WebSocket, build du front, migration dédiée et test du
+   serveur unique contre un **vrai PostgreSQL** (service container
+   éphémère `postgres:16-alpine`, `TEST_DATABASE_URL` pointant dessus) —
+   le bout en bout rooms/workspace est donc exercé en CI.
+2. **Génération du `.env`** depuis les secrets GitHub : `PORT=18765` et
+   `HOST=127.0.0.1` en valeurs fixes de repli (pas des secrets), et
+   `DATABASE_URL` depuis l'unique secret du même nom. Le `.env` généré
+   n'est jamais commité et n'est jamais publié en artefact téléchargeable.
+3. **Build et bundle** : build du front, puis `node scripts/bundle.mjs`
+   assemble un dossier `bundle/` autonome (front buildé,
+   `server/standalone.mjs`, `server/migrate.mjs`, migrations PostgreSQL,
+   relais WebSocket, `package.json` minimal et le `.env` généré), et les
+   dépendances de production du runtime Node (`pg`) sont installées dans
+   le bundle (`npm --prefix bundle install --omit=dev`).
+4. **Migration PostgreSQL** : `node server/migrate.mjs` depuis le bundle,
+   avec le même secret `DATABASE_URL` que celui écrit dans le `.env`
+   déployé — un seul secret, deux usages, aucun doublon. La base doit
+   donc être joignable depuis les runners GitHub. La migration est
+   idempotente (table `_migrations`) et le serveur la revérifie aussi à
+   chaque démarrage.
+5. **Déploiement alwaysdata** via `appleboy/scp-action@v1`, authentification
+   par **mot de passe uniquement** (aucun champ `key` / `key_path` /
+   `passphrase`) et **sans fingerprint** (aucun champ `fingerprint` :
+   l'identité de l'hôte SSH n'est donc pas vérifiée, c'est le choix
+   demandé). Port SSH **22 en dur** dans le workflow, pas de secret.
+
+Déclencheurs : **push sur `main`** et **lancement manuel**
+(`workflow_dispatch`) uniquement ; le job de déploiement est en plus
+verrouillé sur la branche `main`, donc aucun déploiement depuis une pull
+request ni depuis une autre branche. Une concurrence
+(`alwaysdata-production`, sans annulation) empêche deux déploiements
+simultanés, et les permissions du workflow sont minimales
+(`contents: read`).
+
+### Secrets GitHub à renseigner (exactement cinq, aucun doublon)
+
+Dans le repo GitHub : **Settings > Secrets and variables > Actions >
+New repository secret**. Ce sont les seuls secrets nécessaires — pas de
+secret pour le port SSH (22 en dur), pas de secrets `PORT`/`HOST`
+(valeurs fixes du `.env` généré), aucune valeur dérivable redemandée :
+
+| Secret | Rôle | Exemple fictif |
+|---|---|---|
+| `DATABASE_URL` | URL PostgreSQL de production, réutilisée pour la migration en CI **et** écrite dans le `.env` déployé | `postgres://utilisateur:motdepasse@hote-postgresql.alwaysdata.net:5432/base_unity_vrc_webxr` |
+| `ALWAYSDATA_HOST` | Hôte SSH du compte alwaysdata | `ssh-compte.alwaysdata.net` |
+| `ALWAYSDATA_USERNAME` | Utilisateur SSH du compte alwaysdata | `compte` |
+| `ALWAYSDATA_PASSWORD` | Mot de passe SSH du compte alwaysdata (pas celui de la base) | `mot-de-passe-ssh-du-compte` |
+| `ALWAYSDATA_TARGET` | Dossier de destination du bundle sur alwaysdata (dossier dédié à l'app) | `/home/compte/www/unity-vrc-webxr` |
+
+### Configuration du site Node.js sur alwaysdata
+
+Crée (une fois) un site de type **Node.js** dans **Web > Sites** :
+
+- **Répertoire de travail** : le dossier visé par `ALWAYSDATA_TARGET`
+  (par exemple `www/unity-vrc-webxr`).
+- **Commande** : `node server/standalone.mjs`
+- **Version Node.js** : 22 (ou une autre version supportée >= 18).
+
+alwaysdata impose l'IP et le port d'écoute du site et les fournit via
+les variables d'environnement `HOST`/`IP` et `PORT` : le serveur leur
+donne priorité sur les valeurs fixes de repli du `.env` déployé
+(`HOST=127.0.0.1`, `PORT=18765`), qui ne servent qu'hors plateforme.
+`DATABASE_URL`, elle, est lue dans le `.env` déployé à la racine du
+bundle. Le dossier cible doit être dédié à l'application : le
+déploiement écrase les fichiers du bundle (`overwrite`) mais ne supprime
+pas les fichiers étrangers déjà présents.
+
+### Redémarrage après déploiement (manuel, honnêtement)
+
+SCP copie les fichiers, mais **ne redémarre pas** le processus Node déjà
+en cours, et le workflow n'implémente aucun redémarrage automatique
+(pas de secret d'API alwaysdata supplémentaire, pour garder la liste
+minimale ci-dessus). Concrètement :
+
+- Au **premier déploiement**, visite l'URL du site : alwaysdata démarre
+  le processus à la première requête.
+- Aux **déploiements suivants**, si le site tournait déjà, redémarre-le
+  dans l'administration alwaysdata (**Web > Sites > Redémarrer**), puis
+  vérifie la route `/health` du site (front, base `ok`, relais).
 
 ## Lancer le relais WebSocket seul
 
