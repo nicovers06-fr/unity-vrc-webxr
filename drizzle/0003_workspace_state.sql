@@ -1,0 +1,13 @@
+CREATE TABLE workspace_state (
+  id TEXT PRIMARY KEY,
+  scene_json TEXT NOT NULL DEFAULT '',
+  prefabs_json TEXT NOT NULL DEFAULT '[]',
+  blueprint_id TEXT NOT NULL DEFAULT '',
+  pseudo TEXT NOT NULL DEFAULT '',
+  color TEXT NOT NULL DEFAULT '#ff7a1a',
+  relay_url TEXT NOT NULL DEFAULT '',
+  turn_url TEXT NOT NULL DEFAULT '',
+  turn_user TEXT NOT NULL DEFAULT '',
+  turn_cred TEXT NOT NULL DEFAULT '',
+  updated_at INTEGER NOT NULL DEFAULT 0
+);

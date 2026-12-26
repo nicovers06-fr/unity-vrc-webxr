@@ -1,0 +1,8 @@
+{
+  "description": "Un éditeur de map type Unity en WebXR pour créer des maps compatibles VRChat, utilisable en multi-joueurs dans des rooms protégées par code avec avatars et canal vocal.",
+  "entry": "client/dist/index.html",
+  "name": "Éditeur de map Unity WebXR VRChat",
+  "platformVersion": 33,
+  "runtime": "typescript",
+  "slug": "editeur-de-map-unity-webxr-vrchat"
+}

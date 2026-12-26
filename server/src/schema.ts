@@ -1,0 +1,47 @@
+import { integer, real, sqliteTable, text } from "drizzle-orm/sqlite-core";
+
+export const rooms = sqliteTable("rooms", {
+  codeHash: text("code_hash").primaryKey(),
+  sceneJson: text("scene_json").notNull(),
+  sceneVersion: integer("scene_version").notNull().default(1),
+  updatedBy: text("updated_by").notNull().default(""),
+  createdAt: integer("created_at").notNull(),
+  updatedAt: integer("updated_at").notNull(),
+});
+
+export const peers = sqliteTable("peers", {
+  id: text("id").primaryKey(),
+  roomHash: text("room_hash").notNull(),
+  pseudo: text("pseudo").notNull(),
+  color: text("color").notNull(),
+  pos: text("pos").notNull().default("[0,1.6,4]"),
+  yaw: real("yaw").notNull().default(0),
+  mic: integer("mic").notNull().default(0),
+  lastSeen: integer("last_seen").notNull(),
+});
+
+// Projet + préférences du propriétaire, stockés dans la base intégrée de
+// l'espace (remplace l'ancien stockage navigateur, qui bloquait la
+// publication du lien public). Une seule ligne : id = "main".
+export const workspaceState = sqliteTable("workspace_state", {
+  id: text("id").primaryKey(),
+  sceneJson: text("scene_json").notNull().default(""),
+  prefabsJson: text("prefabs_json").notNull().default("[]"),
+  blueprintId: text("blueprint_id").notNull().default(""),
+  pseudo: text("pseudo").notNull().default(""),
+  color: text("color").notNull().default("#ff7a1a"),
+  relayUrl: text("relay_url").notNull().default(""),
+  turnUrl: text("turn_url").notNull().default(""),
+  turnUser: text("turn_user").notNull().default(""),
+  turnCred: text("turn_cred").notNull().default(""),
+  updatedAt: integer("updated_at").notNull().default(0),
+});
+
+export const signals = sqliteTable("signals", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  roomHash: text("room_hash").notNull(),
+  fromPeer: text("from_peer").notNull(),
+  toPeer: text("to_peer").notNull(),
+  payload: text("payload").notNull(),
+  createdAt: integer("created_at").notNull(),
+});

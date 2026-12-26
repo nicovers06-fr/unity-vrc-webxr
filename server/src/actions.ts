@@ -1,0 +1,336 @@
+// Signalisation intégrée des rooms multi-joueurs : boîte aux lettres par room
+// (join / heartbeat / poll / post-signal / leave) + snapshot de scène pour les
+// arrivants tardifs. Le code de room n'est jamais stocké en clair (hash SHA-256)
+// et transite dans le corps des requêtes, jamais dans une URL.
+import { defineAction, z, type ActionsModule, type Ctx } from "@hatch/space-sdk";
+import { and, asc, eq, gt, lt } from "drizzle-orm";
+import * as schema from "./schema";
+
+const PEER_TTL_MS = 20_000;
+const SIGNAL_TTL_MS = 5 * 60_000;
+const MAX_PEERS = 8;
+
+async function hashCode(code: string): Promise<string> {
+  const data = new TextEncoder().encode(`vrchat-map-room:${code.trim().toUpperCase()}`);
+  const digest = await crypto.subtle.digest("SHA-256", data);
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function genCode(): string {
+  const alphabet = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+  const pick = (n: number) =>
+    Array.from(crypto.getRandomValues(new Uint8Array(n)), (b) => alphabet[b % alphabet.length]).join("");
+  return `MAP-${pick(4)}-${pick(4)}`;
+}
+
+const peerShape = z.object({
+  id: z.string(),
+  pseudo: z.string(),
+  color: z.string(),
+  pos: z.array(z.number()),
+  yaw: z.number(),
+  mic: z.boolean(),
+});
+
+async function listPeers(ctx: Ctx, roomHash: string) {
+  const db = ctx.db<typeof schema>();
+  const now = Date.now();
+  await db.delete(schema.peers).where(lt(schema.peers.lastSeen, now - PEER_TTL_MS));
+  const rows = await db.select().from(schema.peers).where(eq(schema.peers.roomHash, roomHash));
+  return rows.map((r) => {
+    let pos: number[] = [0, 1.6, 4];
+    try {
+      const parsed: unknown = JSON.parse(r.pos);
+      if (Array.isArray(parsed) && parsed.every((v) => typeof v === "number")) pos = parsed as number[];
+    } catch { /* keep default */ }
+    return { id: r.id, pseudo: r.pseudo, color: r.color, pos, yaw: r.yaw, mic: r.mic === 1 };
+  });
+}
+
+async function requireRoom(ctx: Ctx, code: string) {
+  const db = ctx.db<typeof schema>();
+  const roomHash = await hashCode(code);
+  const [room] = await db.select().from(schema.rooms).where(eq(schema.rooms.codeHash, roomHash));
+  return { db, roomHash, room };
+}
+
+const joinFields = {
+  pseudo: z.string().trim().min(1).max(24),
+  peerId: z.string().min(4).max(64),
+  color: z.string().max(16),
+};
+
+export const Actions = {
+  createRoom: defineAction({
+    description: "Crée une room protégée par un code généré et y inscrit le joueur avec son pseudo.",
+    request: z.object({ ...joinFields, sceneJson: z.string().max(600_000) }),
+    response: z.object({
+      ok: z.boolean(),
+      code: z.string(),
+      peers: z.array(peerShape),
+      sceneJson: z.string(),
+      sceneVersion: z.number(),
+      error: z.string().nullable(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const now = Date.now();
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const code = genCode();
+        const roomHash = await hashCode(code);
+        const [existing] = await db.select().from(schema.rooms).where(eq(schema.rooms.codeHash, roomHash));
+        if (existing) continue;
+        await db.insert(schema.rooms).values({
+          codeHash: roomHash, sceneJson: args.sceneJson, sceneVersion: 1,
+          updatedBy: args.peerId, createdAt: now, updatedAt: now,
+        });
+        await db.insert(schema.peers).values({
+          id: args.peerId, roomHash, pseudo: args.pseudo, color: args.color, lastSeen: now,
+        }).onConflictDoUpdate({
+          target: schema.peers.id,
+          set: { roomHash, pseudo: args.pseudo, color: args.color, lastSeen: now },
+        });
+        return { ok: true, code, peers: await listPeers(ctx, roomHash), sceneJson: args.sceneJson, sceneVersion: 1, error: null };
+      }
+      return { ok: false, code: "", peers: [], sceneJson: "", sceneVersion: 0, error: "Impossible de générer un code libre, réessaie." };
+    },
+  }),
+
+  joinRoom: defineAction({
+    description: "Rejoint une room existante avec son code et un pseudo, et renvoie le snapshot de scène.",
+    request: z.object({ ...joinFields, code: z.string().trim().min(4).max(32) }),
+    response: z.object({
+      ok: z.boolean(),
+      peers: z.array(peerShape),
+      sceneJson: z.string(),
+      sceneVersion: z.number(),
+      error: z.string().nullable(),
+    }),
+    async handler(ctx, args) {
+      const { db, roomHash, room } = await requireRoom(ctx, args.code);
+      if (!room) return { ok: false, peers: [], sceneJson: "", sceneVersion: 0, error: "Room introuvable : vérifie le code." };
+      const current = await listPeers(ctx, roomHash);
+      if (!current.some((p) => p.id === args.peerId) && current.length >= MAX_PEERS) {
+        return { ok: false, peers: current, sceneJson: "", sceneVersion: 0, error: `Room pleine (max ${MAX_PEERS} joueurs en mesh P2P).` };
+      }
+      const now = Date.now();
+      await db.insert(schema.peers).values({
+        id: args.peerId, roomHash, pseudo: args.pseudo, color: args.color, lastSeen: now,
+      }).onConflictDoUpdate({
+        target: schema.peers.id,
+        set: { roomHash, pseudo: args.pseudo, color: args.color, lastSeen: now },
+      });
+      return { ok: true, peers: await listPeers(ctx, roomHash), sceneJson: room.sceneJson, sceneVersion: room.sceneVersion, error: null };
+    },
+  }),
+
+  heartbeat: defineAction({
+    description: "Signale la présence et la position du joueur, renvoie la liste des joueurs de la room.",
+    request: z.object({
+      code: z.string().min(4).max(32),
+      peerId: z.string().min(4).max(64),
+      pos: z.array(z.number()).length(3),
+      yaw: z.number(),
+      mic: z.boolean(),
+    }),
+    response: z.object({ ok: z.boolean(), peers: z.array(peerShape), sceneVersion: z.number(), sceneUpdatedBy: z.string() }),
+    async handler(ctx, args) {
+      const { db, roomHash, room } = await requireRoom(ctx, args.code);
+      if (!room) return { ok: false, peers: [], sceneVersion: 0, sceneUpdatedBy: "" };
+      await db.update(schema.peers)
+        .set({ pos: JSON.stringify(args.pos), yaw: args.yaw, mic: args.mic ? 1 : 0, lastSeen: Date.now() })
+        .where(and(eq(schema.peers.id, args.peerId), eq(schema.peers.roomHash, roomHash)));
+      return { ok: true, peers: await listPeers(ctx, roomHash), sceneVersion: room.sceneVersion, sceneUpdatedBy: room.updatedBy };
+    },
+  }),
+
+  postSignal: defineAction({
+    description: "Dépose un message de signalisation WebRTC (offer/answer/ICE) pour un autre joueur de la room.",
+    request: z.object({
+      code: z.string().min(4).max(32),
+      fromPeer: z.string().min(4).max(64),
+      toPeer: z.string().min(4).max(64),
+      payload: z.string().max(120_000),
+    }),
+    response: z.object({ ok: z.boolean() }),
+    async handler(ctx, args) {
+      const { db, roomHash, room } = await requireRoom(ctx, args.code);
+      if (!room) return { ok: false };
+      const [sender] = await db.select().from(schema.peers)
+        .where(and(eq(schema.peers.id, args.fromPeer), eq(schema.peers.roomHash, roomHash)));
+      if (!sender) return { ok: false };
+      await db.delete(schema.signals).where(lt(schema.signals.createdAt, Date.now() - SIGNAL_TTL_MS));
+      await db.insert(schema.signals).values({
+        roomHash, fromPeer: args.fromPeer, toPeer: args.toPeer, payload: args.payload, createdAt: Date.now(),
+      });
+      return { ok: true };
+    },
+  }),
+
+  pollSignals: defineAction({
+    description: "Récupère les messages de signalisation WebRTC adressés au joueur depuis un curseur donné.",
+    request: z.object({
+      code: z.string().min(4).max(32),
+      peerId: z.string().min(4).max(64),
+      afterId: z.number().int().min(0),
+    }),
+    response: z.object({
+      ok: z.boolean(),
+      signals: z.array(z.object({ id: z.number(), fromPeer: z.string(), payload: z.string() })),
+      lastId: z.number(),
+    }),
+    async handler(ctx, args) {
+      const { db, roomHash, room } = await requireRoom(ctx, args.code);
+      if (!room) return { ok: false, signals: [], lastId: args.afterId };
+      const rows = await db.select().from(schema.signals)
+        .where(and(
+          eq(schema.signals.roomHash, roomHash),
+          eq(schema.signals.toPeer, args.peerId),
+          gt(schema.signals.id, args.afterId),
+        ))
+        .orderBy(asc(schema.signals.id))
+        .limit(100);
+      return {
+        ok: true,
+        signals: rows.map((r) => ({ id: r.id, fromPeer: r.fromPeer, payload: r.payload })),
+        lastId: rows.length ? (rows[rows.length - 1]?.id ?? args.afterId) : args.afterId,
+      };
+    },
+  }),
+
+  saveScene: defineAction({
+    description: "Enregistre le snapshot de scène de la room pour les arrivants tardifs et la resynchronisation.",
+    request: z.object({
+      code: z.string().min(4).max(32),
+      peerId: z.string().min(4).max(64),
+      sceneJson: z.string().max(600_000),
+    }),
+    response: z.object({ ok: z.boolean(), sceneVersion: z.number() }),
+    async handler(ctx, args) {
+      const { db, roomHash, room } = await requireRoom(ctx, args.code);
+      if (!room) return { ok: false, sceneVersion: 0 };
+      const [sender] = await db.select().from(schema.peers)
+        .where(and(eq(schema.peers.id, args.peerId), eq(schema.peers.roomHash, roomHash)));
+      if (!sender) return { ok: false, sceneVersion: room.sceneVersion };
+      const version = room.sceneVersion + 1;
+      await db.update(schema.rooms)
+        .set({ sceneJson: args.sceneJson, sceneVersion: version, updatedBy: args.peerId, updatedAt: Date.now() })
+        .where(eq(schema.rooms.codeHash, roomHash));
+      return { ok: true, sceneVersion: version };
+    },
+  }),
+
+  getScene: defineAction({
+    description: "Renvoie le snapshot de scène actuel de la room.",
+    request: z.object({ code: z.string().min(4).max(32), peerId: z.string().min(4).max(64) }),
+    response: z.object({ ok: z.boolean(), sceneJson: z.string(), sceneVersion: z.number() }),
+    async handler(ctx, args) {
+      const { db, roomHash, room } = await requireRoom(ctx, args.code);
+      if (!room) return { ok: false, sceneJson: "", sceneVersion: 0 };
+      const [sender] = await db.select().from(schema.peers)
+        .where(and(eq(schema.peers.id, args.peerId), eq(schema.peers.roomHash, roomHash)));
+      if (!sender) return { ok: false, sceneJson: "", sceneVersion: 0 };
+      return { ok: true, sceneJson: room.sceneJson, sceneVersion: room.sceneVersion };
+    },
+  }),
+
+  // ---- Projet + préférences (base intégrée de l'espace) ----
+  // Remplace l'ancien stockage navigateur : la scène solo, les prefabs, le
+  // blueprint ID et les préférences (pseudo, couleur, relais, TURN) vivent
+  // ici, réservés au propriétaire en lecture comme en écriture. Un invité du
+  // lien public part de la scène par défaut et ne reçoit une map qu'en
+  // rejoignant une room avec son code ; seule l'URL du relais (pas un secret,
+  // le code de room l'est) lui est renvoyée pour pouvoir rejoindre la même
+  // signalisation. Un invité édite en session (export zip/JSON et snapshot
+  // de room restent là).
+  loadWorkspace: defineAction({
+    description: "Charge, pour le propriétaire uniquement, le projet sauvegardé (scène, prefabs, blueprint) et ses préférences (pseudo, relais, TURN) depuis la base intégrée de l'espace.",
+    request: z.object({}),
+    response: z.object({
+      isOwner: z.boolean(),
+      sceneJson: z.string(),
+      prefabsJson: z.string(),
+      blueprintId: z.string(),
+      pseudo: z.string(),
+      color: z.string(),
+      relayUrl: z.string(),
+      turnUrl: z.string(),
+      turnUser: z.string(),
+      turnCred: z.string(),
+    }),
+    async handler(ctx) {
+      const db = ctx.db<typeof schema>();
+      const isOwner = ctx.viewer?.isOwner === true;
+      const [row] = await db.select().from(schema.workspaceState).where(eq(schema.workspaceState.id, "main"));
+      return {
+        isOwner,
+        sceneJson: isOwner ? (row?.sceneJson ?? "") : "",
+        prefabsJson: isOwner ? (row?.prefabsJson ?? "[]") : "[]",
+        blueprintId: isOwner ? (row?.blueprintId ?? "") : "",
+        pseudo: isOwner ? (row?.pseudo ?? "") : "",
+        color: isOwner ? (row?.color ?? "#ff7a1a") : "#ff7a1a",
+        relayUrl: row?.relayUrl ?? "",
+        turnUrl: isOwner ? (row?.turnUrl ?? "") : "",
+        turnUser: isOwner ? (row?.turnUser ?? "") : "",
+        turnCred: isOwner ? (row?.turnCred ?? "") : "",
+      };
+    },
+  }),
+
+  saveProject: defineAction({
+    description: "Sauvegarde le projet du propriétaire (scène, prefabs et/ou blueprint ID) dans la base intégrée de l'espace.",
+    request: z.object({
+      sceneJson: z.string().max(600_000).optional(),
+      prefabsJson: z.string().max(600_000).optional(),
+      blueprintId: z.string().max(128).optional(),
+    }),
+    response: z.object({ ok: z.boolean(), error: z.string().nullable() }),
+    async handler(ctx, args) {
+      if (ctx.viewer?.isOwner !== true) {
+        return { ok: false, error: "Sauvegarde du projet réservée au propriétaire de l'espace." };
+      }
+      const db = ctx.db<typeof schema>();
+      const set: Partial<typeof schema.workspaceState.$inferInsert> = { updatedAt: Date.now() };
+      if (args.sceneJson !== undefined) set.sceneJson = args.sceneJson;
+      if (args.prefabsJson !== undefined) set.prefabsJson = args.prefabsJson;
+      if (args.blueprintId !== undefined) set.blueprintId = args.blueprintId;
+      await db.insert(schema.workspaceState).values({ id: "main", ...set })
+        .onConflictDoUpdate({ target: schema.workspaceState.id, set });
+      return { ok: true, error: null };
+    },
+  }),
+
+  savePreferences: defineAction({
+    description: "Sauvegarde les préférences du propriétaire (pseudo, couleur d'avatar, URL du relais WebSocket, serveur TURN) dans la base intégrée de l'espace.",
+    request: z.object({
+      pseudo: z.string().max(24),
+      color: z.string().max(16),
+      relayUrl: z.string().max(512),
+      turnUrl: z.string().max(512),
+      turnUser: z.string().max(256),
+      turnCred: z.string().max(256),
+    }),
+    response: z.object({ ok: z.boolean(), error: z.string().nullable() }),
+    async handler(ctx, args) {
+      if (ctx.viewer?.isOwner !== true) {
+        return { ok: false, error: "Préférences persistées réservées au propriétaire de l'espace." };
+      }
+      const db = ctx.db<typeof schema>();
+      const set = { ...args, updatedAt: Date.now() };
+      await db.insert(schema.workspaceState).values({ id: "main", ...set })
+        .onConflictDoUpdate({ target: schema.workspaceState.id, set });
+      return { ok: true, error: null };
+    },
+  }),
+
+  leaveRoom: defineAction({
+    description: "Retire le joueur de la room.",
+    request: z.object({ code: z.string().min(4).max(32), peerId: z.string().min(4).max(64) }),
+    response: z.object({ ok: z.boolean() }),
+    async handler(ctx, args) {
+      const { db, roomHash } = await requireRoom(ctx, args.code);
+      await db.delete(schema.peers).where(and(eq(schema.peers.id, args.peerId), eq(schema.peers.roomHash, roomHash)));
+      return { ok: true };
+    },
+  }),
+} satisfies ActionsModule;
