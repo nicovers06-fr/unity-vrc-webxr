@@ -40,7 +40,18 @@ Version de référence, celle supportée par VRChat via le Creator Companion
   Ctrl+S, F (cadrer), Suppr…
 - **Composants VRChat** : Scene Descriptor, Object Sync, Pickup, Station,
   Mirror, Portal Marker, Video Player (ProTV), Avatar Pedestal, Audio /
-  Spatial Audio, UI Shape, UdonBehaviour (placeholder documenté).
+  Spatial Audio, UI Shape, UdonBehaviour (script attaché ou placeholder
+  documenté).
+- **Scripts TypeScript → Udon# et Udon# direct** : onglet Scripts du panneau
+  du bas (éditeur avec numéros de ligne, erreurs en français avec ligne,
+  aperçu du C# généré). Un script `.ts` est converti en UdonSharp `.cs` à
+  l'export ; un script `.cs` Udon# direct est exporté tel quel. Les deux
+  s'attachent à un objet via son Udon Behaviour et partent dans
+  `Assets/Scripts/` du zip avec leur `.meta`. Voir la section dédiée.
+- **Outils WebMCP** : tout ce qui se fait à la main est aussi exposé comme
+  63 outils structurés qu'un agent compatible WebMCP peut découvrir et
+  appeler (objets, Transform, composants, scripts, projet, Play, rooms,
+  prefabs, export). Voir la section dédiée.
 - **Validations VRChat SDK** en direct : erreurs et warnings (spawn manquant,
   Pickup sans Object Sync/Rigidbody, miroir hors layer `MirrorReflection`…)
   et budgets de performance PC/Quest.
@@ -65,6 +76,159 @@ Version de référence, celle supportée par VRChat via le Creator Companion
   sans permission `xr`, le navigateur refuse l'entrée VR ; l'éditeur affiche
   alors le message en français **et** l'erreur brute, et il faut ouvrir la
   page en pleine page dans le navigateur du casque.
+
+## Scripts : TypeScript → Udon# et Udon# direct
+
+L'onglet **Scripts** (panneau du bas) gère les scripts du projet, sauvegardés
+avec le workspace et synchronisés en room comme les objets. Deux langages,
+même gestion (créer, renommer, supprimer, attacher/détacher à un objet via
+son Udon Behaviour, template de départ pour chaque langage) :
+
+- **TypeScript (`.ts`)** : converti en UdonSharp (`.cs`) à la compilation,
+  c'est-à-dire à l'export VRChat. Le `.cs` généré part dans
+  `Assets/Scripts/` du zip avec son `.meta`, les `using UdonSharp /
+  UnityEngine / VRC.SDKBase / VRC.Udon`, une classe héritant de
+  `UdonSharpBehaviour`, et le composant exporté dans la scène référence ce
+  programme au lieu du placeholder générique.
+- **Udon# direct (`.cs`)** : écrit tel quel, exporté **sans conversion**
+  dans `Assets/Scripts/` avec son `.meta`, attachable de la même façon.
+  Validation de base avant export (classe héritant de
+  `UdonSharpBehaviour`, `using` attendus, accolades équilibrées) avec
+  avertissements en français — le navigateur ne compile pas le C#.
+
+Quand choisir : TypeScript pour écrire vite avec des types explicites ;
+Udon# direct pour tout ce que le sous-ensemble converti ne couvre pas (API
+SDK avancées, attributs fins…).
+
+Sous-ensemble TypeScript converti, honnêtement : une classe exportée
+(`export class Nom extends UdonSharpBehaviour`), champs publics typés
+(`number`/`int`/`float`, `string`, `boolean`, `Vector3`, `GameObject`,
+`Transform`, `AudioSource`, `Color`… et tableaux `T[]`), méthodes
+`Start`/`Update`/`Interact` (et événements Udon connus en `override`) et
+méthodes propres typées, `if`/`else`, `for`/`for…of`/`while`, opérateurs
+(`===` → `==`), template literals, `console.log` → `Debug.Log`,
+`Math.` → `Mathf.`, appels Unity/VRChat courants (`Debug.Log`,
+`transform.position`, `gameObject.SetActive`, `Networking.LocalPlayer`…),
+`// @UdonSynced` avant un champ pour l'attribut de synchronisation. Toute
+construction hors sous-ensemble (imports, `async`/`await`, fonctions
+fléchées, `map`/`filter`, génériques…) produit une **erreur en français
+avec numéro de ligne**, affichée dans l'onglet Scripts et les validations
+VRChat (bloquante pour le Build) : jamais de C# silencieusement faux. Un
+script en erreur n'est pas exporté en `.cs` ; sa source et un rapport
+`ERREURS.txt` partent à la place.
+
+Dans les deux langages, la **compilation Udon finale reste validée dans
+Unity avec le SDK Worlds** : l'éditeur convertit/valide la structure, le
+SDK génère le programme Udon depuis le `.cs`.
+
+## Outils WebMCP : tout faire par un agent
+
+L'éditeur enregistre **63 outils WebMCP** (API expérimentale
+`document.modelContext`, repli `navigator.modelContext`) couvrant tout ce
+qui se fait à la main. Chaque outil appelle les **mêmes fonctions que
+l'UI** : undo/redo, diffusion multi-joueurs, sauvegarde workspace et
+validations VRChat s'appliquent à l'identique. Sans l'API (navigateur
+normal), rien n'est enregistré, un log Console discret l'indique, et
+l'éditeur fonctionne exactement comme avant. La liste et l'état
+d'enregistrement sont visibles dans **Help > Outils WebMCP**.
+
+Annotations honnêtes : `readOnly` pour les lectures, `consequential` pour
+les actions destructrices ou externes (suppression, nouveau projet, room,
+micro, export, VR) — un agent ne doit les appeler qu'avec l'accord de
+l'utilisateur. Les identifiants et le mot de passe TURN ne transitent
+**jamais** par WebMCP (ni lecture ni écriture) : ils se règlent dans
+Edit > Preferences. Les objets se référencent par id ou nom exact
+(`list_objects`), les erreurs reviennent en français exploitable.
+
+### Lecture (readOnly)
+
+- `get_editor_state` (`readOnly`) — État complet de l'éditeur : projet/scène, nombre d'objets, sélection, outil actif, snap, Play/Pause, onglets et panneaux, plateforme VRChat, Blueprint ID, propriétaire/invité, historique undo/redo, prefabs et room (code, joueurs, micro).
+- `list_objects` (`readOnly`) — Hiérarchie complète de la scène : chaque GameObject avec id, nom, type, parent, actif, position/rotation/échelle. Les id servent de référence aux autres outils.
+- `get_object` (`readOnly`) — Détail complet d'un GameObject (comme l'Inspector) : Transform, matériau, collider, rigidbody, lumière/caméra et tous les composants VRChat avec leurs réglages.
+- `validate_vrchat` (`readOnly`) — Validations VRChat de la map (spawn, Scene Descriptor, colliders, pickups, miroirs, budgets) et budgets performance estimés avec rang PC/Quest, comme l'onglet VRChat SDK.
+- `list_prefabs` (`readOnly`) — Liste des prefabs personnels (Assets/Prefabs) avec le type et le nom de l'objet source.
+- `list_materials` (`readOnly`) — Matériaux utilisés dans la scène (Assets/Materials) : nom du .mat, couleur, roughness, metalness et objets qui l'utilisent.
+- `get_preferences` (`readOnly`) — Préférences non secrètes : pseudo, couleur d'avatar, URL du relais WebSocket, mode auto-hébergé, propriétaire/invité, plateforme, Blueprint ID, et si un serveur TURN est configuré (jamais ses identifiants ni son mot de passe).
+- `get_room_state` (`readOnly`) — État multi-joueurs : room rejointe ou non, code, signalisation, joueurs présents (pseudo, couleur, micro, vocal P2P connecté), micro local.
+- `get_console_logs` (`readOnly`) — Derniers messages de la Console de l'éditeur (log/warning/error), comme l'onglet Console.
+- `list_scripts` (`readOnly`) — Liste les scripts du projet (onglet Scripts) : nom, langage (typescript converti en Udon# à l'export, ou udonsharp direct exporté tel quel), objets attachés, et état de compilation de chacun.
+- `get_script` (`readOnly`) — Source complète d'un script du projet (par nom ou id), avec son langage et les objets auxquels il est attaché.
+- `compile_script` (`readOnly`) — Compile un script (ou tous sans paramètre) : TypeScript converti en C# UdonSharp, Udon# direct validé structurellement (classe : UdonSharpBehaviour, using, accolades — pas de compilation C# dans le navigateur). Renvoie le C# qui partira dans le zip et/ou les erreurs françaises avec numéros de ligne. La compilation Udon finale reste validée dans Unity + SDK.
+
+### Objets
+
+- `create_object` — Crée un GameObject comme le menu GameObject : Empty, primitives 3D (cube, sphere, capsule, cylinder, plane, quad), lumières (dirLight, pointLight, spotLight), camera, et objets VRChat (spawn + Scene Descriptor, mirror, video ProTV, portal, pedestal, chair Station). L'objet créé devient la sélection.
+- `delete_object` (`consequential`) — Supprime un GameObject et tous ses enfants (comme Suppr dans la Hierarchy). Annulable par undo.
+- `duplicate_object` — Duplique un GameObject et son sous-arbre (comme Ctrl+D), décalé de +0,6 m en X sauf si une position est fournie. La copie devient la sélection.
+- `rename_object` — Renomme un GameObject (comme F2 dans la Hierarchy ou le champ nom de l'Inspector).
+- `set_parent` — Reparente un GameObject (comme Set Parent / le champ Parent de l'Inspector). parent=null pour le remettre à la racine. Refuse un parent qui est l'objet lui-même ou un de ses descendants.
+- `set_object_active` — Active ou désactive un GameObject (case de l'Inspector / œil de la Hierarchy). Un objet inactif n'est ni rendu, ni compté dans les budgets VRChat.
+- `set_tag_layer` — Règle le Tag et/ou le Layer d'un GameObject (menus de l'Inspector, tags et layers Unity/VRChat réels de l'éditeur).
+
+### Transform et caméra
+
+- `set_transform` — Règle le Transform absolu d'un objet (champs Position/Rotation/Scale de l'Inspector) : position en mètres, rotation en degrés, échelle. Chaque champ est optionnel.
+- `move_object` — Déplace un objet relativement à sa position actuelle (delta en mètres), comme un glisser avec l'outil Move.
+- `rotate_object` — Tourne un objet relativement à sa rotation actuelle (delta en degrés, ordre XYZ comme l'Inspector).
+- `scale_object` — Multiplie l'échelle d'un objet par un facteur (nombre unique = uniforme, ou [fx, fy, fz] par axe), comme l'outil Scale.
+- `reset_transform` — Réinitialise le Transform d'un objet (menu ⋮ > Reset de l'Inspector) : position 0,0,0, rotation 0, échelle 1.
+- `focus_object` — Cadre la caméra de la vue Scene sur un objet (touche F avec une sélection).
+- `frame_all` — Cadre la caméra de la vue Scene sur toute la map (touche F sans sélection).
+- `zoom_camera` — Zoome la vue Scene sans molette (boutons +/−) : factor < 1 zoome avant (0.92 = un cran +), factor > 1 zoome arrière (1.09 = un cran −).
+
+### Matériaux et composants
+
+- `set_material` — Règle le matériau d'un objet mesh (Mesh Renderer de l'Inspector) : couleur #rrggbb, roughness et metalness entre 0 et 1. Le nom du .mat exporté en découle.
+- `set_collider` — Règle le Collider d'un objet mesh (Component > Physics / Inspector) : box, sphere, capsule ou none (retrait), et Is Trigger.
+- `set_rigidbody` — Règle le Rigidbody d'un objet (Component > Physics / Inspector) : activation, masse (kg), gravité, kinematic. La physique simplifiée du Play l'utilise.
+- `set_light` — Règle une lumière (Inspector Light) : couleur #rrggbb, intensité, portée (Point/Spot), angle du cône (Spot).
+- `set_camera_fov` — Règle le champ de vision (Field of View, degrés) d'un objet Camera.
+- `set_vrc_component` — Active/désactive un composant VRChat SDK Worlds sur un objet (menu Component > VRChat SDK Worlds / Add Component) et règle ses champs d'Inspector : sceneDescriptor (capacity, respawnHeight), objectSync, pickup (proximity, orientation Any/Grip/Gun), station, mirror (bascule aussi le layer MirrorReflection à l'activation, comme le menu), videoPlayer (ProTV), portalMarker, audioSource, spatialAudio, avatarPedestal, uiShape, udonBehaviour (placeholder).
+
+### Projet et scène
+
+- `new_project` (`consequential`) — Crée un nouveau projet (File > New Project…) : remplace la scène par le modèle choisi, réinitialise sélection, historique undo/redo et Blueprint ID, conserve les prefabs, quitte la room avant remplacement et sauvegarde dans l'espace si propriétaire. DESTRUCTIF pour le projet courant.
+- `new_scene` (`consequential`) — Nouvelle scène (File > New Scene) dans le projet courant : remplace les objets (annulable par undo), sans toucher au Blueprint ID ni aux prefabs.
+- `rename_scene` — Renomme la scène/le projet courant (le nom sert à l'export VRChat : .unity et zip).
+- `save_project` (`consequential`) — Sauvegarde le projet (scène, prefabs, Blueprint ID) dans la base intégrée de l'espace, comme Ctrl+S. Propriétaire uniquement ; en session invité, renvoie l'explication et les alternatives (export, room).
+- `export_scene_json` (`consequential`) — Exporte la scène en JSON réimportable (File > Save As…) : le JSON complet est renvoyé dans sceneJson ; download=true déclenche aussi le téléchargement du fichier .scene.json comme le menu.
+- `export_vrchat_zip` (`consequential`) — Builder pour VRChat : génère le zip Unity (.unity YAML Force Text, .meta, matériaux, ProjectSettings/ProjectVersion.txt, README d'import) comme le bouton. download=true (défaut) déclenche le téléchargement ; includeBase64=true renvoie aussi le zip encodé en base64 (raisonnable pour une map de primitives). Le Build & Publish final se fait dans Unity + SDK Worlds.
+- `import_scene_json` (`consequential`) — Importe une scène JSON de l'éditeur passée en paramètre (remplace la scène courante, annulable par undo), comme File > Open Scene… avec un .json.
+- `import_unity_scene` (`consequential`) — Importe une scène .unity YAML (Force Text) passée en paramètre, comme File > Open Scene… avec un .unity. Un .unity binaire est refusé avec explication. Remplace la scène courante (annulable par undo).
+- `set_blueprint_id` — Règle le Blueprint ID VRChat du monde (wrld_…, champ Content Manager de l'onglet VRChat SDK), persisté avec le projet si propriétaire. Chaîne vide pour l'effacer.
+
+### Édition et vue
+
+- `select_object` — Sélectionne un GameObject dans la Hierarchy/Scene/Inspector, ou désélectionne avec object=null.
+- `undo` — Annule la dernière modification (Ctrl+Z), y compris celles faites à la main, en VR ou par un autre outil WebMCP.
+- `redo` — Refait la dernière modification annulée (Ctrl+Y).
+- `set_play_state` — Play / Pause / reprise / Step / Stop comme les boutons centrés d'Unity. Play incarne l'avatar au Spawn (physique simplifiée) ; Stop restaure la scène d'avant Play. step avance une frame de physique en Play/Pause.
+- `set_tool` — Outil d'édition actif de la barre d'outils : hand (Main, Q), translate (Déplacer, W), rotate (Rotation, E), scale (Échelle, R).
+- `set_snap` — Snap to Grid de la barre d'outils : activation et incrément de grille en mètres (0.1, 0.25, 0.5 ou 1, comme le menu déroulant).
+- `set_editor_view` — Disposition de l'éditeur comme le menu Window et les onglets : vue centrale Scene/Game, onglet du bas (Project, Console, VRChat SDK, Room, Scripts), panneaux Hierarchy/Inspector/bas affichés ou masqués, plateforme VRChat PC/Quest, dossier Project, recherche Hierarchy, et ouverture d'un dialogue (Aide, Preferences, aide VR, New Project).
+- `clear_console` — Vide la Console de l'éditeur (bouton Clear de l'onglet Console).
+- `set_preferences` — Règle les préférences non secrètes : pseudo, couleur d'avatar #rrggbb, URL du relais WebSocket public (wss://…, chaîne vide = signalisation intégrée ou /relay auto-hébergé). Persistées dans l'espace si propriétaire, appliquées à la prochaine connexion room. Les identifiants TURN ne transitent jamais par WebMCP : ils se règlent dans Edit > Preferences.
+- `enter_vr` (`consequential`) — Entre en VR immersive WebXR (bouton « Entrer en VR »), rig au Spawn, manettes Quest actives. Exige un casque/navigateur WebXR et souvent un geste utilisateur : en fenêtre intégrée sans permission, l'aide VR s'ouvre comme au clic.
+
+### Multi-joueurs
+
+- `create_room` (`consequential`) — Crée une room multi-joueurs protégée par un code généré (MAP-XXXX-XXXX) avec la scène courante comme snapshot, comme le bouton « Créer une room ». Renvoie le code à partager (max 8 joueurs, mesh P2P, vocal).
+- `join_room` (`consequential`) — Rejoint une room existante par son code (MAP-XXXX-XXXX) : charge le snapshot de scène de la room et remplace la scène locale, comme le bouton « Rejoindre ».
+- `leave_room` (`consequential`) — Quitte la room multi-joueurs (bouton « Quitter la room ») et repasse en édition solo ; la scène locale est conservée.
+- `set_microphone` (`consequential`) — Active ou coupe le micro du canal vocal P2P de la room (bouton micro), avec la permission navigateur habituelle.
+
+### Prefabs
+
+- `create_prefab` — Crée un prefab personnel depuis un objet (Assets > Create Prefab from Selected), sauvegardé dans l'espace si propriétaire. Un prefab du même nom est remplacé.
+- `instantiate_prefab` — Instancie un prefab personnel dans la scène (double-clic dans Project > Prefabs), éventuellement sous un parent et à une position. L'instance devient la sélection.
+- `delete_prefab` (`consequential`) — Supprime un prefab personnel (Assets/Prefabs), persisté dans l'espace si propriétaire. Les instances déjà dans la scène ne sont pas touchées.
+
+### Scripts
+
+- `create_script` — Crée un script dans le projet (onglet Scripts) : language=typescript pour un .ts converti en Udon# à l'export, language=udonsharp pour un .cs Udon# direct exporté tel quel. Sans source, le template de départ du langage est utilisé (classe renommée).
+- `update_script` — Remplace la source d'un script (et/ou le renomme, classe renommée dans la source), comme l'éditeur de l'onglet Scripts. Renvoie l'état de compilation après modification.
+- `delete_script` (`consequential`) — Supprime un script du projet et le détache des objets qui l'utilisaient (annulable par undo).
+- `attach_script` — Attache un script à un GameObject via son Udon Behaviour (active le composant), ou détache avec script=null. À l'export, le composant référence le .cs généré/tel quel dans Assets/Scripts/.
 
 ## Multi-joueurs
 
@@ -92,6 +256,8 @@ client/                  Frontend React + Three.js (éditeur, WebXR)
   src/App.tsx            UI complète (menus, panneaux, Inspector, SDK, rooms)
   src/Editor3D.ts        Rendu 3D, gizmos, caméra, avatars, session WebXR
   src/model.ts           Modèle de scène, export/import .unity YAML, validations
+  src/udon.ts            Scripts TypeScript -> UdonSharp + validation Udon# direct
+  src/webmcp.ts          Enregistrement des 63 outils WebMCP (annotations honnêtes)
   src/network.ts         Mesh WebRTC P2P (DataChannel + vocal), signalisation
   src/api.ts             Client RPC typé vers les actions serveur
 server/
@@ -488,6 +654,15 @@ node server/standalone.mjs   # auto-hébergé : front + back, un seul port
   sans permission `xr`) et un casque/navigateur compatible.
 - Aucune donnée utilisateur n'est dans ce repo : ni rooms, ni pseudos, ni
   identifiants TURN, ni Blueprint ID, ni base de données.
+- **Scripts** : la conversion TypeScript → Udon# couvre le sous-ensemble
+  documenté plus haut ; le reste est refusé avec erreur explicite, pas
+  converti en C# approximatif. Le Udon# direct n'est validé que
+  structurellement. Dans les deux cas, la compilation Udon finale est
+  validée dans Unity + SDK Worlds.
+- **WebMCP** est une API expérimentale : sans navigateur compatible
+  (Chrome avec le flag WebMCP), les outils ne sont simplement pas exposés.
+  L'entrée VR et l'activation du micro restent soumises aux permissions et
+  gestes du navigateur, même via un outil.
 
 ## Maintenance — espace et repo synchronisés
 

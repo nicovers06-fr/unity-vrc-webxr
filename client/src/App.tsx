@@ -16,6 +16,8 @@ import {
   validateVRChat, vrcBudgets, zipFiles, type GameObjectData, type Kind, type SceneData, type Vec3,
 } from "./model";
 import { RoomNetwork, type DataMessage, type PeerInfo } from "./network";
+import { registerWebMcpTools, toolOk, wrapTool, type WebMcpStatus, type WebMcpTool } from "./webmcp";
+import { CS_TEMPLATE, TS_TEMPLATE, cleanScriptName, compileScript, type ScriptAsset, type ScriptLanguage } from "./udon";
 import { api } from "./api";
 import { FIELDS } from "./fields";
 
@@ -128,7 +130,7 @@ export function App() {
   const [snapInc, setSnapInc] = useState(0.5);
   const [playState, setPlayState] = useState<"edit" | "play" | "paused">("edit");
   const [centerTab, setCenterTab] = useState<"scene" | "game">("scene");
-  const [bottomTab, setBottomTab] = useState<"project" | "console" | "room" | "vrcsdk">("project");
+  const [bottomTab, setBottomTab] = useState<"project" | "console" | "room" | "vrcsdk" | "scripts">("project");
   const [showHierarchy, setShowHierarchy] = useState(true);
   const [showInspector, setShowInspector] = useState(true);
   const [showBottom, setShowBottom] = useState(true);
@@ -185,6 +187,11 @@ export function App() {
   const [platform, setPlatform] = useState<"pc" | "quest">("pc");
   const [blueprintId, setBlueprintId] = useState("");
   const [prefabs, setPrefabs] = useState<Prefab[]>([]);
+  // Outils WebMCP : état d'enregistrement (null = pas encore tenté), affiché
+  // dans Help. Sans l'API navigateur, available=false et rien ne change.
+  const [webMcp, setWebMcp] = useState<WebMcpStatus | null>(null);
+  const [selectedScriptId, setSelectedScriptId] = useState<string | null>(null);
+  const [showCompiled, setShowCompiled] = useState(false);
 
   const containerRef = useRef<HTMLDivElement>(null);
   const editorRef = useRef<Editor3D | null>(null);
@@ -326,7 +333,9 @@ export function App() {
   // ---- Moteur 3D ----
   useEffect(() => {
     if (!containerRef.current) return;
-    const editor = new Editor3D(containerRef.current, {
+    let editor: Editor3D;
+    try {
+      editor = new Editor3D(containerRef.current, {
       onSelect: (id) => setSelectedId(id),
       onTransform: (id, pos, rot, scale, commit) => {
         if (!commit && preDragRef.current === null) preDragRef.current = JSON.stringify(sceneRef.current);
@@ -347,8 +356,15 @@ export function App() {
       onVrPrimary: (selectedId, createPos) => vrPrimaryRef.current(selectedId, createPos),
       onVrDelete: (selectedId) => vrDeleteRef.current(selectedId),
       onVrUndo: () => vrUndoRef.current(),
-      onLog: log,
-    });
+        onLog: log,
+      });
+    } catch (err) {
+      // Sans WebGL (navigateur headless, GPU bloqué…), l'éditeur doit rester
+      // utilisable : Hierarchy, Inspector, scripts, rooms et outils WebMCP
+      // fonctionnent, seule la vue 3D est absente.
+      log(`Vue 3D indisponible : WebGL n'a pas pu démarrer (${err instanceof Error ? err.message : String(err)}). L'édition via Hierarchy, Inspector, scripts et outils WebMCP reste fonctionnelle.`, "error");
+      return;
+    }
     editorRef.current = editor;
     const ro = new ResizeObserver(() => editor.resize());
     ro.observe(containerRef.current);
@@ -408,13 +424,15 @@ export function App() {
   }, [blueprintId, isOwner]);
 
   // ---- Actions d'édition (DX Unity) ----
-  const createObject = useCallback((kind: Kind, parentId: string | null = null, pos?: Vec3) => {
+  const createObject = useCallback((kind: Kind, parentId: string | null = null, pos?: Vec3, name?: string) => {
     const obj = makeObject(kind, sceneRef.current, parentId);
     if (pos) obj.pos = pos;
+    if (name?.trim()) obj.name = name.trim();
     mutate((s) => ({ ...s, objects: [...s.objects, obj] }));
     setSelectedId(obj.id);
     if (parentId) setExpanded((prev) => new Set(prev).add(parentId));
     log(`GameObject créé : ${obj.name} (${kindLabel(kind)}).`);
+    return obj;
   }, [mutate, log]);
 
   const deleteObject = useCallback((id: string) => {
@@ -423,6 +441,7 @@ export function App() {
     mutate((s) => ({ ...s, objects: s.objects.filter((o) => !ids.has(o.id)) }));
     if (selectedRef.current && ids.has(selectedRef.current)) setSelectedId(null);
     log(`Supprimé : ${name ?? id} (${ids.size} GameObject${ids.size > 1 ? "s" : ""}).`);
+    return { name: name ?? id, deleted: ids.size };
   }, [mutate, log]);
 
   const duplicateObject = useCallback((id: string) => {
@@ -443,23 +462,26 @@ export function App() {
     mutate((prev) => ({ ...prev, objects: [...prev.objects, ...copies] }));
     setSelectedId(idMap.get(id) ?? null);
     log(`Dupliqué : ${copies[0]?.name ?? ""}.`);
+    return copies[0] ?? null;
   }, [mutate, log]);
 
   const undo = useCallback(() => {
     const prev = undoStack.current.pop();
-    if (!prev) return;
+    if (!prev) return false;
     redoStack.current.push(JSON.stringify(sceneRef.current));
     setScene(parseSceneJson(prev));
     setHistoryTick((t) => t + 1);
     log("Undo.");
+    return true;
   }, [setScene, log]);
   const redo = useCallback(() => {
     const next = redoStack.current.pop();
-    if (!next) return;
+    if (!next) return false;
     undoStack.current.push(JSON.stringify(sceneRef.current));
     setScene(parseSceneJson(next));
     setHistoryTick((t) => t + 1);
     log("Redo.");
+    return true;
   }, [setScene, log]);
 
   // Boutons VR : mêmes actions que le bureau (undo + diffusion multi inclus).
@@ -472,56 +494,70 @@ export function App() {
   };
   vrUndoRef.current = () => undo();
 
-  const saveLocal = useCallback(() => {
+  const saveLocal = useCallback(async (): Promise<{ ok: boolean; error: string | null }> => {
     if (!hydratedRef.current) {
       log("Chargement du projet en cours : réessaie dans un instant.", "warning");
-      return;
+      return { ok: false, error: "Chargement du projet en cours : réessaie dans un instant." };
     }
     if (isOwnerRef.current !== true) {
       log("Session invité : le projet n'est pas sauvegardé dans l'espace. Exporte le zip VRChat ou la scène en JSON (File), ou rejoins une room pour conserver la scène côté serveur.", "warning");
       setNotice("Session invité : exporte le zip/JSON ou rejoins une room pour conserver la scène.");
-      return;
+      return { ok: false, error: "Session invité : le projet n'est pas sauvegardé dans l'espace. Exporte le zip VRChat ou la scène en JSON, ou rejoins une room pour conserver la scène côté serveur." };
     }
-    void api.saveProject({
-      sceneJson: JSON.stringify(sceneRef.current),
-      prefabsJson: JSON.stringify(prefabsRef.current),
-      blueprintId: blueprintRef.current,
-    }).then((res) => {
+    try {
+      const res = await api.saveProject({
+        sceneJson: JSON.stringify(sceneRef.current),
+        prefabsJson: JSON.stringify(prefabsRef.current),
+        blueprintId: blueprintRef.current,
+      });
       if (res.ok) {
         log(`Scène sauvegardée dans l'espace : Assets/Scenes/${sceneRef.current.name}.unity (base intégrée, retrouvée à la prochaine ouverture).`);
         setNotice("Scène sauvegardée dans l'espace.");
       } else {
         log(`Sauvegarde refusée : ${res.error ?? "erreur inconnue"}`, "error");
       }
-    }).catch((err: unknown) => {
-      log(`Sauvegarde impossible : ${err instanceof Error ? err.message : String(err)}`, "error");
-    });
+      return res;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      log(`Sauvegarde impossible : ${msg}`, "error");
+      return { ok: false, error: msg };
+    }
   }, [log]);
 
-  const buildVRChat = useCallback(() => {
+  // Même export que le bouton « Builder pour VRChat » ; download=false sert
+  // aux outils WebMCP qui récupèrent le résumé (ou le zip en base64).
+  const buildVRChat = useCallback((download = true) => {
     const files = buildUnityExport(sceneRef.current);
-    downloadBlob(zipFiles(files), `${sceneRef.current.name}-VRChat.zip`);
+    const blob = zipFiles(files);
+    const filename = `${sceneRef.current.name}-VRChat.zip`;
+    if (download) downloadBlob(blob, filename);
     log(`Builder VRChat : zip généré (${files.length} fichiers : .unity YAML, .meta, matériaux, ProjectSettings/ProjectVersion.txt, README d'import). Référence : ${UNITY_REFERENCE_LABEL}. Le Build & Publish final se fait dans Unity + SDK Worlds.`);
-    setNotice("Zip VRChat téléchargé : suis le README-VRChat.md pour l'import Unity.");
+    if (download) setNotice("Zip VRChat téléchargé : suis le README-VRChat.md pour l'import Unity.");
+    return { filename, files: files.map((f) => f.path), blob };
   }, [log]);
+
+  const importSceneText = useCallback((text: string, fileName: string) => {
+    const imported = fileName.toLowerCase().endsWith(".json")
+      ? parseSceneJson(text)
+      : parseUnityYaml(text, fileName);
+    setScene(imported, { undo: true });
+    setSelectedId(null);
+    log(`Import réussi : ${fileName} → ${imported.objects.length} GameObjects.`);
+    setNotice(`Scène importée : ${imported.name}`);
+    return imported;
+  }, [setScene, log]);
 
   const importFile = useCallback(async (file: File) => {
     const text = await file.text();
     try {
-      const imported = file.name.toLowerCase().endsWith(".json")
-        ? parseSceneJson(text)
-        : parseUnityYaml(text, file.name);
-      setScene(imported, { undo: true });
-      setSelectedId(null);
-      log(`Import réussi : ${file.name} → ${imported.objects.length} GameObjects.`);
-      setNotice(`Scène importée : ${imported.name}`);
+      importSceneText(text, file.name);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       log(`Import refusé : ${msg}`, "error");
       setNotice(msg);
       setBottomTab("console");
     }
-  }, [setScene, log]);
+  }, [importSceneText, log]);
 
   // ---- Play / Pause / Step ----
   const physicsStep = useCallback((dt: number) => {
@@ -590,7 +626,7 @@ export function App() {
       const typing = target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable;
       if (typing) return;
       const mod = e.ctrlKey || e.metaKey;
-      if (mod && e.code === "KeyS") { e.preventDefault(); saveLocal(); return; }
+      if (mod && e.code === "KeyS") { e.preventDefault(); void saveLocal(); return; }
       if (mod && e.code === "KeyZ" && !e.shiftKey) { e.preventDefault(); undo(); return; }
       if ((mod && e.code === "KeyY") || (mod && e.shiftKey && e.code === "KeyZ")) { e.preventDefault(); redo(); return; }
       if (mod && e.code === "KeyD") {
@@ -721,25 +757,44 @@ export function App() {
     return net;
   }, [log, relayUrl, standalone, turnUrl, turnUser, turnCred, setScene]);
 
-  const enterRoom = useCallback(async (mode: "create" | "join") => {
-    const name = pseudo.trim();
-    if (!name) { setNotice("Choisis un pseudo avant de rejoindre la room."); return; }
+  // overrides : utilisés par les outils WebMCP (pseudo/code/couleur passés en
+  // paramètres) ; sans eux, ce sont les champs de l'UI qui font foi.
+  const enterRoom = useCallback(async (
+    mode: "create" | "join",
+    overrides?: { pseudo?: string; code?: string; color?: string },
+  ): Promise<{ ok: boolean; code: string | null; error: string | null; mode: "integree" | "relais" | null }> => {
+    const name = (overrides?.pseudo ?? pseudo).trim();
+    const code = (overrides?.code ?? joinCode).trim().toUpperCase();
+    const color = overrides?.color ?? playerColor;
+    if (!name) {
+      setNotice("Choisis un pseudo avant de rejoindre la room.");
+      return { ok: false, code: null, mode: null, error: "Choisis un pseudo avant de rejoindre la room (paramètre pseudo)." };
+    }
+    if (mode === "join" && !code) {
+      return { ok: false, code: null, mode: null, error: "Code de room manquant : fournis le code partagé par l'hôte (format MAP-XXXX-XXXX)." };
+    }
+    if (overrides?.pseudo) setPseudo(name);
+    if (overrides?.color) setPlayerColor(color);
+    if (overrides?.code) setJoinCode(code);
     setJoining(true);
     setNotice("");
     try {
       if (networkRef.current) await networkRef.current.leave();
       const net = makeNetwork();
+      let roomCodeResult: string;
       if (mode === "create") {
-        const res = await net.create(JSON.stringify(sceneRef.current), name, playerColor);
+        const res = await net.create(JSON.stringify(sceneRef.current), name, color);
         knownSceneVersion.current = res.sceneVersion;
         setRoomCode(res.code);
+        roomCodeResult = res.code;
         log(`Room créée : ${res.code}. Partage ce code pour inviter (max 8 joueurs, mesh P2P).`);
       } else {
-        const res = await net.join(joinCode, name, playerColor);
+        const res = await net.join(code, name, color);
         knownSceneVersion.current = res.sceneVersion;
-        setRoomCode(joinCode.trim().toUpperCase());
+        setRoomCode(code);
+        roomCodeResult = code;
         if (res.sceneJson) setScene(parseSceneJson(res.sceneJson), { remote: true });
-        log(`Room rejointe : ${joinCode.trim().toUpperCase()} (${res.peers.length} joueur(s)). Snapshot de scène chargé.`);
+        log(`Room rejointe : ${code} (${res.peers.length} joueur(s)). Snapshot de scène chargé.`);
       }
       setSignalingMode(net.mode);
       setEntered(true);
@@ -749,16 +804,19 @@ export function App() {
           ? "Signalisation : relais WebSocket du serveur auto-hébergé (/relay, même port que le front et le back)."
           : "Signalisation : relais WebSocket public configuré.")
         : "Signalisation : intégrée via le serveur de l'espace (le relais local de Muse n'est pas joignable publiquement).");
+      return { ok: true, code: roomCodeResult, mode: net.mode, error: null };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       setNotice(msg);
       log(`Connexion room refusée : ${msg}`, "error");
+      return { ok: false, code: null, mode: null, error: msg };
     } finally {
       setJoining(false);
     }
   }, [pseudo, playerColor, joinCode, makeNetwork, log, setScene, standalone, relayUrl]);
 
   const leaveRoom = useCallback(async () => {
+    const wasInRoom = Boolean(networkRef.current);
     await networkRef.current?.leave();
     networkRef.current = null;
     setRoomCode(null);
@@ -766,7 +824,8 @@ export function App() {
     setPresences(new Map());
     setMicOn(false);
     setSignalingMode(null);
-    log("Room quittée. Édition solo.");
+    if (wasInRoom) log("Room quittée. Édition solo.");
+    return wasInRoom;
   }, [log]);
 
   // ---- File > New Project… ----
@@ -777,6 +836,65 @@ export function App() {
     setNewProjectError("");
     setNewProjectOpen(true);
   }, []);
+
+  // Cœur de création de projet, partagé par le dialogue File > New Project…
+  // (formulaire + confirmation) et l'outil WebMCP new_project (annoté
+  // consequential : l'accord se joue côté agent appelant).
+  const createNewProject = useCallback(async (rawName: string, template: "vrchat" | "empty") => {
+    const name = cleanProjectName(rawName);
+    if (!name) {
+      throw new Error("Donne un nom au projet (lettres, chiffres et espaces ; les caractères interdits dans un nom de fichier sont retirés).");
+    }
+    // Quitter la room AVANT de remplacer la scène : le nouveau projet ne
+    // doit jamais être diffusé aux autres joueurs de l'ancienne room.
+    const wasInRoom = roomCode;
+    if (wasInRoom || networkRef.current) await leaveRoom();
+    if (playRef.current !== "edit") {
+      editorRef.current?.stopPlay();
+      if (editorRef.current) editorRef.current.physicsStep = null;
+      playSnapshot.current = null;
+      setPlayState("edit");
+      setCenterTab("scene");
+    }
+    const next = template === "vrchat" ? defaultScene(name) : emptyScene(name);
+    undoStack.current = [];
+    redoStack.current = [];
+    preDragRef.current = null;
+    setHistoryTick((t) => t + 1);
+    velocities.current.clear();
+    knownSceneVersion.current = 0;
+    lastDcSceneAt.current = 0;
+    applyingRemoteUntil.current = 0;
+    setScene(next);
+    setSelectedId(null);
+    setExpanded(new Set());
+    setRenamingId(null);
+    setHierSearch("");
+    setContextMenu(null);
+    setOpenMenu(null);
+    setProjectFolder("Assets");
+    // Nouveau projet = nouveau monde VRChat : l'ancien Blueprint ID ne doit
+    // pas suivre. Les prefabs personnels sont des assets réutilisables :
+    // ils sont conservés.
+    setBlueprintId("");
+    blueprintRef.current = "";
+    if (hydratedRef.current && isOwnerRef.current === true) {
+      const res = await api.saveProject({
+        sceneJson: JSON.stringify(next),
+        prefabsJson: JSON.stringify(prefabsRef.current),
+        blueprintId: "",
+      });
+      if (!res.ok) log(`Nouveau projet créé, mais sauvegarde workspace refusée : ${res.error ?? "erreur inconnue"}`, "warning");
+    }
+    setNotice(`Nouveau projet créé : ${name}`);
+    log(
+      `Nouveau projet « ${name} » créé (modèle ${template === "vrchat" ? "Map VRChat" : "Vide"}, ${next.objects.length} GameObjects). `
+      + `Sélection, historique undo/redo et Blueprint ID réinitialisés ; ${prefabsRef.current.length} prefab(s) personnel(s) conservé(s).`
+      + (wasInRoom ? ` Room ${wasInRoom} quittée avant le remplacement.` : "")
+      + (isOwnerRef.current === true ? " Projet sauvegardé dans l'espace." : " Session invité : projet conservé dans cette session."),
+    );
+    return next;
+  }, [roomCode, leaveRoom, setScene, log]);
 
   const submitNewProject = useCallback(async () => {
     const name = cleanProjectName(newProjectName);
@@ -794,55 +912,8 @@ export function App() {
     setCreatingProject(true);
     setNewProjectError("");
     try {
-      // Quitter la room AVANT de remplacer la scène : le nouveau projet ne
-      // doit jamais être diffusé aux autres joueurs de l'ancienne room.
-      const wasInRoom = roomCode;
-      if (wasInRoom || networkRef.current) await leaveRoom();
-      if (playRef.current !== "edit") {
-        editorRef.current?.stopPlay();
-        if (editorRef.current) editorRef.current.physicsStep = null;
-        playSnapshot.current = null;
-        setPlayState("edit");
-        setCenterTab("scene");
-      }
-      const next = newProjectTemplate === "vrchat" ? defaultScene(name) : emptyScene(name);
-      undoStack.current = [];
-      redoStack.current = [];
-      preDragRef.current = null;
-      setHistoryTick((t) => t + 1);
-      velocities.current.clear();
-      knownSceneVersion.current = 0;
-      lastDcSceneAt.current = 0;
-      applyingRemoteUntil.current = 0;
-      setScene(next);
-      setSelectedId(null);
-      setExpanded(new Set());
-      setRenamingId(null);
-      setHierSearch("");
-      setContextMenu(null);
-      setOpenMenu(null);
-      setProjectFolder("Assets");
-      // Nouveau projet = nouveau monde VRChat : l'ancien Blueprint ID ne doit
-      // pas suivre. Les prefabs personnels sont des assets réutilisables :
-      // ils sont conservés.
-      setBlueprintId("");
-      blueprintRef.current = "";
-      if (hydratedRef.current && isOwnerRef.current === true) {
-        const res = await api.saveProject({
-          sceneJson: JSON.stringify(next),
-          prefabsJson: JSON.stringify(prefabsRef.current),
-          blueprintId: "",
-        });
-        if (!res.ok) log(`Nouveau projet créé, mais sauvegarde workspace refusée : ${res.error ?? "erreur inconnue"}`, "warning");
-      }
+      await createNewProject(name, newProjectTemplate);
       setNewProjectOpen(false);
-      setNotice(`Nouveau projet créé : ${name}`);
-      log(
-        `Nouveau projet « ${name} » créé (modèle ${newProjectTemplate === "vrchat" ? "Map VRChat" : "Vide"}, ${next.objects.length} GameObjects). `
-        + `Sélection, historique undo/redo et Blueprint ID réinitialisés ; ${prefabsRef.current.length} prefab(s) personnel(s) conservé(s).`
-        + (wasInRoom ? ` Room ${wasInRoom} quittée avant le remplacement.` : "")
-        + (isOwnerRef.current === true ? " Projet sauvegardé dans l'espace." : " Session invité : projet conservé dans cette session."),
-      );
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       setNewProjectError(`Création impossible : ${msg}`);
@@ -850,17 +921,1425 @@ export function App() {
     } finally {
       setCreatingProject(false);
     }
-  }, [newProjectName, newProjectStep, newProjectTemplate, roomCode, leaveRoom, setScene, log]);
+  }, [newProjectName, newProjectStep, newProjectTemplate, createNewProject, log]);
 
-  const toggleMic = useCallback(async () => {
+  const setMicEnabled = useCallback(async (enabled: boolean) => {
     const net = networkRef.current;
-    if (!net) { setNotice("Rejoins une room pour activer le vocal."); return; }
-    const ok = await net.setMic(!micOn);
-    if (ok) {
-      setMicOn(!micOn);
-      log(!micOn ? "Micro activé : vocal P2P client-à-client." : "Micro coupé.");
+    if (!net) {
+      setNotice("Rejoins une room pour activer le vocal.");
+      return { ok: false, error: "Rejoins une room pour activer le vocal (create_room ou join_room)." };
     }
-  }, [micOn, log]);
+    const ok = await net.setMic(enabled);
+    if (ok) {
+      setMicOn(enabled);
+      log(enabled ? "Micro activé : vocal P2P client-à-client." : "Micro coupé.");
+      return { ok: true, error: null };
+    }
+    return { ok: false, error: enabled ? "Micro refusé par le navigateur (permission ou aucun périphérique)." : "Impossible de couper le micro." };
+  }, [log]);
+
+  const toggleMic = useCallback(async () => { await setMicEnabled(!micOn); }, [micOn, setMicEnabled]);
+
+  // ---- Prefabs (mêmes fonctions pour le menu Assets, le panneau Project
+  // et les outils WebMCP) ----
+  const persistPrefabs = useCallback((next: Prefab[]) => {
+    setPrefabs(next);
+    prefabsRef.current = next;
+    if (hydratedRef.current && isOwnerRef.current === true) {
+      void api.saveProject({ prefabsJson: JSON.stringify(next) }).catch(() => undefined);
+    }
+  }, []);
+
+  const createPrefabFromObject = useCallback((obj: GameObjectData) => {
+    const next = [...prefabsRef.current.filter((p) => p.name !== obj.name), { name: obj.name, data: structuredClone(obj) }];
+    persistPrefabs(next);
+    log(`Prefab créé : Assets/Prefabs/${obj.name}.prefab${isOwnerRef.current === true ? " (sauvegardé dans l'espace)" : " (session invité : non persisté)"}`);
+    setBottomTab("project"); setProjectFolder("Prefabs");
+    return obj.name;
+  }, [persistPrefabs, log]);
+
+  const instantiatePrefab = useCallback((name: string, parentId: string | null = null, pos?: Vec3) => {
+    const prefab = prefabsRef.current.find((p) => p.name === name);
+    if (!prefab) return null;
+    const inst = { ...structuredClone(prefab.data), id: newId(), parentId };
+    if (pos) inst.pos = pos;
+    mutate((s) => ({ ...s, objects: [...s.objects, inst] }));
+    setSelectedId(inst.id);
+    log(`Prefab instancié : ${inst.name}.`);
+    return inst;
+  }, [mutate, log]);
+
+  const deletePrefab = useCallback((name: string) => {
+    if (!prefabsRef.current.some((p) => p.name === name)) return false;
+    persistPrefabs(prefabsRef.current.filter((p) => p.name !== name));
+    log(`Prefab supprimé : Assets/Prefabs/${name}.prefab.`);
+    return true;
+  }, [persistPrefabs, log]);
+
+  // ---- Scripts TypeScript -> Udon# / Udon# direct (onglet Scripts) ----
+  // Les scripts vivent dans la scène : sauvegarde workspace, undo et
+  // synchronisation room les transportent comme les objets.
+  const createScript = useCallback((language: ScriptLanguage, rawName?: string, source?: string) => {
+    const existing = sceneRef.current.scripts ?? [];
+    let name = cleanScriptName(rawName ?? "") || (language === "typescript" ? "NouveauScript" : "NouveauScriptDirect");
+    let n = 1;
+    const base = name;
+    while (existing.some((sc) => sc.name === name)) { n += 1; name = `${base}${n}`; }
+    const template = language === "typescript" ? TS_TEMPLATE : CS_TEMPLATE;
+    const finalSource = source ?? template
+      .replace(/InteractExampleDirect/g, name)
+      .replace(/InteractExample/g, name);
+    const script: ScriptAsset = { id: newId(), name, language, source: finalSource };
+    mutate((sc) => ({ ...sc, scripts: [...(sc.scripts ?? []), script] }));
+    setSelectedScriptId(script.id);
+    setShowBottom(true);
+    setBottomTab("scripts");
+    log(`Script créé : Assets/Scripts/${name}.${language === "typescript" ? "ts (converti en Udon# à l'export)" : "cs (Udon# direct, exporté tel quel)"}.`);
+    return script;
+  }, [mutate, log]);
+
+  const renameScript = useCallback((id: string, rawName: string) => {
+    const script = (sceneRef.current.scripts ?? []).find((sc) => sc.id === id);
+    if (!script) return null;
+    const name = cleanScriptName(rawName);
+    if (!name) return null;
+    if ((sceneRef.current.scripts ?? []).some((sc) => sc.id !== id && sc.name === name)) return null;
+    const source = script.source
+      .replace(new RegExp(`(export\\s+class\\s+)${script.name}\\b`), `$1${name}`)
+      .replace(new RegExp(`(class\\s+)${script.name}\\b`), `$1${name}`);
+    mutate((sc) => ({
+      ...sc,
+      scripts: (sc.scripts ?? []).map((x) => (x.id === id ? { ...x, name, source } : x)),
+    }));
+    log(`Script renommé : ${script.name} -> ${name} (classe renommée dans la source).`);
+    return name;
+  }, [mutate, log]);
+
+  const deleteScript = useCallback((id: string) => {
+    const script = (sceneRef.current.scripts ?? []).find((sc) => sc.id === id);
+    if (!script) return false;
+    mutate((sc) => ({
+      ...sc,
+      scripts: (sc.scripts ?? []).filter((x) => x.id !== id),
+      objects: sc.objects.map((o) => (o.scriptId === id ? { ...o, scriptId: null } : o)),
+    }));
+    if (selectedScriptId === id) setSelectedScriptId(null);
+    log(`Script supprimé : ${script.name}.${script.language === "typescript" ? "ts" : "cs"} (détaché des objets qui l'utilisaient).`);
+    return true;
+  }, [mutate, log, selectedScriptId]);
+
+  const updateScriptSource = useCallback((id: string, source: string, undo = false) => {
+    mutate((sc) => ({
+      ...sc,
+      scripts: (sc.scripts ?? []).map((x) => (x.id === id ? { ...x, source } : x)),
+    }), undo);
+  }, [mutate]);
+
+  const attachScript = useCallback((objectId: string, scriptId: string | null) => {
+    const obj = sceneRef.current.objects.find((o) => o.id === objectId);
+    if (!obj) return false;
+    const script = scriptId ? (sceneRef.current.scripts ?? []).find((sc) => sc.id === scriptId) : null;
+    if (scriptId && !script) return false;
+    updateObject(objectId, {
+      scriptId,
+      vrc: { ...obj.vrc, udonBehaviour: scriptId ? true : obj.vrc.udonBehaviour },
+    });
+    log(script
+      ? `Script ${script.name}.${script.language === "typescript" ? "ts" : "cs"} attaché à ${obj.name} (Udon Behaviour).`
+      : `Script détaché de ${obj.name}.`);
+    return true;
+  }, [updateObject, log]);
+
+  // ---- Outils WebMCP : tout ce qui se fait à la main, en outils structurés ----
+  // Chaque outil appelle les mêmes fonctions que l'UI (menus, Hierarchy,
+  // Inspector, Play, rooms, prefabs, export) : undo, diffusion multi,
+  // sauvegarde et validations s'appliquent à l'identique. Sans l'API
+  // WebMCP du navigateur, rien n'est enregistré et l'éditeur est inchangé
+  // (un log Console discret l'indique, liste dans Help > Outils WebMCP).
+  // Jamais exposés : identifiants/mot de passe TURN (ni lecture ni écriture).
+  const wm = {
+    scene, selectedId, tool, snapOn, snapInc, playState, centerTab, bottomTab,
+    showHierarchy, showInspector, showBottom, platform, blueprintId, prefabs,
+    pseudo, playerColor, relayUrl, standalone, isOwner, roomCode, signalingMode,
+    players, micOn, voicePeers, logs, turnConfigured: Boolean(turnUrl.trim()),
+    undoDepth: undoStack.current.length, redoDepth: redoStack.current.length,
+    createObject, deleteObject, duplicateObject, updateObject, mutate, setScene,
+    setSelectedId, undo, redo, saveLocal, buildVRChat, importSceneText,
+    togglePlay, togglePause, stepOnce, setTool, setSnapOn, setSnapInc,
+    enterRoom, leaveRoom, setMicEnabled, createNewProject,
+    createPrefabFromObject, instantiatePrefab, deletePrefab, enterVR,
+    createScript, renameScript, deleteScript, updateScriptSource, attachScript,
+    setSelectedScriptId,
+    setPseudo, setPlayerColor, setRelayUrl, setBlueprintId, setPlatform,
+    setCenterTab, setBottomTab, setShowHierarchy, setShowInspector, setShowBottom,
+    setProjectFolder, setHierSearch, setLogs, setHelpOpen, setSettingsOpen,
+    setVrHelpOpen, openNewProject, log,
+    editor: () => editorRef.current,
+    selfPeerId: () => networkRef.current?.peerId ?? null,
+  };
+  const wmRef = useRef(wm);
+  wmRef.current = wm;
+  const webMcpRegisteredRef = useRef(false);
+
+  const webMcpTools = useMemo<WebMcpTool[]>(() => {
+    type Args = Record<string, unknown>;
+    const A = () => wmRef.current;
+    const KINDS: Kind[] = [
+      "empty", "cube", "sphere", "capsule", "cylinder", "plane", "quad",
+      "dirLight", "pointLight", "spotLight", "camera", "spawn",
+      "mirror", "video", "portal", "pedestal", "chair",
+    ];
+    const objProp = {
+      type: "string",
+      description: "GameObject visé : son id (voir list_objects) ou son nom exact. Omis = objet sélectionné dans l'éditeur.",
+    };
+    const vec3Prop = (desc: string) => ({
+      type: "array", items: { type: "number" }, minItems: 3, maxItems: 3, description: desc,
+    });
+    const schema = (properties: Record<string, unknown>, required: string[] = []) => ({
+      type: "object", properties, required, additionalProperties: false,
+    });
+    const fail = (msg: string): never => { throw new Error(msg); };
+    const asString = (args: Args, key: string): string | undefined => {
+      const v = args[key];
+      if (v === undefined) return undefined;
+      if (typeof v !== "string") fail(`Paramètre « ${key} » : une chaîne de caractères est attendue.`);
+      return v as string;
+    };
+    const reqString = (args: Args, key: string): string => {
+      const v = asString(args, key);
+      if (v === undefined || !v.trim()) fail(`Paramètre « ${key} » manquant ou vide.`);
+      return (v as string).trim();
+    };
+    const asBool = (args: Args, key: string): boolean | undefined => {
+      const v = args[key];
+      if (v === undefined) return undefined;
+      if (typeof v !== "boolean") fail(`Paramètre « ${key} » : un booléen (true/false) est attendu.`);
+      return v as boolean;
+    };
+    const reqBool = (args: Args, key: string): boolean => {
+      const v = asBool(args, key);
+      if (v === undefined) fail(`Paramètre « ${key} » manquant (true ou false).`);
+      return v as boolean;
+    };
+    const asNum = (args: Args, key: string): number | undefined => {
+      const v = args[key];
+      if (v === undefined) return undefined;
+      if (typeof v !== "number" || !Number.isFinite(v)) fail(`Paramètre « ${key} » : un nombre fini est attendu.`);
+      return v as number;
+    };
+    const asVec3 = (args: Args, key: string): Vec3 | undefined => {
+      const v = args[key];
+      if (v === undefined) return undefined;
+      if (!Array.isArray(v) || v.length !== 3 || v.some((n) => typeof n !== "number" || !Number.isFinite(n))) {
+        fail(`Paramètre « ${key} » : un vecteur [x, y, z] de 3 nombres finis est attendu.`);
+      }
+      return v as Vec3;
+    };
+    const asEnum = <T extends string>(args: Args, key: string, values: readonly T[]): T | undefined => {
+      const v = asString(args, key);
+      if (v === undefined) return undefined;
+      if (!values.includes(v as T)) fail(`Paramètre « ${key} » : valeur « ${v} » inconnue. Valeurs possibles : ${values.join(", ")}.`);
+      return v as T;
+    };
+    const reqEnum = <T extends string>(args: Args, key: string, values: readonly T[]): T => {
+      const v = asEnum(args, key, values);
+      if (v === undefined) fail(`Paramètre « ${key} » manquant. Valeurs possibles : ${values.join(", ")}.`);
+      return v as T;
+    };
+    const asColor = (args: Args, key: string): string | undefined => {
+      const v = asString(args, key);
+      if (v === undefined) return undefined;
+      if (!/^#[0-9a-fA-F]{6}$/.test(v.trim())) fail(`Paramètre « ${key} » : une couleur hexadécimale #rrggbb est attendue (reçu « ${v} »).`);
+      return v.trim().toLowerCase();
+    };
+    // Résout un GameObject par id ou nom exact ; sans référence, la sélection.
+    const resolveObject = (args: Args, key = "object"): GameObjectData => {
+      const ref = asString(args, key)?.trim();
+      const objects = A().scene.objects;
+      if (!ref) {
+        const sel = objects.find((o) => o.id === A().selectedId);
+        if (!sel) fail("Aucun objet visé : passe le paramètre « object » (id ou nom exact, voir list_objects) ou sélectionne d'abord un objet (select_object).");
+        return sel as GameObjectData;
+      }
+      const byId = objects.find((o) => o.id === ref);
+      if (byId) return byId;
+      const byName = objects.filter((o) => o.name === ref);
+      if (byName.length === 1) return byName[0] as GameObjectData;
+      if (byName.length > 1) {
+        fail(`Nom « ${ref} » ambigu : ${byName.length} objets le portent (${byName.map((o) => o.id).join(", ")}). Utilise l'id.`);
+      }
+      fail(`Objet introuvable : « ${ref} » (ni id ni nom exact dans la scène « ${A().scene.name} »). Voir list_objects.`);
+      throw new Error("inatteignable");
+    };
+    const summary = (o: GameObjectData) => ({
+      id: o.id, name: o.name, kind: o.kind, kindLabel: kindLabel(o.kind),
+      parentId: o.parentId, active: o.active, pos: o.pos, rot: o.rot, scale: o.scale,
+    });
+    const roomState = () => {
+      const a = A();
+      return {
+        inRoom: Boolean(a.roomCode), code: a.roomCode, signaling: a.signalingMode,
+        pseudo: a.pseudo, micOn: a.micOn,
+        players: a.players.map((p) => ({
+          id: p.id, pseudo: p.pseudo, color: p.color, mic: p.mic,
+          voiceConnected: a.voicePeers.has(p.id), self: a.selfPeerId() === p.id,
+        })),
+        maxPlayers: 8,
+      };
+    };
+    const editorState = () => {
+      const a = A();
+      const sel = a.scene.objects.find((o) => o.id === a.selectedId) ?? null;
+      return {
+        project: a.scene.name, sceneName: a.scene.name,
+        objectCount: a.scene.objects.length,
+        selection: sel ? summary(sel) : null,
+        tool: a.tool, snap: { enabled: a.snapOn, increment: a.snapInc },
+        playState: a.playState, centerTab: a.centerTab, bottomTab: a.bottomTab,
+        panels: { hierarchy: a.showHierarchy, inspector: a.showInspector, bottom: a.showBottom },
+        platform: a.platform, blueprintId: a.blueprintId,
+        isOwner: a.isOwner, standalone: a.standalone,
+        undoDepth: a.undoDepth, redoDepth: a.redoDepth,
+        prefabCount: a.prefabs.length,
+        room: roomState(),
+        unityReference: UNITY_REFERENCE_LABEL,
+      };
+    };
+
+    const tools: WebMcpTool[] = [
+      // ---------- Lecture ----------
+      {
+        name: "get_editor_state",
+        description: "État complet de l'éditeur : projet/scène, nombre d'objets, sélection, outil actif, snap, Play/Pause, onglets et panneaux, plateforme VRChat, Blueprint ID, propriétaire/invité, historique undo/redo, prefabs et room (code, joueurs, micro).",
+        inputSchema: schema({}),
+        annotations: { readOnly: true },
+        execute: () => toolOk({ state: editorState() }),
+      },
+      {
+        name: "list_objects",
+        description: "Hiérarchie complète de la scène : chaque GameObject avec id, nom, type, parent, actif, position/rotation/échelle. Les id servent de référence aux autres outils.",
+        inputSchema: schema({}),
+        annotations: { readOnly: true },
+        execute: () => toolOk({
+          sceneName: A().scene.name,
+          objects: A().scene.objects.map(summary),
+        }),
+      },
+      {
+        name: "get_object",
+        description: "Détail complet d'un GameObject (comme l'Inspector) : Transform, matériau, collider, rigidbody, lumière/caméra et tous les composants VRChat avec leurs réglages.",
+        inputSchema: schema({ object: objProp }),
+        annotations: { readOnly: true },
+        execute: (args) => toolOk({ object: resolveObject(args) }),
+      },
+      {
+        name: "validate_vrchat",
+        description: "Validations VRChat de la map (spawn, Scene Descriptor, colliders, pickups, miroirs, budgets) et budgets performance estimés avec rang PC/Quest, comme l'onglet VRChat SDK.",
+        inputSchema: schema({
+          platform: { type: "string", enum: ["pc", "quest"], description: "Plateforme cible (défaut : celle de l'onglet VRChat SDK)." },
+        }),
+        annotations: { readOnly: true },
+        execute: (args) => {
+          const platform = asEnum(args, "platform", ["pc", "quest"] as const) ?? A().platform;
+          const issues = validateVRChat(A().scene, platform);
+          return toolOk({
+            platform, issues, budgets: vrcBudgets(A().scene),
+            errorCount: issues.filter((i) => i.level === "error").length,
+          });
+        },
+      },
+      {
+        name: "list_prefabs",
+        description: "Liste des prefabs personnels (Assets/Prefabs) avec le type et le nom de l'objet source.",
+        inputSchema: schema({}),
+        annotations: { readOnly: true },
+        execute: () => toolOk({
+          prefabs: A().prefabs.map((p) => ({ name: p.name, kind: p.data.kind, kindLabel: kindLabel(p.data.kind) })),
+        }),
+      },
+      {
+        name: "list_materials",
+        description: "Matériaux utilisés dans la scène (Assets/Materials) : nom du .mat, couleur, roughness, metalness et objets qui l'utilisent.",
+        inputSchema: schema({}),
+        annotations: { readOnly: true },
+        execute: () => {
+          const map = new Map<string, { name: string; color: string; roughness: number; metalness: number; usedBy: string[] }>();
+          for (const o of A().scene.objects) {
+            if (!isMeshKind(o.kind)) continue;
+            const name = materialName(o);
+            const entry = map.get(name) ?? { name: `${name}.mat`, color: o.color, roughness: o.roughness, metalness: o.metalness, usedBy: [] };
+            entry.usedBy.push(o.name);
+            map.set(name, entry);
+          }
+          return toolOk({ materials: [...map.values()] });
+        },
+      },
+      {
+        name: "get_preferences",
+        description: "Préférences non secrètes : pseudo, couleur d'avatar, URL du relais WebSocket, mode auto-hébergé, propriétaire/invité, plateforme, Blueprint ID, et si un serveur TURN est configuré (jamais ses identifiants ni son mot de passe).",
+        inputSchema: schema({}),
+        annotations: { readOnly: true },
+        execute: () => {
+          const a = A();
+          return toolOk({
+            preferences: {
+              pseudo: a.pseudo, playerColor: a.playerColor, relayUrl: a.relayUrl,
+              standalone: a.standalone, isOwner: a.isOwner, platform: a.platform,
+              blueprintId: a.blueprintId, turnConfigured: a.turnConfigured,
+            },
+          });
+        },
+      },
+      {
+        name: "get_room_state",
+        description: "État multi-joueurs : room rejointe ou non, code, signalisation, joueurs présents (pseudo, couleur, micro, vocal P2P connecté), micro local.",
+        inputSchema: schema({}),
+        annotations: { readOnly: true },
+        execute: () => toolOk({ room: roomState() }),
+      },
+      {
+        name: "get_console_logs",
+        description: "Derniers messages de la Console de l'éditeur (log/warning/error), comme l'onglet Console.",
+        inputSchema: schema({
+          limit: { type: "integer", minimum: 1, maximum: 300, description: "Nombre de messages (défaut 50, les plus récents)." },
+          type: { type: "string", enum: ["log", "warning", "error"], description: "Ne garder que ce type." },
+        }),
+        annotations: { readOnly: true },
+        execute: (args) => {
+          const limit = Math.min(300, Math.max(1, Math.floor(asNum(args, "limit") ?? 50)));
+          const type = asEnum(args, "type", ["log", "warning", "error"] as const);
+          const logs = A().logs.filter((l) => !type || l.type === type).slice(-limit);
+          return toolOk({ logs });
+        },
+      },
+
+      // ---------- Objets ----------
+      {
+        name: "create_object",
+        description: "Crée un GameObject comme le menu GameObject : Empty, primitives 3D (cube, sphere, capsule, cylinder, plane, quad), lumières (dirLight, pointLight, spotLight), camera, et objets VRChat (spawn + Scene Descriptor, mirror, video ProTV, portal, pedestal, chair Station). L'objet créé devient la sélection.",
+        inputSchema: schema({
+          kind: { type: "string", enum: KINDS, description: "Type d'objet à créer." },
+          name: { type: "string", description: "Nom personnalisé (défaut : nom Unity du type, numéroté si déjà pris)." },
+          parent: { type: "string", description: "Parent : id ou nom exact (défaut : racine de la scène)." },
+          position: vec3Prop("Position [x, y, z] en mètres (défaut : position Unity du type)."),
+          rotation: vec3Prop("Rotation [x, y, z] en degrés."),
+          scale: vec3Prop("Échelle [x, y, z]."),
+        }, ["kind"]),
+        execute: (args) => {
+          const kind = reqEnum(args, "kind", KINDS);
+          const parent = args.parent !== undefined ? resolveObject(args, "parent") : null;
+          const obj = A().createObject(kind, parent?.id ?? null, asVec3(args, "position"), asString(args, "name"));
+          const rotation = asVec3(args, "rotation");
+          const scale = asVec3(args, "scale");
+          if (rotation || scale) {
+            A().updateObject(obj.id, { ...(rotation ? { rot: rotation } : {}), ...(scale ? { scale } : {}) }, false);
+          }
+          const created = A().scene.objects.find((o) => o.id === obj.id) ?? obj;
+          return toolOk({ object: summary(created) });
+        },
+      },
+      {
+        name: "delete_object",
+        description: "Supprime un GameObject et tous ses enfants (comme Suppr dans la Hierarchy). Annulable par undo.",
+        inputSchema: schema({ object: objProp }),
+        annotations: { consequential: true },
+        execute: (args) => {
+          const obj = resolveObject(args);
+          const res = A().deleteObject(obj.id);
+          return toolOk({ deleted: res.deleted, name: res.name });
+        },
+      },
+      {
+        name: "duplicate_object",
+        description: "Duplique un GameObject et son sous-arbre (comme Ctrl+D), décalé de +0,6 m en X sauf si une position est fournie. La copie devient la sélection.",
+        inputSchema: schema({
+          object: objProp,
+          position: vec3Prop("Position [x, y, z] de la copie (défaut : original + 0,6 m en X)."),
+        }),
+        execute: (args) => {
+          const obj = resolveObject(args);
+          const copy = A().duplicateObject(obj.id);
+          if (!copy) fail(`Duplication impossible pour « ${obj.name} ».`);
+          const position = asVec3(args, "position");
+          if (position && copy) A().updateObject(copy.id, { pos: position }, false);
+          const created = A().scene.objects.find((o) => o.id === copy?.id) ?? copy;
+          return toolOk({ object: created ? summary(created) : null });
+        },
+      },
+      {
+        name: "rename_object",
+        description: "Renomme un GameObject (comme F2 dans la Hierarchy ou le champ nom de l'Inspector).",
+        inputSchema: schema({ object: objProp, name: { type: "string", description: "Nouveau nom." } }, ["name"]),
+        execute: (args) => {
+          const obj = resolveObject(args);
+          const name = reqString(args, "name");
+          A().updateObject(obj.id, { name });
+          return toolOk({ object: { ...summary(obj), name } });
+        },
+      },
+      {
+        name: "set_parent",
+        description: "Reparente un GameObject (comme Set Parent / le champ Parent de l'Inspector). parent=null pour le remettre à la racine. Refuse un parent qui est l'objet lui-même ou un de ses descendants.",
+        inputSchema: schema({
+          object: objProp,
+          parent: { type: ["string", "null"], description: "Nouveau parent : id, nom exact, ou null pour la racine." },
+        }, ["parent"]),
+        execute: (args) => {
+          const obj = resolveObject(args);
+          if (args.parent === null) {
+            A().updateObject(obj.id, { parentId: null });
+            return toolOk({ object: { ...summary(obj), parentId: null } });
+          }
+          const parent = resolveObject(args, "parent");
+          const forbidden = new Set([obj.id, ...descendants(A().scene, obj.id)]);
+          if (forbidden.has(parent.id)) {
+            fail(`Parent refusé : « ${parent.name} » est « ${obj.name} » lui-même ou un de ses descendants (boucle dans la hiérarchie).`);
+          }
+          A().updateObject(obj.id, { parentId: parent.id });
+          return toolOk({ object: { ...summary(obj), parentId: parent.id } });
+        },
+      },
+      {
+        name: "set_object_active",
+        description: "Active ou désactive un GameObject (case de l'Inspector / œil de la Hierarchy). Un objet inactif n'est ni rendu, ni compté dans les budgets VRChat.",
+        inputSchema: schema({ object: objProp, active: { type: "boolean", description: "true = actif, false = inactif." } }, ["active"]),
+        execute: (args) => {
+          const obj = resolveObject(args);
+          const active = reqBool(args, "active");
+          A().updateObject(obj.id, { active });
+          return toolOk({ object: { ...summary(obj), active } });
+        },
+      },
+      {
+        name: "set_tag_layer",
+        description: "Règle le Tag et/ou le Layer d'un GameObject (menus de l'Inspector, tags et layers Unity/VRChat réels de l'éditeur).",
+        inputSchema: schema({
+          object: objProp,
+          tag: { type: "string", enum: TAGS, description: "Tag Unity." },
+          layer: { type: "string", enum: LAYERS, description: "Layer Unity/VRChat (Player, Pickup, MirrorReflection, Walkthrough…)." },
+        }),
+        execute: (args) => {
+          const obj = resolveObject(args);
+          const tag = asEnum(args, "tag", TAGS);
+          const layer = asEnum(args, "layer", LAYERS);
+          if (!tag && !layer) fail("Fournis au moins « tag » ou « layer ».");
+          A().updateObject(obj.id, { ...(tag ? { tag } : {}), ...(layer ? { layer } : {}) });
+          return toolOk({ object: { id: obj.id, name: obj.name, tag: tag ?? obj.tag, layer: layer ?? obj.layer } });
+        },
+      },
+
+      // ---------- Transform & caméra ----------
+      {
+        name: "set_transform",
+        description: "Règle le Transform absolu d'un objet (champs Position/Rotation/Scale de l'Inspector) : position en mètres, rotation en degrés, échelle. Chaque champ est optionnel.",
+        inputSchema: schema({
+          object: objProp,
+          position: vec3Prop("Position absolue [x, y, z] en mètres."),
+          rotation: vec3Prop("Rotation absolue [x, y, z] en degrés."),
+          scale: vec3Prop("Échelle absolue [x, y, z]."),
+        }),
+        execute: (args) => {
+          const obj = resolveObject(args);
+          const pos = asVec3(args, "position");
+          const rot = asVec3(args, "rotation");
+          const scale = asVec3(args, "scale");
+          if (!pos && !rot && !scale) fail("Fournis au moins « position », « rotation » ou « scale ».");
+          A().updateObject(obj.id, { ...(pos ? { pos } : {}), ...(rot ? { rot } : {}), ...(scale ? { scale } : {}) });
+          return toolOk({ object: { ...summary(obj), pos: pos ?? obj.pos, rot: rot ?? obj.rot, scale: scale ?? obj.scale } });
+        },
+      },
+      {
+        name: "move_object",
+        description: "Déplace un objet relativement à sa position actuelle (delta en mètres), comme un glisser avec l'outil Move.",
+        inputSchema: schema({ object: objProp, delta: vec3Prop("Déplacement relatif [dx, dy, dz] en mètres.") }, ["delta"]),
+        execute: (args) => {
+          const obj = resolveObject(args);
+          const d = asVec3(args, "delta") as Vec3;
+          const pos: Vec3 = [obj.pos[0] + d[0], obj.pos[1] + d[1], obj.pos[2] + d[2]];
+          A().updateObject(obj.id, { pos });
+          return toolOk({ object: { ...summary(obj), pos } });
+        },
+      },
+      {
+        name: "rotate_object",
+        description: "Tourne un objet relativement à sa rotation actuelle (delta en degrés, ordre XYZ comme l'Inspector).",
+        inputSchema: schema({ object: objProp, delta: vec3Prop("Rotation relative [dx, dy, dz] en degrés.") }, ["delta"]),
+        execute: (args) => {
+          const obj = resolveObject(args);
+          const d = asVec3(args, "delta") as Vec3;
+          const rot: Vec3 = [obj.rot[0] + d[0], obj.rot[1] + d[1], obj.rot[2] + d[2]];
+          A().updateObject(obj.id, { rot });
+          return toolOk({ object: { ...summary(obj), rot } });
+        },
+      },
+      {
+        name: "scale_object",
+        description: "Multiplie l'échelle d'un objet par un facteur (nombre unique = uniforme, ou [fx, fy, fz] par axe), comme l'outil Scale.",
+        inputSchema: schema({
+          object: objProp,
+          factor: {
+            description: "Facteur multiplicatif : nombre (uniforme) ou [fx, fy, fz].",
+            anyOf: [{ type: "number" }, vec3Prop("Facteurs par axe [fx, fy, fz].")],
+          },
+        }, ["factor"]),
+        execute: (args) => {
+          const obj = resolveObject(args);
+          const raw = args.factor;
+          const f: Vec3 = typeof raw === "number" && Number.isFinite(raw)
+            ? [raw, raw, raw]
+            : (asVec3(args, "factor") as Vec3);
+          if (f.some((v) => v === 0)) fail("Facteur 0 refusé : l'objet deviendrait invisible et impossible à resélectionner à la main.");
+          const scale: Vec3 = [obj.scale[0] * f[0], obj.scale[1] * f[1], obj.scale[2] * f[2]];
+          A().updateObject(obj.id, { scale });
+          return toolOk({ object: { ...summary(obj), scale } });
+        },
+      },
+      {
+        name: "reset_transform",
+        description: "Réinitialise le Transform d'un objet (menu ⋮ > Reset de l'Inspector) : position 0,0,0, rotation 0, échelle 1.",
+        inputSchema: schema({ object: objProp }),
+        execute: (args) => {
+          const obj = resolveObject(args);
+          A().updateObject(obj.id, { pos: [0, 0, 0], rot: [0, 0, 0], scale: [1, 1, 1] });
+          return toolOk({ object: { ...summary(obj), pos: [0, 0, 0], rot: [0, 0, 0], scale: [1, 1, 1] } });
+        },
+      },
+      {
+        name: "focus_object",
+        description: "Cadre la caméra de la vue Scene sur un objet (touche F avec une sélection).",
+        inputSchema: schema({ object: objProp }),
+        execute: (args) => {
+          const obj = resolveObject(args);
+          A().setSelectedId(obj.id);
+          A().editor()?.focusOn(obj.id);
+          return toolOk({ focused: summary(obj) });
+        },
+      },
+      {
+        name: "frame_all",
+        description: "Cadre la caméra de la vue Scene sur toute la map (touche F sans sélection).",
+        inputSchema: schema({}),
+        execute: () => {
+          A().editor()?.frameAll();
+          return toolOk({ framed: A().scene.name, objectCount: A().scene.objects.length });
+        },
+      },
+      {
+        name: "zoom_camera",
+        description: "Zoome la vue Scene sans molette (boutons +/−) : factor < 1 zoome avant (0.92 = un cran +), factor > 1 zoome arrière (1.09 = un cran −).",
+        inputSchema: schema({
+          factor: { type: "number", exclusiveMinimum: 0, description: "Facteur de zoom (0.92 avant, 1.09 arrière)." },
+        }, ["factor"]),
+        execute: (args) => {
+          const factor = asNum(args, "factor");
+          if (factor === undefined || factor <= 0) fail("Paramètre « factor » : un nombre strictement positif est attendu (0.92 = zoom avant, 1.09 = zoom arrière).");
+          A().editor()?.zoomBy(factor as number);
+          return toolOk({ zoomFactor: factor });
+        },
+      },
+
+      // ---------- Matériaux & composants ----------
+      {
+        name: "set_material",
+        description: "Règle le matériau d'un objet mesh (Mesh Renderer de l'Inspector) : couleur #rrggbb, roughness et metalness entre 0 et 1. Le nom du .mat exporté en découle.",
+        inputSchema: schema({
+          object: objProp,
+          color: { type: "string", pattern: "^#[0-9a-fA-F]{6}$", description: "Couleur hexadécimale #rrggbb." },
+          roughness: { type: "number", minimum: 0, maximum: 1, description: "Rugosité 0 (miroir) à 1 (mat)." },
+          metalness: { type: "number", minimum: 0, maximum: 1, description: "Métallicité 0 à 1." },
+        }),
+        execute: (args) => {
+          const obj = resolveObject(args);
+          if (!isMeshKind(obj.kind)) fail(`« ${obj.name} » (${kindLabel(obj.kind)}) n'a pas de Mesh Renderer : pas de matériau à régler.`);
+          const color = asColor(args, "color");
+          const roughness = asNum(args, "roughness");
+          const metalness = asNum(args, "metalness");
+          if (color === undefined && roughness === undefined && metalness === undefined) {
+            fail("Fournis au moins « color », « roughness » ou « metalness ».");
+          }
+          for (const [key, v] of [["roughness", roughness], ["metalness", metalness]] as const) {
+            if (v !== undefined && (v < 0 || v > 1)) fail(`Paramètre « ${key} » : entre 0 et 1 (reçu ${v}).`);
+          }
+          const patch = {
+            ...(color !== undefined ? { color } : {}),
+            ...(roughness !== undefined ? { roughness } : {}),
+            ...(metalness !== undefined ? { metalness } : {}),
+          };
+          A().updateObject(obj.id, patch);
+          const next = { ...obj, ...patch };
+          return toolOk({ object: { id: obj.id, name: obj.name, color: next.color, roughness: next.roughness, metalness: next.metalness, material: `${materialName(next)}.mat` } });
+        },
+      },
+      {
+        name: "set_collider",
+        description: "Règle le Collider d'un objet mesh (Component > Physics / Inspector) : box, sphere, capsule ou none (retrait), et Is Trigger.",
+        inputSchema: schema({
+          object: objProp,
+          type: { type: "string", enum: ["none", "box", "sphere", "capsule"], description: "Type de collider (none = aucun)." },
+          isTrigger: { type: "boolean", description: "Is Trigger (traversable, déclenche les événements)." },
+        }),
+        execute: (args) => {
+          const obj = resolveObject(args);
+          const type = asEnum(args, "type", ["none", "box", "sphere", "capsule"] as const);
+          const isTrigger = asBool(args, "isTrigger");
+          if (type === undefined && isTrigger === undefined) fail("Fournis au moins « type » ou « isTrigger ».");
+          if (type && type !== "none" && !isMeshKind(obj.kind)) {
+            fail(`« ${obj.name} » (${kindLabel(obj.kind)}) n'est pas un mesh : collider impossible, comme dans le menu Component.`);
+          }
+          A().updateObject(obj.id, {
+            ...(type !== undefined ? { collider: type } : {}),
+            ...(isTrigger !== undefined ? { isTrigger } : {}),
+          });
+          return toolOk({ object: { id: obj.id, name: obj.name, collider: type ?? obj.collider, isTrigger: isTrigger ?? obj.isTrigger } });
+        },
+      },
+      {
+        name: "set_rigidbody",
+        description: "Règle le Rigidbody d'un objet (Component > Physics / Inspector) : activation, masse (kg), gravité, kinematic. La physique simplifiée du Play l'utilise.",
+        inputSchema: schema({
+          object: objProp,
+          enabled: { type: "boolean", description: "Rigidbody présent ou retiré." },
+          mass: { type: "number", exclusiveMinimum: 0, description: "Masse en kg." },
+          gravity: { type: "boolean", description: "Use Gravity." },
+          kinematic: { type: "boolean", description: "Is Kinematic." },
+        }),
+        execute: (args) => {
+          const obj = resolveObject(args);
+          const mass = asNum(args, "mass");
+          if (mass !== undefined && mass <= 0) fail(`Paramètre « mass » : strictement positif (reçu ${mass}).`);
+          const rigidbody = {
+            enabled: asBool(args, "enabled") ?? obj.rigidbody.enabled,
+            mass: mass ?? obj.rigidbody.mass,
+            gravity: asBool(args, "gravity") ?? obj.rigidbody.gravity,
+            kinematic: asBool(args, "kinematic") ?? obj.rigidbody.kinematic,
+          };
+          A().updateObject(obj.id, { rigidbody });
+          return toolOk({ object: { id: obj.id, name: obj.name, rigidbody } });
+        },
+      },
+      {
+        name: "set_light",
+        description: "Règle une lumière (Inspector Light) : couleur #rrggbb, intensité, portée (Point/Spot), angle du cône (Spot).",
+        inputSchema: schema({
+          object: objProp,
+          color: { type: "string", pattern: "^#[0-9a-fA-F]{6}$", description: "Couleur de la lumière #rrggbb." },
+          intensity: { type: "number", minimum: 0, description: "Intensité." },
+          range: { type: "number", minimum: 0, description: "Portée en mètres (Point/Spot)." },
+          angle: { type: "number", minimum: 1, maximum: 179, description: "Angle du Spot en degrés." },
+        }),
+        execute: (args) => {
+          const obj = resolveObject(args);
+          if (!isLightKind(obj.kind)) fail(`« ${obj.name} » (${kindLabel(obj.kind)}) n'est pas une lumière. Crée-en une avec create_object (dirLight, pointLight, spotLight).`);
+          const light = {
+            color: asColor(args, "color") ?? obj.light.color,
+            intensity: asNum(args, "intensity") ?? obj.light.intensity,
+            range: asNum(args, "range") ?? obj.light.range,
+            angle: asNum(args, "angle") ?? obj.light.angle,
+          };
+          A().updateObject(obj.id, { light });
+          return toolOk({ object: { id: obj.id, name: obj.name, kind: obj.kind, light } });
+        },
+      },
+      {
+        name: "set_camera_fov",
+        description: "Règle le champ de vision (Field of View, degrés) d'un objet Camera.",
+        inputSchema: schema({
+          object: objProp,
+          fov: { type: "number", minimum: 1, maximum: 179, description: "Field of View en degrés." },
+        }, ["fov"]),
+        execute: (args) => {
+          const obj = resolveObject(args);
+          if (obj.kind !== "camera") fail(`« ${obj.name} » (${kindLabel(obj.kind)}) n'est pas une Camera.`);
+          const fov = asNum(args, "fov") as number;
+          if (fov < 1 || fov > 179) fail(`Paramètre « fov » : entre 1 et 179 degrés (reçu ${fov}).`);
+          A().updateObject(obj.id, { cameraFov: fov });
+          return toolOk({ object: { id: obj.id, name: obj.name, cameraFov: fov } });
+        },
+      },
+      {
+        name: "set_vrc_component",
+        description: "Active/désactive un composant VRChat SDK Worlds sur un objet (menu Component > VRChat SDK Worlds / Add Component) et règle ses champs d'Inspector : sceneDescriptor (capacity, respawnHeight), objectSync, pickup (proximity, orientation Any/Grip/Gun), station, mirror (bascule aussi le layer MirrorReflection à l'activation, comme le menu), videoPlayer (ProTV), portalMarker, audioSource, spatialAudio, avatarPedestal, uiShape, udonBehaviour (placeholder).",
+        inputSchema: schema({
+          object: objProp,
+          component: {
+            type: "string",
+            enum: ["sceneDescriptor", "objectSync", "pickup", "station", "mirror", "videoPlayer", "portalMarker", "audioSource", "spatialAudio", "avatarPedestal", "uiShape", "udonBehaviour"],
+            description: "Composant VRChat visé.",
+          },
+          enabled: { type: "boolean", description: "Activer (true) ou retirer (false) le composant. Omis = régler seulement les champs fournis (et activer si des champs sont fournis)." },
+          capacity: { type: "integer", minimum: 1, description: "Scene Descriptor : capacité du monde." },
+          respawnHeight: { type: "number", description: "Scene Descriptor : hauteur Y de respawn." },
+          proximity: { type: "number", minimum: 0, description: "Pickup : distance de saisie en mètres." },
+          orientation: { type: "string", enum: ["Any", "Grip", "Gun"], description: "Pickup : orientation de saisie." },
+        }, ["component"]),
+        execute: (args) => {
+          const obj = resolveObject(args);
+          const component = reqEnum(args, "component", [
+            "sceneDescriptor", "objectSync", "pickup", "station", "mirror", "videoPlayer",
+            "portalMarker", "audioSource", "spatialAudio", "avatarPedestal", "uiShape", "udonBehaviour",
+          ] as const);
+          const capacity = asNum(args, "capacity");
+          const respawnHeight = asNum(args, "respawnHeight");
+          const proximity = asNum(args, "proximity");
+          const orientation = asEnum(args, "orientation", ["Any", "Grip", "Gun"] as const);
+          const hasSettings = capacity !== undefined || respawnHeight !== undefined || proximity !== undefined || orientation !== undefined;
+          const enabled = asBool(args, "enabled") ?? (hasSettings ? true : undefined);
+          if (enabled === undefined) fail("Fournis « enabled » (true/false) ou un réglage du composant (capacity, respawnHeight, proximity, orientation).");
+          if (component === "sceneDescriptor" && (proximity !== undefined || orientation !== undefined)) {
+            fail("proximity/orientation règlent le Pickup, pas le Scene Descriptor (capacity/respawnHeight).");
+          }
+          if (component === "pickup" && (capacity !== undefined || respawnHeight !== undefined)) {
+            fail("capacity/respawnHeight règlent le Scene Descriptor, pas le Pickup (proximity/orientation).");
+          }
+          if (component !== "sceneDescriptor" && component !== "pickup" && hasSettings) {
+            fail(`Le composant ${component} n'a pas de réglage dans l'Inspector : seul « enabled » s'applique.`);
+          }
+          const vrc = structuredClone(obj.vrc);
+          if (component === "sceneDescriptor") {
+            vrc.sceneDescriptor = {
+              enabled: enabled as boolean,
+              capacity: capacity !== undefined ? Math.max(1, Math.round(capacity)) : vrc.sceneDescriptor.capacity,
+              respawnHeight: respawnHeight ?? vrc.sceneDescriptor.respawnHeight,
+            };
+          } else if (component === "pickup") {
+            vrc.pickup = {
+              enabled: enabled as boolean,
+              proximity: proximity ?? vrc.pickup.proximity,
+              orientation: orientation ?? vrc.pickup.orientation,
+            };
+          } else {
+            vrc[component] = enabled as boolean;
+          }
+          A().updateObject(obj.id, {
+            vrc,
+            ...(component === "mirror" && enabled ? { layer: "MirrorReflection" } : {}),
+          });
+          return toolOk({
+            object: {
+              id: obj.id, name: obj.name, component, enabled,
+              ...(component === "sceneDescriptor" ? { sceneDescriptor: vrc.sceneDescriptor } : {}),
+              ...(component === "pickup" ? { pickup: vrc.pickup } : {}),
+              ...(component === "mirror" && enabled ? { layer: "MirrorReflection" } : {}),
+            },
+          });
+        },
+      },
+
+      // ---------- Projet / scène ----------
+      {
+        name: "new_project",
+        description: "Crée un nouveau projet (File > New Project…) : remplace la scène par le modèle choisi, réinitialise sélection, historique undo/redo et Blueprint ID, conserve les prefabs, quitte la room avant remplacement et sauvegarde dans l'espace si propriétaire. DESTRUCTIF pour le projet courant.",
+        inputSchema: schema({
+          name: { type: "string", description: "Nom du projet (devient le nom de la scène et des fichiers exportés)." },
+          template: { type: "string", enum: ["vrchat", "empty"], description: "vrchat = map VRChat minimale valide ; empty = caméra + lumière seulement. Défaut vrchat." },
+        }, ["name"]),
+        annotations: { consequential: true },
+        execute: async (args) => {
+          const name = reqString(args, "name");
+          const template = asEnum(args, "template", ["vrchat", "empty"] as const) ?? "vrchat";
+          const scene = await A().createNewProject(name, template);
+          return toolOk({ project: scene.name, template, objectCount: scene.objects.length, objects: scene.objects.map(summary) });
+        },
+      },
+      {
+        name: "new_scene",
+        description: "Nouvelle scène (File > New Scene) dans le projet courant : remplace les objets (annulable par undo), sans toucher au Blueprint ID ni aux prefabs.",
+        inputSchema: schema({
+          name: { type: "string", description: "Nom de la scène (défaut SampleScene, ou EmptyScene si template=empty)." },
+          template: { type: "string", enum: ["vrchat", "empty"], description: "vrchat = map minimale valide ; empty = caméra + lumière. Défaut vrchat." },
+        }),
+        annotations: { consequential: true },
+        execute: (args) => {
+          const template = asEnum(args, "template", ["vrchat", "empty"] as const) ?? "vrchat";
+          const rawName = asString(args, "name");
+          const name = rawName ? cleanProjectName(rawName) : (template === "vrchat" ? "SampleScene" : "EmptyScene");
+          if (!name) fail("Nom de scène invalide après nettoyage (caractères interdits dans un nom de fichier retirés).");
+          const scene = template === "vrchat" ? defaultScene(name) : emptyScene(name);
+          A().setScene(scene, { undo: true });
+          A().setSelectedId(null);
+          A().log(`Nouvelle scène ${name} (modèle ${template === "vrchat" ? "Map VRChat" : "Vide"}).`);
+          return toolOk({ sceneName: scene.name, template, objectCount: scene.objects.length });
+        },
+      },
+      {
+        name: "rename_scene",
+        description: "Renomme la scène/le projet courant (le nom sert à l'export VRChat : .unity et zip).",
+        inputSchema: schema({ name: { type: "string", description: "Nouveau nom de scène." } }, ["name"]),
+        execute: (args) => {
+          const name = cleanProjectName(reqString(args, "name"));
+          if (!name) fail("Nom de scène invalide après nettoyage (caractères interdits dans un nom de fichier retirés).");
+          A().mutate((s) => ({ ...s, name }));
+          A().log(`Scène renommée : ${name}.`);
+          return toolOk({ sceneName: name });
+        },
+      },
+      {
+        name: "save_project",
+        description: "Sauvegarde le projet (scène, prefabs, Blueprint ID) dans la base intégrée de l'espace, comme Ctrl+S. Propriétaire uniquement ; en session invité, renvoie l'explication et les alternatives (export, room).",
+        inputSchema: schema({}),
+        annotations: { consequential: true },
+        execute: async () => {
+          const res = await A().saveLocal();
+          if (!res.ok) fail(res.error ?? "Sauvegarde refusée.");
+          return toolOk({ saved: A().scene.name });
+        },
+      },
+      {
+        name: "export_scene_json",
+        description: "Exporte la scène en JSON réimportable (File > Save As…) : le JSON complet est renvoyé dans sceneJson ; download=true déclenche aussi le téléchargement du fichier .scene.json comme le menu.",
+        inputSchema: schema({
+          download: { type: "boolean", description: "Télécharger aussi le fichier (défaut false : seul le JSON renvoyé compte)." },
+        }),
+        annotations: { consequential: true },
+        execute: (args) => {
+          const sceneJson = JSON.stringify(A().scene, null, 2);
+          const filename = `${A().scene.name}.scene.json`;
+          if (asBool(args, "download")) {
+            downloadBlob(new Blob([sceneJson], { type: "application/json" }), filename);
+          }
+          A().log("Scène exportée en JSON (réimportable ici) via WebMCP.");
+          return toolOk({ filename, sceneName: A().scene.name, objectCount: A().scene.objects.length, sceneJson });
+        },
+      },
+      {
+        name: "export_vrchat_zip",
+        description: "Builder pour VRChat : génère le zip Unity (.unity YAML Force Text, .meta, matériaux, ProjectSettings/ProjectVersion.txt, README d'import) comme le bouton. download=true (défaut) déclenche le téléchargement ; includeBase64=true renvoie aussi le zip encodé en base64 (raisonnable pour une map de primitives). Le Build & Publish final se fait dans Unity + SDK Worlds.",
+        inputSchema: schema({
+          download: { type: "boolean", description: "Déclencher le téléchargement du zip (défaut true, comme le bouton)." },
+          includeBase64: { type: "boolean", description: "Renvoyer aussi le contenu du zip en base64 (défaut false)." },
+        }),
+        annotations: { consequential: true },
+        execute: async (args) => {
+          const download = asBool(args, "download") ?? true;
+          const { filename, files, blob } = A().buildVRChat(download);
+          let base64: string | undefined;
+          if (asBool(args, "includeBase64")) {
+            const bytes = new Uint8Array(await blob.arrayBuffer());
+            let binary = "";
+            for (const byte of bytes) binary += String.fromCharCode(byte);
+            base64 = btoa(binary);
+          }
+          return toolOk({
+            filename, files, sizeBytes: blob.size, downloaded: download,
+            unityReference: UNITY_REFERENCE_LABEL,
+            ...(base64 ? { base64 } : {}),
+          });
+        },
+      },
+      {
+        name: "import_scene_json",
+        description: "Importe une scène JSON de l'éditeur passée en paramètre (remplace la scène courante, annulable par undo), comme File > Open Scene… avec un .json.",
+        inputSchema: schema({
+          sceneJson: { type: "string", description: "Contenu JSON de la scène (format export_scene_json)." },
+        }, ["sceneJson"]),
+        annotations: { consequential: true },
+        execute: (args) => {
+          const text = reqString(args, "sceneJson");
+          let scene: SceneData;
+          try {
+            scene = A().importSceneText(text, "import.scene.json");
+          } catch (err) {
+            fail(`Import JSON refusé : ${err instanceof Error ? err.message : String(err)}`);
+            throw err;
+          }
+          return toolOk({ sceneName: scene.name, objectCount: scene.objects.length });
+        },
+      },
+      {
+        name: "import_unity_scene",
+        description: "Importe une scène .unity YAML (Force Text) passée en paramètre, comme File > Open Scene… avec un .unity. Un .unity binaire est refusé avec explication. Remplace la scène courante (annulable par undo).",
+        inputSchema: schema({
+          yaml: { type: "string", description: "Contenu texte du fichier .unity (YAML Force Text)." },
+          fileName: { type: "string", description: "Nom du fichier d'origine (défaut ImportedScene.unity, donne le nom de la scène)." },
+        }, ["yaml"]),
+        annotations: { consequential: true },
+        execute: (args) => {
+          const yaml = reqString(args, "yaml");
+          const fileName = asString(args, "fileName")?.trim() || "ImportedScene.unity";
+          let scene: SceneData;
+          try {
+            scene = A().importSceneText(yaml, fileName.endsWith(".unity") ? fileName : `${fileName}.unity`);
+          } catch (err) {
+            fail(`Import .unity refusé : ${err instanceof Error ? err.message : String(err)}`);
+            throw err;
+          }
+          return toolOk({ sceneName: scene.name, objectCount: scene.objects.length });
+        },
+      },
+      {
+        name: "set_blueprint_id",
+        description: "Règle le Blueprint ID VRChat du monde (wrld_…, champ Content Manager de l'onglet VRChat SDK), persisté avec le projet si propriétaire. Chaîne vide pour l'effacer.",
+        inputSchema: schema({
+          blueprintId: { type: "string", description: "Blueprint ID (wrld_xxxxxxxx-…) ou chaîne vide." },
+        }, ["blueprintId"]),
+        execute: (args) => {
+          const value = (asString(args, "blueprintId") ?? "").trim();
+          A().setBlueprintId(value);
+          A().log(value ? `Blueprint ID réglé : ${value}.` : "Blueprint ID effacé.");
+          return toolOk({ blueprintId: value });
+        },
+      },
+
+      // ---------- Édition ----------
+      {
+        name: "select_object",
+        description: "Sélectionne un GameObject dans la Hierarchy/Scene/Inspector, ou désélectionne avec object=null.",
+        inputSchema: schema({
+          object: { type: ["string", "null"], description: "Id, nom exact, ou null pour désélectionner." },
+        }, ["object"]),
+        execute: (args) => {
+          if (args.object === null) {
+            A().setSelectedId(null);
+            return toolOk({ selection: null });
+          }
+          const obj = resolveObject(args);
+          A().setSelectedId(obj.id);
+          return toolOk({ selection: summary(obj) });
+        },
+      },
+      {
+        name: "undo",
+        description: "Annule la dernière modification (Ctrl+Z), y compris celles faites à la main, en VR ou par un autre outil WebMCP.",
+        inputSchema: schema({}),
+        execute: () => {
+          if (!A().undo()) fail("Rien à annuler : l'historique undo est vide.");
+          return toolOk({ undone: true, sceneName: A().scene.name, objectCount: A().scene.objects.length });
+        },
+      },
+      {
+        name: "redo",
+        description: "Refait la dernière modification annulée (Ctrl+Y).",
+        inputSchema: schema({}),
+        execute: () => {
+          if (!A().redo()) fail("Rien à refaire : l'historique redo est vide.");
+          return toolOk({ redone: true, sceneName: A().scene.name, objectCount: A().scene.objects.length });
+        },
+      },
+      {
+        name: "set_play_state",
+        description: "Play / Pause / reprise / Step / Stop comme les boutons centrés d'Unity. Play incarne l'avatar au Spawn (physique simplifiée) ; Stop restaure la scène d'avant Play. step avance une frame de physique en Play/Pause.",
+        inputSchema: schema({
+          state: { type: "string", enum: ["play", "pause", "resume", "step", "stop"], description: "État demandé." },
+        }, ["state"]),
+        execute: (args) => {
+          const state = reqEnum(args, "state", ["play", "pause", "resume", "step", "stop"] as const);
+          const current = A().playState;
+          if (state === "play") {
+            if (current === "play") fail("Déjà en Play.");
+            if (current === "paused") A().togglePause(); else A().togglePlay();
+          } else if (state === "pause") {
+            if (current !== "play") fail(`Pause impossible depuis l'état « ${current} » : lance d'abord Play.`);
+            A().togglePause();
+          } else if (state === "resume") {
+            if (current !== "paused") fail(`Reprise impossible depuis l'état « ${current} » : seul un Play en pause reprend.`);
+            A().togglePause();
+          } else if (state === "step") {
+            if (current === "edit") fail("Step impossible en édition : lance d'abord Play (le bouton Step d'Unity est désactivé hors Play).");
+            A().stepOnce();
+          } else if (state === "stop") {
+            if (current === "edit") fail("Déjà arrêté (état édition).");
+            A().togglePlay();
+          }
+          return toolOk({ playState: state === "step" ? current : state === "resume" ? "play" : state === "stop" ? "edit" : state });
+        },
+      },
+      {
+        name: "set_tool",
+        description: "Outil d'édition actif de la barre d'outils : hand (Main, Q), translate (Déplacer, W), rotate (Rotation, E), scale (Échelle, R).",
+        inputSchema: schema({
+          tool: { type: "string", enum: ["hand", "translate", "rotate", "scale"], description: "Outil à activer." },
+        }, ["tool"]),
+        execute: (args) => {
+          const tool = reqEnum(args, "tool", ["hand", "translate", "rotate", "scale"] as const);
+          A().setTool(tool);
+          return toolOk({ tool });
+        },
+      },
+      {
+        name: "set_snap",
+        description: "Snap to Grid de la barre d'outils : activation et incrément de grille en mètres (0.1, 0.25, 0.5 ou 1, comme le menu déroulant).",
+        inputSchema: schema({
+          enabled: { type: "boolean", description: "Snap activé ou non." },
+          increment: { type: "number", enum: [0.1, 0.25, 0.5, 1], description: "Incrément de grille en mètres." },
+        }),
+        execute: (args) => {
+          const enabled = asBool(args, "enabled");
+          const increment = asNum(args, "increment");
+          if (enabled === undefined && increment === undefined) fail("Fournis au moins « enabled » ou « increment ».");
+          if (increment !== undefined && ![0.1, 0.25, 0.5, 1].includes(increment)) {
+            fail(`Paramètre « increment » : 0.1, 0.25, 0.5 ou 1 m (reçu ${increment}).`);
+          }
+          if (enabled !== undefined) A().setSnapOn(enabled);
+          if (increment !== undefined) A().setSnapInc(increment);
+          return toolOk({ snap: { enabled: enabled ?? A().snapOn, increment: increment ?? A().snapInc } });
+        },
+      },
+      {
+        name: "set_editor_view",
+        description: "Disposition de l'éditeur comme le menu Window et les onglets : vue centrale Scene/Game, onglet du bas (Project, Console, VRChat SDK, Room, Scripts), panneaux Hierarchy/Inspector/bas affichés ou masqués, plateforme VRChat PC/Quest, dossier Project, recherche Hierarchy, et ouverture d'un dialogue (Aide, Preferences, aide VR, New Project).",
+        inputSchema: schema({
+          centerTab: { type: "string", enum: ["scene", "game"], description: "Onglet central." },
+          bottomTab: { type: "string", enum: ["project", "console", "vrcsdk", "room", "scripts"], description: "Onglet du panneau du bas." },
+          showHierarchy: { type: "boolean", description: "Panneau Hierarchy visible." },
+          showInspector: { type: "boolean", description: "Panneau Inspector visible." },
+          showBottom: { type: "boolean", description: "Panneau du bas visible." },
+          platform: { type: "string", enum: ["pc", "quest"], description: "Plateforme cible VRChat (onglet SDK)." },
+          projectFolder: { type: "string", enum: ["Assets", "Scenes", "Materials", "Prefabs", "Scripts"], description: "Dossier affiché dans Project." },
+          hierarchySearch: { type: "string", description: "Recherche dans la Hierarchy (chaîne vide pour effacer)." },
+          dialog: { type: "string", enum: ["none", "help", "settings", "vrHelp", "newProject"], description: "Dialogue à ouvrir (none = fermer Aide/Preferences/aide VR)." },
+        }),
+        execute: (args) => {
+          const a = A();
+          const centerTab = asEnum(args, "centerTab", ["scene", "game"] as const);
+          const bottomTab = asEnum(args, "bottomTab", ["project", "console", "vrcsdk", "room", "scripts"] as const);
+          const platform = asEnum(args, "platform", ["pc", "quest"] as const);
+          const projectFolder = asEnum(args, "projectFolder", ["Assets", "Scenes", "Materials", "Prefabs", "Scripts"] as const);
+          const dialog = asEnum(args, "dialog", ["none", "help", "settings", "vrHelp", "newProject"] as const);
+          if (centerTab) a.setCenterTab(centerTab);
+          if (bottomTab) { a.setShowBottom(true); a.setBottomTab(bottomTab); }
+          if (platform) a.setPlatform(platform);
+          if (projectFolder) a.setProjectFolder(projectFolder);
+          const showHierarchy = asBool(args, "showHierarchy");
+          const showInspector = asBool(args, "showInspector");
+          const showBottom = asBool(args, "showBottom");
+          if (showHierarchy !== undefined) a.setShowHierarchy(showHierarchy);
+          if (showInspector !== undefined) a.setShowInspector(showInspector);
+          if (showBottom !== undefined) a.setShowBottom(showBottom);
+          const hierarchySearch = asString(args, "hierarchySearch");
+          if (hierarchySearch !== undefined) a.setHierSearch(hierarchySearch);
+          if (dialog === "help") a.setHelpOpen(true);
+          else if (dialog === "settings") a.setSettingsOpen(true);
+          else if (dialog === "vrHelp") a.setVrHelpOpen(true);
+          else if (dialog === "newProject") a.openNewProject();
+          else if (dialog === "none") { a.setHelpOpen(false); a.setSettingsOpen(false); a.setVrHelpOpen(false); }
+          return toolOk({
+            view: {
+              centerTab: centerTab ?? a.centerTab, bottomTab: bottomTab ?? a.bottomTab,
+              platform: platform ?? a.platform, dialog: dialog ?? null,
+            },
+          });
+        },
+      },
+      {
+        name: "clear_console",
+        description: "Vide la Console de l'éditeur (bouton Clear de l'onglet Console).",
+        inputSchema: schema({}),
+        execute: () => {
+          const count = A().logs.length;
+          A().setLogs([]);
+          return toolOk({ cleared: count });
+        },
+      },
+      {
+        name: "set_preferences",
+        description: "Règle les préférences non secrètes : pseudo, couleur d'avatar #rrggbb, URL du relais WebSocket public (wss://…, chaîne vide = signalisation intégrée ou /relay auto-hébergé). Persistées dans l'espace si propriétaire, appliquées à la prochaine connexion room. Les identifiants TURN ne transitent jamais par WebMCP : ils se règlent dans Edit > Preferences.",
+        inputSchema: schema({
+          pseudo: { type: "string", description: "Pseudo affiché au-dessus de l'avatar (24 caractères max)." },
+          playerColor: { type: "string", pattern: "^#[0-9a-fA-F]{6}$", description: "Couleur de l'avatar #rrggbb." },
+          relayUrl: { type: "string", description: "URL wss:// du relais WebSocket public, ou chaîne vide." },
+        }),
+        execute: (args) => {
+          const pseudo = asString(args, "pseudo");
+          const playerColor = asColor(args, "playerColor");
+          const relayUrl = asString(args, "relayUrl");
+          if (pseudo === undefined && playerColor === undefined && relayUrl === undefined) {
+            fail("Fournis au moins « pseudo », « playerColor » ou « relayUrl ».");
+          }
+          if (pseudo !== undefined) {
+            if (!pseudo.trim()) fail("Pseudo vide refusé.");
+            A().setPseudo(pseudo.trim().slice(0, 24));
+          }
+          if (playerColor !== undefined) A().setPlayerColor(playerColor);
+          if (relayUrl !== undefined) {
+            const url = relayUrl.trim();
+            if (url && !/^wss?:\/\//.test(url)) fail(`URL de relais invalide : « ${url} » (wss://… attendu, ou chaîne vide).`);
+            A().setRelayUrl(url);
+          }
+          return toolOk({
+            preferences: {
+              pseudo: pseudo?.trim().slice(0, 24) ?? A().pseudo,
+              playerColor: playerColor ?? A().playerColor,
+              relayUrl: relayUrl?.trim() ?? A().relayUrl,
+            },
+          });
+        },
+      },
+      {
+        name: "enter_vr",
+        description: "Entre en VR immersive WebXR (bouton « Entrer en VR »), rig au Spawn, manettes Quest actives. Exige un casque/navigateur WebXR et souvent un geste utilisateur : en fenêtre intégrée sans permission, l'aide VR s'ouvre comme au clic.",
+        inputSchema: schema({}),
+        annotations: { consequential: true },
+        execute: async () => {
+          await A().enterVR();
+          return toolOk({ vrRequested: true, note: "Session demandée au navigateur ; si la VR est bloquée dans cette fenêtre, le dialogue d'aide VR est ouvert." });
+        },
+      },
+
+      // ---------- Multi-joueurs ----------
+      {
+        name: "create_room",
+        description: "Crée une room multi-joueurs protégée par un code généré (MAP-XXXX-XXXX) avec la scène courante comme snapshot, comme le bouton « Créer une room ». Renvoie le code à partager (max 8 joueurs, mesh P2P, vocal).",
+        inputSchema: schema({
+          pseudo: { type: "string", description: "Pseudo dans la room (défaut : préférence actuelle)." },
+          color: { type: "string", pattern: "^#[0-9a-fA-F]{6}$", description: "Couleur d'avatar #rrggbb." },
+        }),
+        annotations: { consequential: true },
+        execute: async (args) => {
+          const res = await A().enterRoom("create", {
+            pseudo: asString(args, "pseudo"),
+            color: asColor(args, "color"),
+          });
+          if (!res.ok) fail(`Création de room refusée : ${res.error ?? "erreur inconnue"}`);
+          return toolOk({ code: res.code, signaling: res.mode, room: roomState() });
+        },
+      },
+      {
+        name: "join_room",
+        description: "Rejoint une room existante par son code (MAP-XXXX-XXXX) : charge le snapshot de scène de la room et remplace la scène locale, comme le bouton « Rejoindre ».",
+        inputSchema: schema({
+          code: { type: "string", description: "Code de la room partagé par l'hôte." },
+          pseudo: { type: "string", description: "Pseudo dans la room (défaut : préférence actuelle)." },
+          color: { type: "string", pattern: "^#[0-9a-fA-F]{6}$", description: "Couleur d'avatar #rrggbb." },
+        }, ["code"]),
+        annotations: { consequential: true },
+        execute: async (args) => {
+          const res = await A().enterRoom("join", {
+            code: reqString(args, "code"),
+            pseudo: asString(args, "pseudo"),
+            color: asColor(args, "color"),
+          });
+          if (!res.ok) fail(`Connexion à la room refusée : ${res.error ?? "erreur inconnue"}`);
+          return toolOk({ code: res.code, signaling: res.mode, sceneName: A().scene.name, room: roomState() });
+        },
+      },
+      {
+        name: "leave_room",
+        description: "Quitte la room multi-joueurs (bouton « Quitter la room ») et repasse en édition solo ; la scène locale est conservée.",
+        inputSchema: schema({}),
+        annotations: { consequential: true },
+        execute: async () => {
+          const was = await A().leaveRoom();
+          if (!was) fail("Aucune room rejointe : rien à quitter.");
+          return toolOk({ left: true });
+        },
+      },
+      {
+        name: "set_microphone",
+        description: "Active ou coupe le micro du canal vocal P2P de la room (bouton micro), avec la permission navigateur habituelle.",
+        inputSchema: schema({
+          enabled: { type: "boolean", description: "true = micro actif, false = coupé." },
+        }, ["enabled"]),
+        annotations: { consequential: true },
+        execute: async (args) => {
+          const enabled = reqBool(args, "enabled");
+          const res = await A().setMicEnabled(enabled);
+          if (!res.ok) fail(res.error ?? "Micro indisponible.");
+          return toolOk({ micOn: enabled });
+        },
+      },
+
+      // ---------- Prefabs ----------
+      {
+        name: "create_prefab",
+        description: "Crée un prefab personnel depuis un objet (Assets > Create Prefab from Selected), sauvegardé dans l'espace si propriétaire. Un prefab du même nom est remplacé.",
+        inputSchema: schema({ object: objProp }),
+        execute: (args) => {
+          const obj = resolveObject(args);
+          const name = A().createPrefabFromObject(obj);
+          return toolOk({ prefab: name, prefabCount: A().prefabs.length });
+        },
+      },
+      {
+        name: "instantiate_prefab",
+        description: "Instancie un prefab personnel dans la scène (double-clic dans Project > Prefabs), éventuellement sous un parent et à une position. L'instance devient la sélection.",
+        inputSchema: schema({
+          name: { type: "string", description: "Nom du prefab (voir list_prefabs)." },
+          parent: { type: "string", description: "Parent : id ou nom exact (défaut : racine)." },
+          position: vec3Prop("Position [x, y, z] de l'instance (défaut : position du prefab)."),
+        }, ["name"]),
+        execute: (args) => {
+          const name = reqString(args, "name");
+          const parent = args.parent !== undefined ? resolveObject(args, "parent") : null;
+          const inst = A().instantiatePrefab(name, parent?.id ?? null, asVec3(args, "position"));
+          if (!inst) {
+            fail(`Prefab introuvable : « ${name} ». Prefabs existants : ${A().prefabs.map((p) => p.name).join(", ") || "(aucun)"}.`);
+          }
+          return toolOk({ object: inst ? summary(inst) : null });
+        },
+      },
+      {
+        name: "delete_prefab",
+        description: "Supprime un prefab personnel (Assets/Prefabs), persisté dans l'espace si propriétaire. Les instances déjà dans la scène ne sont pas touchées.",
+        inputSchema: schema({
+          name: { type: "string", description: "Nom du prefab à supprimer (voir list_prefabs)." },
+        }, ["name"]),
+        annotations: { consequential: true },
+        execute: (args) => {
+          const name = reqString(args, "name");
+          if (!A().deletePrefab(name)) {
+            fail(`Prefab introuvable : « ${name} ». Prefabs existants : ${A().prefabs.map((p) => p.name).join(", ") || "(aucun)"}.`);
+          }
+          return toolOk({ deletedPrefab: name });
+        },
+      },
+
+      // ---------- Scripts TypeScript / Udon# ----------
+      {
+        name: "list_scripts",
+        description: "Liste les scripts du projet (onglet Scripts) : nom, langage (typescript converti en Udon# à l'export, ou udonsharp direct exporté tel quel), objets attachés, et état de compilation de chacun.",
+        inputSchema: schema({}),
+        annotations: { readOnly: true },
+        execute: () => toolOk({
+          scripts: (A().scene.scripts ?? []).map((sc) => {
+            const compiled = compileScript(sc);
+            return {
+              id: sc.id, name: sc.name, language: sc.language,
+              file: `${sc.name}.${sc.language === "typescript" ? "ts" : "cs"}`,
+              attachedTo: A().scene.objects.filter((o) => o.scriptId === sc.id).map((o) => o.name),
+              compileOk: compiled.ok,
+              issues: compiled.issues,
+            };
+          }),
+        }),
+      },
+      {
+        name: "get_script",
+        description: "Source complète d'un script du projet (par nom ou id), avec son langage et les objets auxquels il est attaché.",
+        inputSchema: schema({
+          script: { type: "string", description: "Nom ou id du script (voir list_scripts)." },
+        }, ["script"]),
+        annotations: { readOnly: true },
+        execute: (args) => {
+          const ref = reqString(args, "script");
+          const sc = (A().scene.scripts ?? []).find((x) => x.id === ref || x.name === ref);
+          if (!sc) fail(`Script introuvable : « ${ref} ». Scripts existants : ${(A().scene.scripts ?? []).map((x) => x.name).join(", ") || "(aucun)"}.`);
+          const script = sc as ScriptAsset;
+          return toolOk({
+            script: {
+              ...script,
+              attachedTo: A().scene.objects.filter((o) => o.scriptId === script.id).map((o) => ({ id: o.id, name: o.name })),
+            },
+          });
+        },
+      },
+      {
+        name: "create_script",
+        description: "Crée un script dans le projet (onglet Scripts) : language=typescript pour un .ts converti en Udon# à l'export, language=udonsharp pour un .cs Udon# direct exporté tel quel. Sans source, le template de départ du langage est utilisé (classe renommée).",
+        inputSchema: schema({
+          language: { type: "string", enum: ["typescript", "udonsharp"], description: "Langage du script." },
+          name: { type: "string", description: "Nom de classe/fichier (lettres, chiffres, _ ; défaut NouveauScript)." },
+          source: { type: "string", description: "Source complète (défaut : template du langage)." },
+        }, ["language"]),
+        execute: (args) => {
+          const language = reqEnum(args, "language", ["typescript", "udonsharp"] as const);
+          const script = A().createScript(language, asString(args, "name"), asString(args, "source"));
+          const compiled = compileScript(script);
+          return toolOk({ script: { id: script.id, name: script.name, language: script.language }, compileOk: compiled.ok, issues: compiled.issues });
+        },
+      },
+      {
+        name: "update_script",
+        description: "Remplace la source d'un script (et/ou le renomme, classe renommée dans la source), comme l'éditeur de l'onglet Scripts. Renvoie l'état de compilation après modification.",
+        inputSchema: schema({
+          script: { type: "string", description: "Nom ou id du script (voir list_scripts)." },
+          source: { type: "string", description: "Nouvelle source complète." },
+          name: { type: "string", description: "Nouveau nom de classe/fichier." },
+        }, ["script"]),
+        execute: (args) => {
+          const ref = reqString(args, "script");
+          const sc = (A().scene.scripts ?? []).find((x) => x.id === ref || x.name === ref);
+          if (!sc) fail(`Script introuvable : « ${ref} ». Scripts existants : ${(A().scene.scripts ?? []).map((x) => x.name).join(", ") || "(aucun)"}.`);
+          const script = sc as ScriptAsset;
+          const source = asString(args, "source");
+          const name = asString(args, "name");
+          if (source === undefined && name === undefined) fail("Fournis au moins « source » ou « name ».");
+          if (source !== undefined) A().updateScriptSource(script.id, source, true);
+          let finalName = script.name;
+          if (name !== undefined) {
+            const renamed = A().renameScript(script.id, name);
+            if (!renamed) fail(`Renommage refusé : « ${name} » est invalide ou déjà pris par un autre script.`);
+            finalName = renamed as string;
+          }
+          const updated = (A().scene.scripts ?? []).find((x) => x.id === script.id) ?? { ...script, name: finalName, source: source ?? script.source };
+          const compiled = compileScript(updated);
+          return toolOk({ script: { id: script.id, name: finalName, language: script.language }, compileOk: compiled.ok, issues: compiled.issues });
+        },
+      },
+      {
+        name: "delete_script",
+        description: "Supprime un script du projet et le détache des objets qui l'utilisaient (annulable par undo).",
+        inputSchema: schema({
+          script: { type: "string", description: "Nom ou id du script (voir list_scripts)." },
+        }, ["script"]),
+        annotations: { consequential: true },
+        execute: (args) => {
+          const ref = reqString(args, "script");
+          const sc = (A().scene.scripts ?? []).find((x) => x.id === ref || x.name === ref);
+          if (!sc) fail(`Script introuvable : « ${ref} ». Scripts existants : ${(A().scene.scripts ?? []).map((x) => x.name).join(", ") || "(aucun)"}.`);
+          A().deleteScript((sc as ScriptAsset).id);
+          return toolOk({ deletedScript: (sc as ScriptAsset).name });
+        },
+      },
+      {
+        name: "attach_script",
+        description: "Attache un script à un GameObject via son Udon Behaviour (active le composant), ou détache avec script=null. À l'export, le composant référence le .cs généré/tel quel dans Assets/Scripts/.",
+        inputSchema: schema({
+          object: objProp,
+          script: { type: ["string", "null"], description: "Nom ou id du script, ou null pour détacher." },
+        }, ["script"]),
+        execute: (args) => {
+          const obj = resolveObject(args);
+          if (args.script === null) {
+            A().attachScript(obj.id, null);
+            return toolOk({ object: { id: obj.id, name: obj.name, scriptId: null } });
+          }
+          const ref = reqString(args, "script");
+          const sc = (A().scene.scripts ?? []).find((x) => x.id === ref || x.name === ref);
+          if (!sc) fail(`Script introuvable : « ${ref} ». Scripts existants : ${(A().scene.scripts ?? []).map((x) => x.name).join(", ") || "(aucun)"}.`);
+          const script = sc as ScriptAsset;
+          A().attachScript(obj.id, script.id);
+          return toolOk({ object: { id: obj.id, name: obj.name, scriptId: script.id, scriptName: script.name, language: script.language } });
+        },
+      },
+      {
+        name: "compile_script",
+        description: "Compile un script (ou tous sans paramètre) : TypeScript converti en C# UdonSharp, Udon# direct validé structurellement (classe : UdonSharpBehaviour, using, accolades — pas de compilation C# dans le navigateur). Renvoie le C# qui partira dans le zip et/ou les erreurs françaises avec numéros de ligne. La compilation Udon finale reste validée dans Unity + SDK.",
+        inputSchema: schema({
+          script: { type: "string", description: "Nom ou id du script (omis = tous les scripts)." },
+        }),
+        annotations: { readOnly: true },
+        execute: (args) => {
+          const ref = asString(args, "script")?.trim();
+          const all = A().scene.scripts ?? [];
+          const targets = ref ? all.filter((x) => x.id === ref || x.name === ref) : all;
+          if (ref && !targets.length) {
+            fail(`Script introuvable : « ${ref} ». Scripts existants : ${all.map((x) => x.name).join(", ") || "(aucun)"}.`);
+          }
+          const results = targets.map((sc) => {
+            const compiled = compileScript(sc);
+            return {
+              name: sc.name, language: sc.language, ok: compiled.ok,
+              fileName: compiled.fileName, issues: compiled.issues,
+              csharp: compiled.csharp,
+            };
+          });
+          return toolOk({ allOk: results.every((r) => r.ok), results });
+        },
+      },
+    ];
+    return tools;
+    // Les outils lisent l'état courant via wmRef : définis une seule fois.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (webMcpRegisteredRef.current) return;
+    webMcpRegisteredRef.current = true;
+    const tools = webMcpTools.map((t) => wrapTool(t, () => setEntered(true)));
+    void registerWebMcpTools(tools, log).then(setWebMcp);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => () => { void networkRef.current?.leave(); }, []);
 
@@ -904,7 +2383,7 @@ export function App() {
       },
       { label: "Open Scene… (.unity / .json)", action: () => fileInputRef.current?.click() },
       { sep: true, label: "" },
-      { label: "Save", shortcut: "Ctrl+S", action: saveLocal },
+      { label: "Save", shortcut: "Ctrl+S", action: () => void saveLocal() },
       {
         label: "Save As… (JSON de scène)",
         action: () => {
@@ -913,8 +2392,8 @@ export function App() {
         },
       },
       { sep: true, label: "" },
-      { label: "Build Settings… (VRChat)", action: buildVRChat },
-      { label: "Builder pour VRChat (.zip Unity)", action: buildVRChat },
+      { label: "Build Settings… (VRChat)", action: () => buildVRChat() },
+      { label: "Builder pour VRChat (.zip Unity)", action: () => buildVRChat() },
     ],
     Edit: [
       { label: "Undo", shortcut: "Ctrl+Z", disabled: undoStack.current.length === 0, action: undo },
@@ -932,16 +2411,7 @@ export function App() {
       {
         label: "Create Prefab from Selected",
         disabled: !selected,
-        action: () => {
-          if (!selected) return;
-          const next = [...prefabs.filter((p) => p.name !== selected.name), { name: selected.name, data: structuredClone(selected) }];
-          setPrefabs(next);
-          if (hydratedRef.current && isOwnerRef.current === true) {
-            void api.saveProject({ prefabsJson: JSON.stringify(next) }).catch(() => undefined);
-          }
-          log(`Prefab créé : Assets/Prefabs/${selected.name}.prefab${isOwnerRef.current === true ? " (sauvegardé dans l'espace)" : " (session invité : non persisté)"}`);
-          setBottomTab("project"); setProjectFolder("Prefabs");
-        },
+        action: () => { if (selected) createPrefabFromObject(selected); },
       },
     ],
     GameObject: createMenu(null),
@@ -975,7 +2445,7 @@ export function App() {
           { label: "VRC Spatial Audio Source", disabled: !selected, action: () => selected && updateObject(selected.id, { vrc: { ...selected.vrc, spatialAudio: true } }) },
           { label: "VRC Avatar Pedestal", disabled: !selected, action: () => selected && updateObject(selected.id, { vrc: { ...selected.vrc, avatarPedestal: true } }) },
           { label: "VRC UI Shape", disabled: !selected, action: () => selected && updateObject(selected.id, { vrc: { ...selected.vrc, uiShape: true } }) },
-          { label: "Udon Behaviour (placeholder)", disabled: !selected, action: () => selected && updateObject(selected.id, { vrc: { ...selected.vrc, udonBehaviour: true } }) },
+          { label: "Udon Behaviour (script .ts / .cs)", disabled: !selected, action: () => selected && updateObject(selected.id, { vrc: { ...selected.vrc, udonBehaviour: true } }) },
         ],
       },
     ],
@@ -991,6 +2461,8 @@ export function App() {
     ],
     Help: [
       { label: "Raccourcis Unity", action: () => setHelpOpen(true) },
+      { label: "Outils WebMCP", action: () => setHelpOpen(true) },
+      { label: "Scripts TypeScript / Udon#", action: () => { setShowBottom(true); setBottomTab("scripts"); setMobilePanel("bottom"); } },
       { label: "Limites VRChat / multi", action: () => setHelpOpen(true) },
     ],
   };
@@ -1193,7 +2665,7 @@ export function App() {
         <div className="w-px h-5 bg-[var(--border)] mx-1 flex-none" />
         <button type="button" aria-label="Undo (Ctrl+Z)" title="Undo (Ctrl+Z)" className="tool-btn" disabled={undoStack.current.length === 0} onClick={undo}><Undo2 size={15} /></button>
         <button type="button" aria-label="Redo (Ctrl+Y)" title="Redo (Ctrl+Y)" className="tool-btn" disabled={redoStack.current.length === 0} onClick={redo}><Redo2 size={15} /></button>
-        <button type="button" aria-label="Save (Ctrl+S)" title="Save (Ctrl+S)" className="tool-btn" onClick={saveLocal}><Save size={15} /></button>
+        <button type="button" aria-label="Save (Ctrl+S)" title="Save (Ctrl+S)" className="tool-btn" onClick={() => void saveLocal()}><Save size={15} /></button>
         <div className="w-px h-5 bg-[var(--border)] mx-1 flex-none" />
         <button
           type="button"
@@ -1238,7 +2710,7 @@ export function App() {
         >
           {micOn ? <Mic size={15} /> : <MicOff size={15} />}
         </button>
-        <button type="button" className="btn btn-accent flex-none" onClick={buildVRChat}>
+        <button type="button" className="btn btn-accent flex-none" onClick={() => buildVRChat()}>
           <Download size={14} /> <span className="hidden sm:inline">Builder pour VRChat</span><span className="sm:hidden">Build</span>
         </button>
       </div>
@@ -1362,6 +2834,8 @@ export function App() {
                   setAddCompOpen={setAddCompOpen}
                   update={(patch, undo = true) => updateObject(selected.id, patch, undo)}
                   log={log}
+                  attachScript={(scriptId) => attachScript(selected.id, scriptId)}
+                  openScripts={(scriptId) => { if (scriptId) setSelectedScriptId(scriptId); setShowBottom(true); setBottomTab("scripts"); setMobilePanel("bottom"); }}
                 />
               )}
             </div>
@@ -1381,6 +2855,10 @@ export function App() {
               </button>
               <button type="button" className={`tab ${bottomTab === "room" ? "active" : ""}`} onClick={() => setBottomTab("room")}>
                 Room &amp; Vocal{roomCode ? ` · ${players.length}/8` : ""}
+              </button>
+              <button type="button" className={`tab ${bottomTab === "scripts" ? "active" : ""}`} onClick={() => setBottomTab("scripts")}>
+                Scripts{(scene.scripts ?? []).length ? ` (${(scene.scripts ?? []).length})` : ""}
+                {(() => { const errs = (scene.scripts ?? []).filter((sc) => !compileScript(sc).ok).length; return errs ? ` · ${errs} erreur${errs > 1 ? "s" : ""}` : ""; })()}
               </button>
               <span className="flex-1" />
               {bottomTab === "console" && (
@@ -1404,7 +2882,7 @@ export function App() {
             {bottomTab === "project" && (
               <div className="flex flex-1 min-h-0">
                 <div className="w-[150px] flex-none border-r border-[var(--border)] py-1 overflow-y-auto hidden sm:block">
-                  {["Assets", "Scenes", "Materials", "Prefabs"].map((folder) => (
+                  {["Assets", "Scenes", "Materials", "Prefabs", "Scripts"].map((folder) => (
                     <button
                       key={folder}
                       type="button"
@@ -1423,7 +2901,7 @@ export function App() {
                         type="button"
                         className="flex flex-col items-center gap-1 w-[86px] p-2 rounded hover:bg-[var(--surface2)] text-center"
                         onClick={() => log(`Asset : Assets/Scenes/${scene.name}.unity — ${scene.objects.length} GameObjects.`)}
-                        onDoubleClick={saveLocal}
+                        onDoubleClick={() => void saveLocal()}
                       >
                         <File size={30} className="text-sky-300" />
                         <span className="text-[11px] break-all">{scene.name}.unity</span>
@@ -1447,15 +2925,22 @@ export function App() {
                         className="flex flex-col items-center gap-1 w-[86px] p-2 rounded hover:bg-[var(--surface2)] text-center"
                         title="Double-clic : instancier dans la scène"
                         onClick={() => log(`Prefab ${p.name}.prefab — double-clic pour instancier.`)}
-                        onDoubleClick={() => {
-                          const inst = { ...structuredClone(p.data), id: newId(), parentId: null };
-                          mutate((s) => ({ ...s, objects: [...s.objects, inst] }));
-                          setSelectedId(inst.id);
-                          log(`Prefab instancié : ${inst.name}.`);
-                        }}
+                        onDoubleClick={() => instantiatePrefab(p.name)}
                       >
                         <Box size={30} className="text-sky-400" />
                         <span className="text-[11px] break-all">{p.name}.prefab</span>
+                      </button>
+                    ))}
+                    {(projectFolder === "Assets" || projectFolder === "Scripts") && (scene.scripts ?? []).map((sc) => (
+                      <button
+                        key={sc.id}
+                        type="button"
+                        className="flex flex-col items-center gap-1 w-[86px] p-2 rounded hover:bg-[var(--surface2)] text-center"
+                        title={sc.language === "typescript" ? "TypeScript converti en Udon# à l'export" : "Udon# direct, exporté tel quel"}
+                        onClick={() => { setSelectedScriptId(sc.id); setBottomTab("scripts"); }}
+                      >
+                        <File size={30} className={sc.language === "typescript" ? "text-sky-300" : "text-violet-300"} />
+                        <span className="text-[11px] break-all">{sc.name}.{sc.language === "typescript" ? "ts" : "cs"}</span>
                       </button>
                     ))}
                     <button
@@ -1505,7 +2990,7 @@ export function App() {
                         </button>
                       ))}
                     </div>
-                    <button type="button" className="btn w-full justify-center mb-1.5" disabled={errors.length > 0} onClick={buildVRChat}>
+                    <button type="button" className="btn w-full justify-center mb-1.5" disabled={errors.length > 0} onClick={() => buildVRChat()}>
                       Build &amp; Test (export Unity)
                     </button>
                     <button
@@ -1562,6 +3047,146 @@ export function App() {
                       Le rang réel est calculé par le SDK au build.
                     </p>
                   </div>
+                </div>
+              );
+            })()}
+
+            {bottomTab === "scripts" && (() => {
+              const scripts = scene.scripts ?? [];
+              const current = scripts.find((sc) => sc.id === selectedScriptId) ?? scripts[0] ?? null;
+              const compiled = current ? compileScript(current) : null;
+              const attached = current ? scene.objects.filter((o) => o.scriptId === current.id) : [];
+              return (
+                <div className="flex flex-1 min-h-0">
+                  <div className="w-[190px] flex-none border-r border-[var(--border)] flex flex-col min-h-0">
+                    <div className="flex gap-1 p-1.5 border-b border-[var(--border)]">
+                      <button type="button" className="btn flex-1 justify-center !px-1 text-[11px]" onClick={() => createScript("typescript")}>
+                        <Plus size={12} /> TypeScript
+                      </button>
+                      <button type="button" className="btn flex-1 justify-center !px-1 text-[11px]" onClick={() => createScript("udonsharp")}>
+                        <Plus size={12} /> Udon#
+                      </button>
+                    </div>
+                    <div className="flex-1 overflow-y-auto py-1">
+                      {scripts.map((sc) => {
+                        const ok = compileScript(sc).ok;
+                        return (
+                          <button
+                            key={sc.id}
+                            type="button"
+                            aria-label={`Script ${sc.name}`}
+                            className={`hier-row w-full ${current?.id === sc.id ? "selected" : ""}`}
+                            onClick={() => { setSelectedScriptId(sc.id); setShowCompiled(false); }}
+                          >
+                            <File size={13} className={sc.language === "typescript" ? "text-sky-300 flex-none" : "text-violet-300 flex-none"} />
+                            <span className="truncate flex-1 text-left mono text-[12px]">{sc.name}.{sc.language === "typescript" ? "ts" : "cs"}</span>
+                            {!ok && <span className="text-red-400 text-[11px] flex-none" title="Erreurs de compilation">✕</span>}
+                          </button>
+                        );
+                      })}
+                      {scripts.length === 0 && (
+                        <p className="px-2.5 py-2 text-[11.5px] text-[var(--dim)]">
+                          Aucun script. Crée un script TypeScript (converti en Udon# à l'export)
+                          ou Udon# direct (exporté tel quel), puis attache-le à un objet.
+                        </p>
+                      )}
+                    </div>
+                    <p className="px-2.5 py-1.5 text-[10.5px] text-[var(--dim)] border-t border-[var(--border)]">
+                      .ts → converti en .cs UdonSharp dans Assets/Scripts/ du zip.
+                      .cs → exporté tel quel. Compilation Udon finale dans Unity.
+                    </p>
+                  </div>
+                  {current && compiled ? (
+                    <div className="flex-1 flex flex-col min-w-0 min-h-0">
+                      <div className="flex flex-wrap items-center gap-1.5 px-2 py-1.5 border-b border-[var(--border)]">
+                        <input
+                          aria-label="Nom du script"
+                          className="field mono w-44"
+                          defaultValue={current.name}
+                          key={current.id}
+                          onBlur={(e) => { if (e.target.value.trim() && e.target.value.trim() !== current.name) renameScript(current.id, e.target.value); }}
+                          onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); }}
+                        />
+                        <span className="text-[11px] px-1.5 py-0.5 rounded bg-[var(--header)] text-[var(--dim)]">
+                          {current.language === "typescript" ? "TypeScript → Udon#" : "Udon# direct"}
+                        </span>
+                        <label className="flex items-center gap-1 text-[11.5px] text-[var(--dim)]">
+                          Attacher à
+                          <select
+                            aria-label="Attacher le script à un objet"
+                            className="field max-w-[170px]"
+                            value={selected?.scriptId === current.id ? selected.id : ""}
+                            onChange={(e) => { if (e.target.value) { attachScript(e.target.value, current.id); setSelectedId(e.target.value); } }}
+                          >
+                            <option value="">{attached.length ? `Attaché : ${attached.map((o) => o.name).join(", ")}` : "(aucun objet)"}</option>
+                            {scene.objects.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
+                          </select>
+                        </label>
+                        {attached.length > 0 && (
+                          <button type="button" className="btn !py-0.5 !px-2 text-[11px]" onClick={() => attached.forEach((o) => attachScript(o.id, null))}>
+                            Détacher
+                          </button>
+                        )}
+                        <span className="flex-1" />
+                        <button type="button" className={`btn !py-0.5 !px-2 text-[11px] ${showCompiled ? "btn-accent" : ""}`} onClick={() => setShowCompiled(!showCompiled)}>
+                          {current.language === "typescript" ? "Voir le C# généré" : "Validation"}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn !py-0.5 !px-2 text-[11px] text-red-300"
+                          aria-label={`Supprimer le script ${current.name}`}
+                          onClick={() => deleteScript(current.id)}
+                        >
+                          <Trash2 size={12} /> Supprimer
+                        </button>
+                      </div>
+                      {compiled.issues.length > 0 && (
+                        <ul className="px-2 py-1 space-y-0.5 border-b border-[var(--border)] max-h-[86px] overflow-y-auto">
+                          {compiled.issues.map((issue, i) => (
+                            <li key={i} className={`text-[11.5px] px-2 py-0.5 rounded ${issue.level === "error" ? "bg-red-950/50 text-red-200" : "bg-amber-950/40 text-amber-100"}`}>
+                              {issue.level === "error" ? "✕ " : "⚠ "}{issue.line ? `Ligne ${issue.line} : ` : ""}{issue.message}
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                      {showCompiled ? (
+                        <pre className="flex-1 overflow-auto mono text-[12px] leading-relaxed p-3 select-text whitespace-pre" aria-label="C# généré">
+                          {compiled.csharp ?? "Aucun C# généré : corrige les erreurs ci-dessus (jamais de C# silencieusement faux)."}
+                        </pre>
+                      ) : (
+                        <div className="flex flex-1 min-h-0">
+                          <pre
+                            aria-hidden="true"
+                            className="mono text-[12px] leading-relaxed text-right text-zinc-500 bg-[var(--header)] px-2 py-2 overflow-hidden select-none flex-none"
+                          >
+                            {current.source.split("\n").map((_, i) => i + 1).join("\n")}
+                          </pre>
+                          <textarea
+                            aria-label={`Source du script ${current.name}`}
+                            className="flex-1 min-w-0 mono text-[12px] leading-relaxed bg-[#1c1f24] text-[var(--text)] p-2 outline-none resize-none select-text"
+                            spellCheck={false}
+                            value={current.source}
+                            onChange={(e) => updateScriptSource(current.id, e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === "Tab") {
+                                e.preventDefault();
+                                const el = e.target as HTMLTextAreaElement;
+                                const start = el.selectionStart;
+                                const next = `${current.source.slice(0, start)}  ${current.source.slice(el.selectionEnd)}`;
+                                updateScriptSource(current.id, next);
+                                requestAnimationFrame(() => { el.selectionStart = el.selectionEnd = start + 2; });
+                              }
+                            }}
+                          />
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="flex-1 flex items-center justify-center p-4 text-center text-[12.5px] text-[var(--dim)]">
+                      Crée un script TypeScript ou Udon# direct pour commencer — un template
+                      Interact (changement d'état au clic en VRChat) est fourni pour chaque langage.
+                    </div>
+                  )}
                 </div>
               );
             })()}
@@ -1958,6 +3583,38 @@ export function App() {
               La même aide s'affiche dans le casque au démarrage de la session VR. La sélection et la saisie au grip
               sont synchronisées avec l'Inspector, l'undo et le multi, comme l'édition bureau.
             </p>
+            <h3 className="font-semibold mt-4">Outils WebMCP (piloter l'éditeur par un agent)</h3>
+            <p className="text-[var(--dim)] mt-1">
+              {webMcp === null
+                ? "Enregistrement des outils WebMCP en cours…"
+                : webMcp.available
+                  ? `WebMCP disponible dans ce navigateur : ${webMcp.registered}/${webMcp.tools.length} outils enregistrés${webMcp.failed.length ? ` (échecs : ${webMcp.failed.join(", ")})` : ""}. Un agent compatible peut faire tout ce qui se fait à la main : objets, Transform, matériaux, composants VRChat, scripts, projet, Play, rooms, prefabs, export.`
+                  : `WebMCP indisponible dans ce navigateur : les ${webMcp.tools.length} outils ci-dessous ne sont pas exposés ici (API expérimentale, Chrome avec le flag WebMCP). L'édition manuelle fonctionne normalement.`}
+            </p>
+            <p className="text-[var(--dim)] mt-1">
+              Annotations honnêtes : <span className="mono">readOnly</span> = lecture seule,{" "}
+              <span className="mono">consequential</span> = action destructrice ou externe (suppression,
+              nouveau projet, room, micro, export, VR) que l'agent ne doit appeler qu'avec ton accord.
+              Les identifiants TURN ne transitent jamais par WebMCP.
+            </p>
+            <div className="mt-2 max-h-[220px] overflow-y-auto border border-[var(--border)] rounded">
+              {(webMcp?.tools ?? []).map((t) => (
+                <div key={t.name} className="px-2.5 py-1.5 border-b border-black/20 last:border-b-0">
+                  <span className="mono text-[var(--cyan)]">{t.name}</span>
+                  {t.readOnly && <span className="ml-2 text-[10.5px] px-1.5 py-0.5 rounded bg-emerald-950 text-emerald-300">readOnly</span>}
+                  {t.consequential && <span className="ml-2 text-[10.5px] px-1.5 py-0.5 rounded bg-amber-950 text-amber-300">consequential</span>}
+                  <span className="block text-[var(--dim)] text-[12px]">{t.description}</span>
+                </div>
+              ))}
+              {webMcp === null && <p className="px-2.5 py-2 text-[var(--dim)]">Chargement de la liste…</p>}
+            </div>
+            <h3 className="font-semibold mt-4">Scripts TypeScript → Udon# et Udon# direct</h3>
+            <ul className="list-disc pl-5 text-[var(--dim)] space-y-1 mt-1">
+              <li>Onglet <strong>Scripts</strong> (panneau du bas) : crée des scripts <span className="mono">.ts</span> convertis en UdonSharp <span className="mono">.cs</span> à l'export, ou des scripts <span className="mono">.cs</span> Udon# directs exportés tels quels dans <span className="mono">Assets/Scripts/</span>. Attache un script à l'objet sélectionné : son Udon Behaviour référence le programme généré.</li>
+              <li>TypeScript supporté (sous-ensemble honnête) : une classe exportée, champs publics typés (number/int/float, string, boolean, Vector3, GameObject, Transform, AudioSource, Color…), méthodes Start/Update/Interact et méthodes propres, if/else, for/while, opérateurs, appels courants (Debug.Log, transform.position, gameObject.SetActive, Networking.LocalPlayer). Toute construction hors sous-ensemble (imports, async, fonctions fléchées, map/filter…) est signalée en français avec le numéro de ligne, jamais convertie en C# faux en silence.</li>
+              <li>Udon# direct : validation de base seulement (classe : UdonSharpBehaviour, using attendus, accolades) — le navigateur ne compile pas le C#. La compilation Udon finale reste validée dans Unity avec le SDK Worlds, pour les deux langages.</li>
+              <li>Quand choisir : TypeScript pour écrire vite avec les types de l'éditeur ; Udon# direct pour tout ce que le sous-ensemble ne couvre pas (API SDK avancées, attributs UdonSynced fins…).</li>
+            </ul>
             <h3 className="font-semibold mt-4">Limites honnêtes</h3>
             <ul className="list-disc pl-5 text-[var(--dim)] space-y-1 mt-1">
               <li>Référence du projet : {UNITY_REFERENCE_LABEL} (versions supportées par VRChat / Creator Companion, pas Unity 6). L'export zip porte ProjectSettings/ProjectVersion.txt aligné dessus.</li>
@@ -1985,6 +3642,8 @@ function InspectorBody(props: {
   setAddCompOpen: (v: boolean) => void;
   update: (patch: Partial<GameObjectData>, undo?: boolean) => void;
   log: (text: string, type?: LogType) => void;
+  attachScript: (scriptId: string | null) => void;
+  openScripts: (scriptId: string | null) => void;
 }) {
   const { obj, scene, update } = props;
   const isOpen = (name: string) => props.compOpen[name] !== false;
@@ -2210,10 +3869,37 @@ function InspectorBody(props: {
         ["spatialAudio", "VRC Spatial Audio Source", "Audio spatialisé (Gain/Near/Far dans Unity)."],
         ["avatarPedestal", "VRC Avatar Pedestal", "Avatar ID (blueprint) à renseigner dans Unity."],
         ["uiShape", "VRC UI Shape", "Canvas interactif au laser VRChat."],
-        ["udonBehaviour", "Udon Behaviour (placeholder)", "Programme UdonSharp à créer dans Unity — jamais de C# arbitraire."],
       ] as const).map(([key, title, desc]) => obj.vrc[key] && section(`vrc-${key}`, title, (
         <p className="text-[12px] text-[var(--dim)]">{desc} Placeholder documenté à l'export.</p>
       ), [{ label: "Remove Component", action: () => update({ vrc: { ...obj.vrc, [key]: false } }) }]))}
+
+      {(obj.vrc.udonBehaviour || obj.scriptId) && section("udon", "Udon Behaviour", (
+        <>
+          {row("Script", (
+            <select
+              aria-label="Script attaché"
+              className="field flex-1 min-w-0"
+              value={obj.scriptId ?? ""}
+              onChange={(e) => props.attachScript(e.target.value || null)}
+            >
+              <option value="">(aucun — placeholder exporté)</option>
+              {(scene.scripts ?? []).map((sc) => (
+                <option key={sc.id} value={sc.id}>
+                  {sc.name}.{sc.language === "typescript" ? "ts → Udon#" : "cs Udon#"}
+                </option>
+              ))}
+            </select>
+          ))}
+          <p className="text-[11.5px] text-[var(--dim)]">
+            {obj.scriptId
+              ? "À l'export, ce composant référence le .cs du script dans Assets/Scripts/ (converti depuis TypeScript ou Udon# direct tel quel)."
+              : "Aucun script attaché : placeholder documenté à l'export. Crée un script dans l'onglet Scripts puis attache-le ici."}
+          </p>
+          <button type="button" className="btn !py-0.5 !px-2 text-[11px] mt-1" onClick={() => props.openScripts(obj.scriptId)}>
+            Ouvrir l'onglet Scripts
+          </button>
+        </>
+      ), [{ label: "Remove Component", action: () => { props.attachScript(null); update({ vrc: { ...obj.vrc, udonBehaviour: false } }); } }])}
 
       {/* Add Component, comme Unity */}
       <div className="p-3 relative">
@@ -2240,7 +3926,7 @@ function InspectorBody(props: {
                 { label: "VRC Spatial Audio Source", action: () => update({ vrc: { ...obj.vrc, spatialAudio: true } }) },
                 { label: "VRC Avatar Pedestal", action: () => update({ vrc: { ...obj.vrc, avatarPedestal: true } }) },
                 { label: "VRC UI Shape", action: () => update({ vrc: { ...obj.vrc, uiShape: true } }) },
-                { label: "Udon Behaviour (placeholder)", action: () => update({ vrc: { ...obj.vrc, udonBehaviour: true } }) },
+                { label: "Udon Behaviour (script .ts / .cs)", action: () => update({ vrc: { ...obj.vrc, udonBehaviour: true } }) },
               ]}
             />
           </div>

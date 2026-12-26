@@ -79,7 +79,8 @@ html, body { height: 100%; margin: 0; }
 }
 
 .panel { background: var(--panel); border-right: 1px solid var(--border); display: flex; flex-direction: column; min-height: 0; min-width: 0; }
-.panel-head { background: var(--header); display: flex; align-items: center; gap: 2px; padding: 0 6px; height: 26px; flex: none; }
+.panel-head { background: var(--header); display: flex; align-items: center; gap: 2px; padding: 0 6px; height: 26px; flex: none; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+.panel-head::-webkit-scrollbar { display: none; }
 .tab { padding: 3px 10px; font-size: 12px; color: var(--dim); border-radius: 3px 3px 0 0; cursor: pointer; white-space: nowrap; }
 .tab.active { background: var(--panel); color: var(--text); }
 .tool-btn { display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 26px; border-radius: 3px; color: var(--dim); cursor: pointer; flex: none; }

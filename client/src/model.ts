@@ -8,6 +8,9 @@ export const UNITY_REFERENCE_VERSION = "2022.3.22f1";
 export const VRC_SDK_WORLDS_VERSION = "3.10.7";
 export const UNITY_REFERENCE_LABEL = `Unity ${UNITY_REFERENCE_VERSION} · VRChat SDK Worlds ${VRC_SDK_WORLDS_VERSION}`;
 
+import { compileScript, TS_TEMPLATE, type ScriptAsset } from "./udon";
+export type { ScriptAsset, ScriptLanguage } from "./udon";
+
 export type Kind =
   | "empty" | "cube" | "sphere" | "capsule" | "cylinder" | "plane" | "quad"
   | "dirLight" | "pointLight" | "spotLight" | "camera" | "spawn"
@@ -58,11 +61,18 @@ export interface GameObjectData {
   light: { intensity: number; range: number; angle: number; color: string };
   cameraFov: number;
   vrc: VrcComponents;
+  // Script attaché (TypeScript converti ou Udon# direct) via l'Udon
+  // Behaviour ; null = aucun. Voir client/src/udon.ts.
+  scriptId: string | null;
 }
 
 export interface SceneData {
   name: string;
   objects: GameObjectData[];
+  // Scripts du projet (.ts convertis en Udon# à l'export, .cs Udon#
+  // directs exportés tels quels). Dans la scène : sauvegarde workspace et
+  // synchronisation room les transportent comme les objets.
+  scripts: ScriptAsset[];
 }
 
 export const TAGS = ["Untagged", "Respawn", "Finish", "EditorOnly", "MainCamera", "Player", "GameController"];
@@ -121,6 +131,7 @@ export function makeObject(kind: Kind, scene: SceneData, parentId: string | null
     tag: d.tag ?? "Untagged", layer: d.layer ?? "Default",
     light: d.light ?? { intensity: 1, range: 10, angle: 30, color: "#ffffff" },
     cameraFov: 60,
+    scriptId: null,
     vrc: (() => {
       const v = defaultVrc();
       if (kind === "spawn") v.sceneDescriptor.enabled = true;
@@ -150,24 +161,28 @@ export function cleanProjectName(raw: string): string {
 // Modèle « Map VRChat » : scène minimale valide (sol, spawn + Scene
 // Descriptor, lumière, caméra, cube, miroir), nommée d'après le projet.
 export function defaultScene(name = "SampleScene"): SceneData {
-  const empty: SceneData = { name, objects: [] };
+  const empty: SceneData = { name, objects: [], scripts: [] };
   const cam = makeObject("camera", empty);
   const light = makeObject("dirLight", empty);
   const ground = makeObject("plane", empty); ground.name = "Ground";
   const cube = makeObject("cube", empty); cube.pos = [0, 0.5, 2];
   const spawn = makeObject("spawn", empty); spawn.pos = [0, 0, -2];
   const mirror = makeObject("mirror", empty);
-  return { name, objects: [cam, light, ground, cube, spawn, mirror] };
+  return {
+    name,
+    objects: [cam, light, ground, cube, spawn, mirror],
+    scripts: [{ id: newId(), name: "InteractExample", language: "typescript", source: TS_TEMPLATE }],
+  };
 }
 
 // Modèle « Vide » : caméra + lumière directionnelle seulement, comme une
 // scène Unity neuve. Les validations VRChat signaleront le spawn/descriptor
 // manquants jusqu'à leur ajout.
 export function emptyScene(name = "EmptyScene"): SceneData {
-  const empty: SceneData = { name, objects: [] };
+  const empty: SceneData = { name, objects: [], scripts: [] };
   const cam = makeObject("camera", empty);
   const light = makeObject("dirLight", empty);
-  return { name, objects: [cam, light] };
+  return { name, objects: [cam, light], scripts: [] };
 }
 
 export function descendants(scene: SceneData, id: string): string[] {
@@ -403,7 +418,7 @@ AudioListener:
     }
     // Composants VRChat SDK Worlds : placeholders documentés champ par champ.
     // Le vrai script (GUID du SDK) se branche dans Unity ; voir README du zip.
-    const vrcDocs: { name: string; fields: string }[] = [];
+    const vrcDocs: { name: string; fields: string; scriptGuid?: string }[] = [];
     const v = o.vrc ?? defaultVrc();
     if (v.sceneDescriptor.enabled) vrcDocs.push({
       name: "VRC_SceneDescriptor",
@@ -422,7 +437,19 @@ AudioListener:
     if (v.spatialAudio) vrcDocs.push({ name: "VRC_SpatialAudioSource", fields: "  # Audio spatialisé : Gain / Near / Far / Volumetric Radius à régler dans Unity." });
     if (v.avatarPedestal) vrcDocs.push({ name: "VRC_AvatarPedestal", fields: "  # Piédestal d'avatar : renseigner l'Avatar ID (blueprint) dans Unity." });
     if (v.uiShape) vrcDocs.push({ name: "VRC_UIShape", fields: "  # Rend un Canvas Unity interactif au laser VRChat." });
-    if (v.udonBehaviour) vrcDocs.push({ name: "UdonBehaviour (placeholder)", fields: "  # Programme UdonSharp à créer et brancher dans Unity. Aucun C# arbitraire n'est compatible VRChat." });
+    if (v.udonBehaviour) {
+      const attached = o.scriptId ? (scene.scripts ?? []).find((sc) => sc.id === o.scriptId) : undefined;
+      if (attached) {
+        const compiled = compileScript(attached);
+        vrcDocs.push({
+          name: `UdonBehaviour — script ${compiled.fileName} (${attached.language === "typescript" ? "converti depuis TypeScript" : "Udon# direct"})`,
+          fields: `  # Script attaché dans l'éditeur : Assets/Scripts/${compiled.fileName} (GUID ci-dessous = celui de son .meta).\n  # Dans Unity, le SDK génère le programme UdonSharp depuis ce .cs : vérifie que l'UdonBehaviour pointe sur ce programme, puis règle les champs publics dans l'Inspector.`,
+          scriptGuid: guidFrom(`script:${compiled.className}`),
+        } as { name: string; fields: string });
+      } else {
+        vrcDocs.push({ name: "UdonBehaviour (placeholder)", fields: "  # Aucun script attaché dans l'éditeur : attache un script .ts/.cs (onglet Scripts) ou crée le programme UdonSharp dans Unity. Aucun C# arbitraire n'est compatible VRChat." });
+      }
+    }
     for (const doc of vrcDocs) {
       const mid = nextExtra();
       components.push({ fileID: mid });
@@ -437,7 +464,7 @@ MonoBehaviour:
   m_EditorHideFlags: 0
   # PLACEHOLDER VRChat : ${doc.name} — remplace ce script manquant par le
   # composant du SDK Worlds (même nom) dans Unity, puis reporte les champs :
-  m_Script: {fileID: 11500000, guid: 00000000000000000000000000000000, type: 3}
+  m_Script: {fileID: 11500000, guid: ${doc.scriptGuid ?? "00000000000000000000000000000000"}, type: 3}
   m_Name:
   m_EditorClassIdentifier:
 ${doc.fields}`);
@@ -536,6 +563,29 @@ Material:
     });
   }
 
+  // Scripts : TypeScript converti en Udon# (.cs) ou Udon# direct exporté
+  // tel quel, dans Assets/Scripts/ avec .meta (GUID stable, référencé par
+  // l'UdonBehaviour des objets attachés). Un script en erreur n'est jamais
+  // exporté en C# faux : sa source et le rapport d'erreurs partent à la place.
+  for (const script of scene.scripts ?? []) {
+    const compiled = compileScript(script);
+    if (compiled.ok && compiled.csharp) {
+      files.push({ path: `Assets/Scripts/${compiled.fileName}`, content: compiled.csharp });
+      files.push({
+        path: `Assets/Scripts/${compiled.fileName}.meta`,
+        content: `fileFormatVersion: 2\nguid: ${guidFrom(`script:${compiled.className}`)}\nMonoImporter:\n  externalObjects: {}\n  serializedVersion: 2\n  defaultReferences: []\n  executionOrder: 0\n  icon: {instanceID: 0}\n  userData: \n  assetBundleName: \n  assetBundleVariant: \n`,
+      });
+    } else {
+      const ext = script.language === "typescript" ? "ts" : "cs";
+      files.push({ path: `Assets/Scripts/${script.name}.${ext}.source.txt`, content: script.source });
+      files.push({
+        path: `Assets/Scripts/${script.name}.ERREURS.txt`,
+        content: `Script « ${script.name} » (${script.language === "typescript" ? "TypeScript" : "Udon# direct"}) NON exporté en .cs : corrige ces erreurs dans l'éditeur (onglet Scripts) puis réexporte.\n\n`
+          + compiled.issues.map((i) => `${i.level === "error" ? "ERREUR" : "Avertissement"}${i.line ? ` ligne ${i.line}` : ""} : ${i.message}`).join("\n") + "\n",
+      });
+    }
+  }
+
   files.push({
     path: "ProjectSettings/ProjectVersion.txt",
     content: `m_EditorVersion: ${UNITY_REFERENCE_VERSION}\n`,
@@ -561,6 +611,16 @@ Creator Companion — pas Unity 6). Le fichier
 5. Vérifie les matériaux : chaque primitive utilise un matériau Standard généré dans \`Assets/Materials\` (couleur, metallic, smoothness = 1 - roughness). Remplace-les par tes propres matériaux/textures si besoin.
 6. Menu **VRChat SDK > Show Control Panel** : connecte ton compte, onglet Builder, **Build & Test** pour tester en local, puis **Build & Publish** pour publier (compte VRChat avec Trust Rank suffisant requis).
 
+## Scripts (TypeScript → Udon# et Udon# direct)
+${(scene.scripts ?? []).length ? (scene.scripts ?? []).map((sc) => {
+    const c = compileScript(sc);
+    return `- \`Assets/Scripts/${c.ok ? c.fileName : `${sc.name}.ERREURS.txt`}\` — ${sc.language === "typescript" ? "converti depuis le TypeScript de l'éditeur" : "Udon# direct, exporté tel quel"}${c.ok ? "" : " (EN ERREUR : voir le rapport, aucun C# faux n'a été généré)"}.`;
+  }).join("\n") : "- Aucun script dans cette map (onglet Scripts de l'éditeur pour en créer)."}
+Dans Unity, le SDK Worlds génère le programme UdonSharp depuis chaque .cs ;
+vérifie que chaque UdonBehaviour de la scène pointe sur le bon programme et
+règle ses champs publics. La compilation Udon finale est validée ici, dans
+Unity — l'éditeur convertit/valide la structure, il ne compile pas l'Udon.
+
 ## Ce qui est exporté
 - Hiérarchie, Transforms (position/rotation/échelle), état actif, Tag et Layer (index).
 - Primitives Unity (Cube/Sphere/Capsule/Cylinder/Plane/Quad) via les meshes builtin.
@@ -583,17 +643,23 @@ Creator Companion — pas Unity 6). Le fichier
 export function parseSceneJson(text: string): SceneData {
   const raw: unknown = JSON.parse(text);
   if (!raw || typeof raw !== "object") throw new Error("JSON de scène invalide.");
-  const obj = raw as { name?: unknown; objects?: unknown };
+  const obj = raw as { name?: unknown; objects?: unknown; scripts?: unknown };
   if (!Array.isArray(obj.objects)) throw new Error("JSON de scène invalide : champ objects manquant.");
   const objects = (obj.objects as GameObjectData[]).map((o) => ({
-    ...makeObject((o.kind as Kind) ?? "empty", { name: "", objects: [] }),
+    ...makeObject((o.kind as Kind) ?? "empty", { name: "", objects: [], scripts: [] }),
     ...o,
     vrc: { ...defaultVrc(), ...(o.vrc ?? {}),
       sceneDescriptor: { ...defaultVrc().sceneDescriptor, ...(o.vrc?.sceneDescriptor ?? {}) },
       pickup: { ...defaultVrc().pickup, ...(o.vrc?.pickup ?? {}) } },
     id: typeof o.id === "string" && o.id ? o.id : newId(),
   }));
-  return { name: typeof obj.name === "string" ? obj.name : "ImportedScene", objects };
+  const scripts: ScriptAsset[] = Array.isArray(obj.scripts)
+    ? (obj.scripts as ScriptAsset[]).filter(
+        (sc) => sc && typeof sc.name === "string" && typeof sc.source === "string"
+          && (sc.language === "typescript" || sc.language === "udonsharp"),
+      ).map((sc) => ({ ...sc, id: typeof sc.id === "string" && sc.id ? sc.id : newId() }))
+    : [];
+  return { name: typeof obj.name === "string" ? obj.name : "ImportedScene", objects, scripts };
 }
 
 const MESH_KIND: Record<number, Kind> = { 10202: "cube", 10207: "sphere", 10208: "capsule", 10206: "cylinder", 10209: "plane", 10210: "quad" };
@@ -648,7 +714,7 @@ export function parseUnityYaml(text: string, fileName: string): SceneData {
   const goByTransform = new Map<number, number>();
   for (const [go, tr] of trByGo) goByTransform.set(tr.fileId, go);
 
-  const scene: SceneData = { name: fileName.replace(/\.unity$/i, "") || "ImportedScene", objects: [] };
+  const scene: SceneData = { name: fileName.replace(/\.unity$/i, "") || "ImportedScene", objects: [], scripts: [] };
   for (const [fileId, doc] of gameObjects) {
     const kind = meshByGo.get(fileId) ?? lightByGo.get(fileId) ?? (cameraGos.has(fileId) ? "camera" : "empty");
     const o = makeObject(kind, scene);
@@ -805,6 +871,23 @@ export function validateVRChat(scene: SceneData, platform: "pc" | "quest"): VrcI
     }
     if (o.vrc?.mirror && o.layer !== "MirrorReflection") {
       issues.push({ level: "warning", message: `${o.name} : miroir hors layer MirrorReflection (layer actuel : ${o.layer}).` });
+    }
+  }
+  for (const script of scene.scripts ?? []) {
+    const compiled = compileScript(script);
+    for (const issue of compiled.issues) {
+      issues.push({
+        level: issue.level,
+        message: `Script ${script.name}.${script.language === "typescript" ? "ts" : "cs"}${issue.line ? ` ligne ${issue.line}` : ""} : ${issue.message}`,
+      });
+    }
+  }
+  for (const o of active) {
+    if (o.scriptId && !(scene.scripts ?? []).some((sc) => sc.id === o.scriptId)) {
+      issues.push({ level: "error", message: `${o.name} : script attaché introuvable dans le projet (supprimé ?) — détache-le ou rattache un script existant.` });
+    }
+    if (o.vrc?.udonBehaviour && !o.scriptId) {
+      issues.push({ level: "warning", message: `${o.name} : Udon Behaviour sans script attaché — placeholder exporté, attache un script .ts/.cs dans l'onglet Scripts.` });
     }
   }
   if (!issues.length) issues.push({ level: "warning", message: "Aucun problème détecté : la map est prête à builder dans Unity (Build & Test via le SDK)." });
