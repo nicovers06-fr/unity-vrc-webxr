@@ -17,10 +17,7 @@ import {
 } from "./model";
 import { RoomNetwork, type DataMessage, type PeerInfo } from "./network";
 import { api } from "./api";
-import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
-import type { Actions } from "../../server/src/actions";
-
-const FIELDS = actionFields<typeof Actions>();
+import { FIELDS } from "./fields";
 
 type LogType = "log" | "warning" | "error";
 interface LogEntry { id: number; type: LogType; text: string; time: string }

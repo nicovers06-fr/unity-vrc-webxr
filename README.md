@@ -97,7 +97,8 @@ server/
 drizzle/                 Migrations SQLite de la base intégrée de l'espace
 scripts/bundle.mjs       Assemble le bundle déployable autonome (bundle/)
 .github/workflows/       CI/CD : tests PostgreSQL réel, puis build, bundle,
-                         migration et déploiement alwaysdata via SCP
+                         migration, déploiement alwaysdata via SCP et
+                         redémarrage du site via l'API REST alwaysdata
 docker-compose.yml       PostgreSQL local optionnel (volume persistant)
 space.json               Métadonnées de l'espace Muse d'origine
 ```
@@ -297,29 +298,51 @@ automatise, dans cet ordre :
    `passphrase`) et **sans fingerprint** (aucun champ `fingerprint` :
    l'identité de l'hôte SSH n'est donc pas vérifiée, c'est le choix
    demandé). Port SSH **22 en dur** dans le workflow, pas de secret.
+6. **Redémarrage du site** (job `restart`, après le déploiement) via
+   l'**API REST alwaysdata** :
+   `POST https://api.alwaysdata.com/v1/site/{SITE_ID}/restart/` en
+   authentification Basic, utilisateur `APIKEY account=[compte]` et mot
+   de passe vide. Le nom de compte est réutilisé depuis le secret
+   `ALWAYSDATA_USERNAME` ; seuls le token API et l'ID du site sont des
+   secrets supplémentaires (voir ci-dessous). Échec clair en français si
+   un secret manque ou si l'API répond autre chose qu'un 2xx ; le token
+   n'apparaît jamais dans les logs.
 
 Déclencheurs : **push sur `main`** et **lancement manuel**
-(`workflow_dispatch`) uniquement ; le job de déploiement est en plus
-verrouillé sur la branche `main`, donc aucun déploiement depuis une pull
-request ni depuis une autre branche. Une concurrence
-(`alwaysdata-production`, sans annulation) empêche deux déploiements
-simultanés, et les permissions du workflow sont minimales
-(`contents: read`).
+(`workflow_dispatch`) uniquement ; les jobs de déploiement et de
+redémarrage sont en plus verrouillés sur la branche `main`, donc aucun
+déploiement ni redémarrage depuis une pull request ni depuis une autre
+branche. Une concurrence (`alwaysdata-production`, sans annulation)
+empêche deux déploiements/redémarrages simultanés, et les permissions du
+workflow sont minimales (`contents: read`).
 
-### Secrets GitHub à renseigner (exactement cinq, aucun doublon)
+### Secrets GitHub à renseigner (exactement sept, aucun doublon)
 
 Dans le repo GitHub : **Settings > Secrets and variables > Actions >
 New repository secret**. Ce sont les seuls secrets nécessaires — pas de
 secret pour le port SSH (22 en dur), pas de secrets `PORT`/`HOST`
-(valeurs fixes du `.env` généré), aucune valeur dérivable redemandée :
+(valeurs fixes du `.env` généré), pas de secret de compte pour l'API
+(`ALWAYSDATA_USERNAME` est réutilisé en `account=`), aucune valeur
+dérivable redemandée :
 
 | Secret | Rôle | Exemple fictif |
 |---|---|---|
 | `DATABASE_URL` | URL PostgreSQL de production, réutilisée pour la migration en CI **et** écrite dans le `.env` déployé | `postgres://utilisateur:motdepasse@hote-postgresql.alwaysdata.net:5432/base_unity_vrc_webxr` |
 | `ALWAYSDATA_HOST` | Hôte SSH du compte alwaysdata | `ssh-compte.alwaysdata.net` |
-| `ALWAYSDATA_USERNAME` | Utilisateur SSH du compte alwaysdata | `compte` |
+| `ALWAYSDATA_USERNAME` | Utilisateur SSH du compte alwaysdata, réutilisé comme `account=` pour l'API REST | `compte` |
 | `ALWAYSDATA_PASSWORD` | Mot de passe SSH du compte alwaysdata (pas celui de la base) | `mot-de-passe-ssh-du-compte` |
 | `ALWAYSDATA_TARGET` | Dossier de destination du bundle sur alwaysdata (dossier dédié à l'app) | `/home/compte/www/unity-vrc-webxr` |
+| `ALWAYSDATA_API_TOKEN` | Token API alwaysdata, pour le redémarrage du site via l'API REST | `token-api-alwaysdata` |
+| `ALWAYSDATA_SITE_ID` | ID numérique du site Node.js alwaysdata à redémarrer | `123456` |
+
+Où trouver les deux secrets du redémarrage, dans l'administration
+alwaysdata :
+
+- **`ALWAYSDATA_API_TOKEN`** : menu **Profil**, section token API
+  (l'authentification à deux facteurs, 2FA, doit être activée sur le
+  compte pour pouvoir générer le token).
+- **`ALWAYSDATA_SITE_ID`** : **Web > Sites**, l'ID numérique du site
+  Node.js de l'application (visible sur la page du site).
 
 ### Configuration du site Node.js sur alwaysdata
 
@@ -339,18 +362,19 @@ bundle. Le dossier cible doit être dédié à l'application : le
 déploiement écrase les fichiers du bundle (`overwrite`) mais ne supprime
 pas les fichiers étrangers déjà présents.
 
-### Redémarrage après déploiement (manuel, honnêtement)
+### Redémarrage après déploiement (automatique)
 
-SCP copie les fichiers, mais **ne redémarre pas** le processus Node déjà
-en cours, et le workflow n'implémente aucun redémarrage automatique
-(pas de secret d'API alwaysdata supplémentaire, pour garder la liste
-minimale ci-dessus). Concrètement :
-
-- Au **premier déploiement**, visite l'URL du site : alwaysdata démarre
-  le processus à la première requête.
-- Aux **déploiements suivants**, si le site tournait déjà, redémarre-le
-  dans l'administration alwaysdata (**Web > Sites > Redémarrer**), puis
-  vérifie la route `/health` du site (front, base `ok`, relais).
+SCP copie les fichiers, mais ne redémarre pas le processus Node déjà en
+cours : c'est le job `restart` du workflow qui s'en charge, juste après
+le déploiement, via l'API REST alwaysdata
+(`POST /v1/site/{ALWAYSDATA_SITE_ID}/restart/`, authentification Basic
+`ALWAYSDATA_API_TOKEN account=ALWAYSDATA_USERNAME`, mot de passe vide).
+Aucune intervention manuelle n'est nécessaire : après un run vert, la
+nouvelle version est chargée — vérifie simplement la route `/health` du
+site (front, base `ok`, relais). Si le job `restart` échoue (secret
+manquant, token ou ID de site invalide), le déploiement SCP, lui, a déjà
+eu lieu : corrige le secret concerné et relance le workflow, ou
+redémarre le site à la main dans **Web > Sites > Redémarrer**.
 
 ## Lancer le relais WebSocket seul
 
@@ -410,20 +434,27 @@ santé.
 
 ## L'éditeur lui-même
 
-Ce code est celui d'un **espace Muse** (TypeScript) : dans l'espace, le
-frontend React et les actions serveur tournent sur la plateforme Muse,
-via le SDK `@hatch/space-sdk` (voir `space.json`), avec sa base SQLite
-intégrée. Le même code se lance aussi **en auto-hébergé** hors plateforme
-(front + back, une commande Node, un seul port, PostgreSQL) : voir la
-section « Auto-hébergement » ci-dessus. Les versions des dépendances dans
-`package.json` sont celles utilisées par l'espace, plus `pg` pour le
-standalone ; le lockfile de la plateforme n'est pas inclus car il
-référence des chemins locaux.
+Ce code est celui d'un **espace Muse** (TypeScript) : dans l'espace, les
+actions serveur (`server/src/actions.ts`) tournent sur la plateforme Muse,
+via son SDK `@hatch/space-sdk` (voir `space.json`), avec sa base SQLite
+intégrée. Ce SDK est **privé** : il n'existe pas sur npm public, donc il
+n'est **pas** une dépendance de ce repo et la CI ne l'installe jamais. Le
+client, lui, est découplé du SDK : client API fetch maison
+(`client/src/api.ts`, protocole `POST ./actions` commun aux deux serveurs)
+et build Bun + plugin Tailwind officiel (`client/build.mjs`), uniquement
+des paquets publics. `bun run typecheck` couvre donc le périmètre public
+(le client) ; `server/src/actions.ts`, réservé à l'espace hébergé, n'est
+ni typechecké, ni buildé, ni déployé par la CI — le back auto-hébergé est
+`server/standalone.mjs`, qui implémente le même contrat d'actions sur
+PostgreSQL. Le même code se lance ainsi **en auto-hébergé** hors plateforme
+(front + back, une commande Node, un seul port) : voir la section
+« Auto-hébergement » ci-dessus. Le lockfile de la plateforme n'est pas
+inclus car il référence des chemins locaux.
 
 ```bash
-bun install
-bun run typecheck
-bun run build        # build client + serveur (nécessite le SDK de la plateforme)
+bun install          # paquets publics uniquement
+bun run typecheck    # client (périmètre public)
+bun run build        # build du front (client/dist)
 node server/standalone.mjs   # auto-hébergé : front + back, un seul port
 ```
 
