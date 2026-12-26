@@ -92,8 +92,11 @@ jobs:
       - name: Installer les dépendances
         run: bun install
 
-      # Exactement cinq secrets, sans doublon (voir le README) :
-      # DATABASE_URL est réutilisé pour la migration ET le .env déployé.
+      # Sept secrets au total, sans doublon (voir le README) : les cinq
+      # vérifiés ici pour le déploiement, plus ALWAYSDATA_API_TOKEN et
+      # ALWAYSDATA_SITE_ID vérifiés par le job restart ci-dessous.
+      # DATABASE_URL est réutilisé pour la migration ET le .env déployé,
+      # ALWAYSDATA_USERNAME est réutilisé par le job restart (account=).
       - name: Vérifier les secrets requis
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
@@ -112,7 +115,7 @@ jobs:
             echo "::error::Secrets GitHub manquants :$missing (voir la section Déploiement du README)."
             exit 1
           fi
-          echo "Les cinq secrets requis sont présents (valeurs jamais affichées)."
+          echo "Les cinq secrets de déploiement sont présents (valeurs jamais affichées)."
 
       # PORT et HOST sont des valeurs fixes de repli, pas des secrets :
       # sur alwaysdata, les variables HOST/IP et PORT fournies par la
@@ -170,9 +173,73 @@ jobs:
           strip_components: 1
           overwrite: true
 
-      - name: Rappel redémarrage alwaysdata
+      - name: Bundle déployé
         run: |
-          echo "Bundle copié sur alwaysdata."
-          echo "SCP copie les fichiers mais ne redémarre pas le processus Node déjà en cours :"
-          echo "si le site tournait déjà, redémarre-le dans alwaysdata (Web > Sites > Redémarrer),"
-          echo "puis vérifie la route /health du site."
+          echo "Bundle copié sur alwaysdata via SCP."
+          echo "Le job restart ci-dessous redémarre le site via l'API REST alwaysdata"
+          echo "pour charger la nouvelle version, sans intervention manuelle."
+
+  # Redémarrage du site Node.js après le déploiement SCP, via l'API REST
+  # alwaysdata : POST /v1/site/{SITE_ID}/restart/ en authentification
+  # Basic, utilisateur « APIKEY account=[compte] », mot de passe vide
+  # (doc officielle alwaysdata). Deux secrets supplémentaires seulement :
+  # ALWAYSDATA_API_TOKEN et ALWAYSDATA_SITE_ID ; le nom de compte est
+  # réutilisé depuis ALWAYSDATA_USERNAME, aucun doublon.
+  restart:
+    name: Redémarrage du site alwaysdata (API REST)
+    needs: deploy
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: alwaysdata-production
+      cancel-in-progress: false
+    steps:
+      - name: Redémarrer le site via l'API REST alwaysdata
+        env:
+          ALWAYSDATA_API_TOKEN: ${{ secrets.ALWAYSDATA_API_TOKEN }}
+          ALWAYSDATA_SITE_ID: ${{ secrets.ALWAYSDATA_SITE_ID }}
+          ALWAYSDATA_USERNAME: ${{ secrets.ALWAYSDATA_USERNAME }}
+        run: |
+          missing=""
+          for name in ALWAYSDATA_API_TOKEN ALWAYSDATA_SITE_ID ALWAYSDATA_USERNAME; do
+            if [ -z "${!name}" ]; then
+              missing="$missing $name"
+            fi
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::Secrets GitHub manquants pour le redémarrage :$missing (voir la section Déploiement du README)."
+            exit 1
+          fi
+          case "$ALWAYSDATA_SITE_ID" in
+            *[!0-9]*)
+              echo "::error::ALWAYSDATA_SITE_ID doit être l'ID numérique du site Node.js alwaysdata."
+              exit 1
+              ;;
+          esac
+          response_file="$(mktemp)"
+          trap 'rm -f "$response_file"' EXIT
+          # Le token transite uniquement dans l'en-tête d'authentification
+          # Basic : jamais affiché (pas de set -x, curl en mode silencieux).
+          if ! http_code="$(curl -sS -X POST --basic \
+              --user "$ALWAYSDATA_API_TOKEN account=$ALWAYSDATA_USERNAME:" \
+              -o "$response_file" -w '%{http_code}' \
+              "https://api.alwaysdata.com/v1/site/$ALWAYSDATA_SITE_ID/restart/")"; then
+            echo "::error::Appel à l'API REST alwaysdata impossible (réseau ou DNS) : le site n'a pas été redémarré."
+            exit 1
+          fi
+          case "$http_code" in
+            2*)
+              echo "Site alwaysdata $ALWAYSDATA_SITE_ID redémarré via l'API REST (HTTP $http_code)."
+              echo "La nouvelle version est chargée ; vérifie la route /health du site."
+              ;;
+            *)
+              echo "::error::L'API REST alwaysdata a refusé le redémarrage du site $ALWAYSDATA_SITE_ID (HTTP $http_code). Réponse de l'API :"
+              cat "$response_file"
+              echo
+              echo "Vérifie ALWAYSDATA_API_TOKEN (token API du menu Profil) et ALWAYSDATA_SITE_ID (ID numérique du site)."
+              exit 1
+              ;;
+          esac
