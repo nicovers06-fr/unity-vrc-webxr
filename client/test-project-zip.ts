@@ -7,7 +7,7 @@
 // retrouvés attachés par GUID, matériaux, prefabs, ProjectSettings), zip
 // invalide / sans scène / .unity binaire / zip slip refusés proprement.
 import {
-  buildUnityExport, defaultScene, makeObject, zipFiles,
+  buildUnityExport, defaultScene, makeObject, validateVRChat, zipFiles,
   type ProjectPrefab,
 } from "./src/model";
 import { importProjectZip, listProjectZipScenes, ProjectZipError } from "./src/projectZip";
@@ -227,6 +227,76 @@ MonoBehaviour:
   const spawn = imported.scene.objects.find((o) => o.vrc.sceneDescriptor.enabled);
   check("yaml seul : Scene Descriptor relu avec sa capacité",
     Boolean(spawn) && (spawn?.vrc.sceneDescriptor.capacity ?? 0) > 0);
+  check("yaml seul : VRCWorld relu comme descriptor + spawn, 0 erreur",
+    Boolean(spawn && spawn.name === "VRCWorld" && spawn.sdkPrefabId === "vrcWorld"
+      && spawn.kind === "spawn")
+    && validateVRChat(imported.scene, "pc").every((i) => i.level !== "error"));
+}
+
+// 3b. Projet Unity générique avec VRCWorld déplié (descriptor = GUID SDK
+// inconnu hors Unity, enfant Spawn Point) : reconnu descriptor + spawn,
+// aucune erreur absurde « Aucun Spawn Point / Aucun descriptor ».
+{
+  const worldUnity = `%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!1 &100
+GameObject:
+  m_Component:
+  - component: {fileID: 101}
+  - component: {fileID: 102}
+  m_Layer: 0
+  m_Name: VRCWorld
+  m_TagString: Untagged
+  m_IsActive: 1
+--- !u!4 &101
+Transform:
+  m_GameObject: {fileID: 100}
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 0, y: 0, z: 0}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_Children:
+  - {fileID: 201}
+  m_Father: {fileID: 0}
+--- !u!114 &102
+MonoBehaviour:
+  m_GameObject: {fileID: 100}
+  m_Enabled: 1
+  m_Script: {fileID: 11500000, guid: cccccccccccccccccccccccccccccccc, type: 3}
+  m_Name:
+  m_EditorClassIdentifier:
+  capacity: 16
+--- !u!1 &200
+GameObject:
+  m_Component:
+  - component: {fileID: 201}
+  m_Layer: 0
+  m_Name: Spawn Point
+  m_TagString: Untagged
+  m_IsActive: 1
+--- !u!4 &201
+Transform:
+  m_GameObject: {fileID: 200}
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 0, y: 0, z: -2}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_Children: []
+  m_Father: {fileID: 101}
+`;
+  const bytes = await makeZip([
+    { path: "ProjetBaseMondeVRChat/Assets/Scenes/Main.unity", content: worldUnity },
+    { path: "ProjetBaseMondeVRChat/ProjectSettings/ProjectVersion.txt", content: "m_EditorVersion: 2022.3.22f1\n" },
+  ]);
+  const imported = await importProjectZip(bytes);
+  const world = imported.scene.objects.find((o) => o.name === "VRCWorld");
+  const spawnPoint = imported.scene.objects.find((o) => o.name === "Spawn Point");
+  check("zip Unity VRCWorld : reconnu prefab SDK, descriptor + spawn",
+    Boolean(world && world.sdkPrefabId === "vrcWorld" && world.kind === "spawn"
+      && world.vrc.sceneDescriptor.enabled
+      && spawnPoint?.kind === "spawn" && !spawnPoint.vrc.sceneDescriptor.enabled),
+    JSON.stringify(imported.scene.objects.map((o) => [o.name, o.kind, o.sdkPrefabId])));
+  const errors = validateVRChat(imported.scene, "pc").filter((i) => i.level === "error");
+  check("zip Unity VRCWorld : 0 erreur spawn/descriptor", errors.length === 0,
+    errors.map((i) => i.message).join(" | "));
 }
 
 // 4. Refus propres : zip invalide, sans scène, .unity binaire, zip slip.

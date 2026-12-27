@@ -15,8 +15,9 @@ import { Editor3D, VR_CONTROL_LINES, xrBlockedByPermissionsPolicy, type Presence
 import {
   ALL_KINDS, INTERACTION_METHODS, LAYERS, READY_TO_PLACE_GROUPS, SDK_PREFABS, TAGS,
   UNITY_REFERENCE_LABEL, VRC_COMPONENT_CATALOG, applyVrcSettings, buildUnityExport,
-  cleanProjectName, defaultScene, descendants, downloadBlob, emptyScene, isLightKind,
-  isMeshKind, isVrcComponentEnabled, kindLabel, makeReadyObjects, makeSdkPrefabObjects,
+  cleanProjectName, defaultScene, descendants, downloadBlob, emptyScene, findSpawnObject,
+  isLightKind, isMeshKind, isVrcComponentEnabled, isVrcWorldObject, kindLabel,
+  makeReadyObjects, makeSdkPrefabObjects,
   materialName, newId, normalizeInteraction, normalizeVrc, parseSceneJson, parseUnityYaml,
   sdkPrefabById, setVrcComponentEnabled,
   validateVRChat, vrcBudgets, zipFiles, type GameObjectData, type InteractionMethod,
@@ -905,7 +906,7 @@ export function App() {
   }, [moveTab]);
 
   const enterVR = useCallback(async () => {
-    const spawn = sceneRef.current.objects.find((o) => o.kind === "spawn");
+    const spawn = findSpawnObject(sceneRef.current);
     const result = await editorRef.current?.enterVR(spawn?.pos);
     if (result === "blocked") setVrHelpOpen(true);
   }, []);
@@ -1470,7 +1471,7 @@ export function App() {
     if (playRef.current === "edit") {
       playSnapshot.current = JSON.stringify(sceneRef.current);
       velocities.current.clear();
-      const spawn = sceneRef.current.objects.find((o) => o.kind === "spawn");
+      const spawn = findSpawnObject(sceneRef.current);
       editor.physicsStep = physicsStep;
       editor.paused = false;
       // Interpréteur honnête des scripts attachés (TS + Udon# direct) :
@@ -2750,7 +2751,7 @@ export function App() {
       },
       {
         name: "validate_vrchat",
-        description: "Validations VRChat de la map (spawn, Scene Descriptor, colliders, pickups, miroirs, budgets) et budgets performance estimés avec rang PC/Quest, comme l'onglet VRChat SDK.",
+        description: "Validations VRChat de la map (VRCWorld = Scene Descriptor + spawn, colliders, pickups, miroirs, budgets) et budgets performance estimés avec rang PC/Quest, comme l'onglet VRChat SDK.",
         inputSchema: schema({
           platform: { type: "string", enum: ["pc", "quest"], description: "Plateforme cible (défaut : celle de l'onglet VRChat SDK)." },
         }),
@@ -2867,7 +2868,7 @@ export function App() {
       // ---------- Objets ----------
       {
         name: "create_object",
-        description: "Crée un GameObject comme le menu GameObject : Empty, primitives 3D (cube, sphere, capsule, cylinder, plane, quad), lumières (dirLight, pointLight, spotLight), camera, et tous les objets VRChat prêts à poser (spawn + Scene Descriptor, mirror, video, portal, pedestal, chair, interactButton, door, teleportPad, teleportDestination, respawnZone, launchPad, movingPlatform, pickupProp, objectPoolSpawner, textPanel, billboardSign, imageFrame, urlInputPanel, bigVideoScreen, audioZone, placementZoneBox, sofa, bed, table, stairs, wall, floor, ceiling, ramp, barrier, decorativeLight) et UI Canvas World Space (uiCanvas, uiPanel, uiButton, uiToggle, uiSlider, uiInputField, uiText, uiImage, uiScrollView, uiDropdown — créés sous un Canvas parent avec VRC UI Shape, hiérarchie Canvas > élément), chacun avec ses composants préconfigurés. L'objet créé devient la sélection.",
+        description: "Crée un GameObject comme le menu GameObject : Empty, primitives 3D (cube, sphere, capsule, cylinder, plane, quad), lumières (dirLight, pointLight, spotLight), camera, et tous les objets VRChat prêts à poser (spawn = VRCWorld, Scene Descriptor + spawn du prefab SDK, mirror, video, portal, pedestal, chair, interactButton, door, teleportPad, teleportDestination, respawnZone, launchPad, movingPlatform, pickupProp, objectPoolSpawner, textPanel, billboardSign, imageFrame, urlInputPanel, bigVideoScreen, audioZone, placementZoneBox, sofa, bed, table, stairs, wall, floor, ceiling, ramp, barrier, decorativeLight) et UI Canvas World Space (uiCanvas, uiPanel, uiButton, uiToggle, uiSlider, uiInputField, uiText, uiImage, uiScrollView, uiDropdown — créés sous un Canvas parent avec VRC UI Shape, hiérarchie Canvas > élément), chacun avec ses composants préconfigurés. L'objet créé devient la sélection.",
         inputSchema: schema({
           kind: { type: "string", enum: KINDS, description: "Type d'objet à créer." },
           name: { type: "string", description: "Nom personnalisé (défaut : nom Unity du type, numéroté si déjà pris)." },
@@ -3510,7 +3511,7 @@ export function App() {
       },
       {
         name: "set_play_state",
-        description: "Play / Pause / reprise / Step / Stop comme les boutons centrés d'Unity. Play incarne l'avatar au Spawn (physique simplifiée), lance Start() des scripts attachés et simule les interactions paramétrées par objet (voir set_interaction / interact_object) ; Stop restaure la scène d'avant Play. step avance une frame de physique en Play/Pause.",
+        description: "Play / Pause / reprise / Step / Stop comme les boutons centrés d'Unity. Play incarne l'avatar au spawn du VRCWorld (physique simplifiée), lance Start() des scripts attachés et simule les interactions paramétrées par objet (voir set_interaction / interact_object) ; Stop restaure la scène d'avant Play. step avance une frame de physique en Play/Pause.",
         inputSchema: schema({
           state: { type: "string", enum: ["play", "pause", "resume", "step", "stop"], description: "État demandé." },
         }, ["state"]),
@@ -3768,7 +3769,7 @@ export function App() {
       },
       {
         name: "enter_vr",
-        description: "Entre en VR immersive WebXR (bouton « Entrer en VR »), rig au Spawn, manettes Quest actives. Exige un casque/navigateur WebXR et souvent un geste utilisateur : en fenêtre intégrée sans permission, l'aide VR s'ouvre comme au clic.",
+        description: "Entre en VR immersive WebXR (bouton « Entrer en VR »), rig au spawn du VRCWorld, manettes Quest actives. Exige un casque/navigateur WebXR et souvent un geste utilisateur : en fenêtre intégrée sans permission, l'aide VR s'ouvre comme au clic.",
         inputSchema: schema({}),
         annotations: { consequential: true },
         execute: async () => {
@@ -4116,7 +4117,7 @@ export function App() {
       children: READY_TO_PLACE_GROUPS.map((g) => ({
         label: g.group,
         children: g.kinds.map((k) => ({
-          label: k === "spawn" ? "Spawn Point + VRC Scene Descriptor"
+          label: k === "spawn" ? "VRCWorld (spawn + Scene Descriptor)"
             : k === "mirror" ? "Mirror (VRC Mirror Reflection)"
             : k === "video" ? "Video Player / ProTV"
             : kindLabel(k),
@@ -4557,7 +4558,7 @@ export function App() {
                   )}
                   {tab === "game" && playState === "edit" && (
                     <div className="absolute inset-x-0 top-3 flex justify-center pointer-events-none">
-                      <span className="bg-black/60 text-white text-xs px-3 py-1.5 rounded">Game view — appuie sur Play pour incarner ton avatar au Spawn Point.</span>
+                      <span className="bg-black/60 text-white text-xs px-3 py-1.5 rounded">Game view — appuie sur Play pour incarner ton avatar au spawn du VRCWorld.</span>
                     </div>
                   )}
                   {roomCode && (
@@ -5961,7 +5962,7 @@ export function App() {
                     />
                     <span>
                       <span className="font-semibold block">Map VRChat</span>
-                      <span className="text-[var(--dim)]">Scène minimale valide : sol, Spawn Point + VRC Scene Descriptor, lumière, caméra, cube et miroir.</span>
+                      <span className="text-[var(--dim)]">Scène minimale valide : VRCWorld (Scene Descriptor + spawn), sol, lumière, caméra, cube et miroir.</span>
                     </span>
                   </label>
                   <label className={`flex gap-2.5 mt-2 p-3 rounded border cursor-pointer ${newProjectTemplate === "empty" ? "border-[var(--cyan)] bg-[var(--surface2)]" : "border-[var(--border)]"}`}>
@@ -5974,7 +5975,7 @@ export function App() {
                     />
                     <span>
                       <span className="font-semibold block">Vide</span>
-                      <span className="text-[var(--dim)]">Caméra + lumière directionnelle seulement, comme une scène Unity neuve. À toi d'ajouter le spawn et le Scene Descriptor.</span>
+                      <span className="text-[var(--dim)]">Caméra + lumière directionnelle seulement, comme une scène Unity neuve. À toi d'ajouter le VRCWorld (descriptor + spawn) depuis les prefabs SDK.</span>
                     </span>
                   </label>
                 </fieldset>
@@ -6585,7 +6586,7 @@ function InspectorBody(props: {
         </div>
       ))}
 
-      {vrc.sceneDescriptor.enabled && section("vrc-desc", "VRC Scene Descriptor", (
+      {(vrc.sceneDescriptor.enabled || isVrcWorldObject(obj)) && section("vrc-desc", "VRC Scene Descriptor", (
         <>
           <div className="field-row flex items-center gap-2 py-0.5">
             <span className="field-row-label text-xs text-[var(--dim)] w-[74px] flex-none">Capacity</span>
@@ -6595,9 +6596,9 @@ function InspectorBody(props: {
             <span className="field-row-label text-xs text-[var(--dim)] w-[74px] flex-none">Respawn Y</span>
             <NumField label="m" value={vrc.sceneDescriptor.respawnHeight} step={1} onCommit={(respawnHeight) => update({ vrc: { ...vrc, sceneDescriptor: { ...vrc.sceneDescriptor, respawnHeight } } })} />
           </div>
-          <p className="text-[11.5px] text-[var(--dim)]">Spawns : ce Transform. Placeholder exporté, vrai composant à brancher dans Unity (SDK Worlds).</p>
+          <p className="text-[11.5px] text-[var(--dim)]">{isVrcWorldObject(obj) ? "Porté par le prefab VRCWorld : le spawn, c'est ce Transform (ou son enfant Spawn Point). À l'export, glisse le vrai VRCWorld.prefab dans Unity — aucun descriptor à ajouter à la main." : "Spawns : ce Transform. Placeholder exporté ; dans Unity, ce descriptor est normalement porté par le prefab VRCWorld."}</p>
         </>
-      ), [{ label: "Remove Component", action: () => update({ vrc: { ...vrc, sceneDescriptor: { ...vrc.sceneDescriptor, enabled: false } } }) }])}
+      ), isVrcWorldObject(obj) ? [] : [{ label: "Remove Component", action: () => update({ vrc: { ...vrc, sceneDescriptor: { ...vrc.sceneDescriptor, enabled: false } } }) }])}
 
       {vrc.pickup.enabled && section("vrc-pickup", "VRC Pickup", (
         <>

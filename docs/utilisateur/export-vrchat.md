@@ -14,14 +14,13 @@ Ouvre l'onglet **VRChat SDK** (panneau du bas, ou Window > VRChat SDK) :
 
 ### Erreurs bloquantes
 
-- **Aucun Spawn Point** : les joueurs n'ont nulle part où apparaître. Ajoute **GameObject > VRChat (prêts à poser) > Essentiels VRChat > Spawn Point + VRC Scene Descriptor**.
-- **Aucun VRC Scene Descriptor** : VRChat refusera le build. Le spawn prêt à poser l'inclut déjà ; sinon Component > VRChat SDK Worlds > VRC Scene Descriptor.
+- **Aucun VRCWorld** : sans lui, pas de VRC Scene Descriptor ni de spawn — VRChat refusera le build. Ajoute le prefab **VRCWorld** depuis **Project > Packages > VRChat SDK - Worlds > Prefabs** (ou GameObject > VRChat (prêts à poser) > Essentiels VRChat > VRCWorld) : il porte le descriptor et définit le spawn. Un Spawn Point seul ne définit pas le monde.
 - **Script attaché introuvable** : un objet référence un script supprimé. Détache-le ou rattache un script existant.
 - **Erreurs de scripts** : chaque erreur TypeScript/Udon# est listée avec fichier et ligne. Voir [Scripts](scripts.md).
 
 ### Avertissements fréquents
 
-- Plusieurs Scene Descriptors (un seul attendu).
+- Plusieurs VRCWorld / Scene Descriptors (un seul attendu, celui du VRCWorld).
 - Trop de lumières temps réel : budget conseillé ≤ 8 sur PC, **≤ 2 sur Quest** — préfère l'éclairage baked dans Unity.
 - Quest : triangles estimés au-delà d'environ 250 000, ou plus de 30 matériaux (draw calls).
 - Plus de 16 sources audio.
@@ -57,7 +56,7 @@ Exception : un Udon Behaviour **avec script attaché** référence le vrai `.cs`
 1. Installe **Unity 2022.3.22f1** et crée un projet **Worlds** via le **VRChat Creator Companion**, qui installe le **VRChat SDK Worlds 3.10.7**. N'ouvre pas le projet avec Unity 6.
 2. Copie les dossiers `Assets/Scenes`, `Assets/Materials`, `Assets/Scripts` et `Assets/Prefabs` du zip dans le dossier `Assets` de ton projet Unity, **en gardant chaque `.meta` à côté de son asset** (ils portent les GUID ; sans eux, les références cassent).
 3. Ouvre `Assets/Scenes/<NomDuProjet>.unity` dans Unity.
-4. Sélectionne ton **Spawn Point** : supprime le composant placeholder (script manquant), puis **Add Component > VRC Scene Descriptor**. Assigne le Transform du spawn dans **Spawns**, règle **Capacity** et **Respawn Height** (tes valeurs sont en commentaire dans le placeholder).
+4. Glisse le prefab officiel **VRCWorld** depuis `Packages/com.vrchat.worlds/Samples/UdonExampleScene/Prefabs/VRCWorld.prefab` à la place de l'objet placeholder **VRCWorld** (Transform reporté : c'est lui le spawn). Il porte déjà le **VRC Scene Descriptor** : n'ajoute pas de descriptor à la main. Vérifie **Spawns**, **Capacity** et **Respawn Height** (tes valeurs sont en commentaire dans le placeholder).
 5. Remplace de la même façon les autres placeholders (Pickup, Mirror, Station…), branche ProTV ou le VRC Video Player sur l'écran vidéo, renseigne World ID du portail et Avatar ID du piédestal si tu en as.
 6. Vérifie les **scripts** : le SDK génère chaque programme UdonSharp depuis son `.cs` ; assure-toi que chaque UdonBehaviour pointe sur le bon programme et règle ses champs publics dans l'Inspector. La compilation Udon finale se valide ici.
 7. Vérifie les **matériaux** et remplace-les par les tiens si besoin ; lance un bake Lightmapping si tu veux des lightmaps (l'éclairage exporté n'est pas baké).

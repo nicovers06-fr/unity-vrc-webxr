@@ -108,7 +108,7 @@ La liste des GameObjects de ta scène, en arbre : les enfants sont indentés sou
 ## Vue Scene et vue Game
 
 - **Scene** : la vue d'édition 3D. Clique un objet pour le sélectionner, glisse le gizmo pour le transformer.
-- **Game** : ce que voit le joueur. Hors Play, un bandeau t'invite à appuyer sur Play ; en Play, tu incarnes ton avatar au Spawn Point.
+- **Game** : ce que voit le joueur. Hors Play, un bandeau t'invite à appuyer sur Play ; en Play, tu incarnes ton avatar au spawn du VRCWorld.
 
 Gestes caméra de la vue Scene (détail complet dans [Raccourcis](raccourcis.md)) :
 
@@ -147,7 +147,7 @@ Les champs numériques acceptent la virgule décimale (`1,5`) et se valident ave
 
 ## Play, Pause, Step
 
-- **Play** : snapshot de la scène, avatar incarné au Spawn Point, physique simple active (les Rigidbody avec gravité tombent au sol), **scripts simulés** : vise un objet interactif pour voir son texte d'interaction, **clique dessus** (gâchette en VR) pour déclencher sa fonction — méthode (clic/proximité/touche/regard), fonction appelée, texte, distance et touche se règlent par objet dans l'Inspector, section Udon Behaviour. WASD/ZQSD + glisser pour regarder, Espace sauter, Shift courir.
+- **Play** : snapshot de la scène, avatar incarné au spawn du VRCWorld, physique simple active (les Rigidbody avec gravité tombent au sol), **scripts simulés** : vise un objet interactif pour voir son texte d'interaction, **clique dessus** (gâchette en VR) pour déclencher sa fonction — méthode (clic/proximité/touche/regard), fonction appelée, texte, distance et touche se règlent par objet dans l'Inspector, section Udon Behaviour. WASD/ZQSD + glisser pour regarder, Espace sauter, Shift courir.
 - **Pause** : fige la physique et le temps de jeu, sans quitter Play.
 - **Step** : avance d'une frame de physique (1/60 s). Hors Play, Step démarre Play.
 - **Stop** (recliquer Play) : la scène est restaurée à l'état d'avant Play, exactement comme dans Unity. Tes expériences en Play ne cassent jamais ta map.

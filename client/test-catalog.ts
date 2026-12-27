@@ -10,8 +10,9 @@
 // (rétrocompatibilité projets/rooms/prefabs).
 import {
   ALL_KINDS, READY_TO_PLACE_GROUPS, SDK_PREFABS, VRC_COMPONENT_CATALOG,
-  applyVrcSettings, buildUnityExport, defaultScene, isVrcComponentEnabled,
-  makeObject, makeReadyObjects, makeSdkPrefabObjects, parseSceneJson,
+  applyVrcSettings, buildUnityExport, defaultScene, findSpawnObject,
+  isVrcComponentEnabled, isVrcWorldObject, makeObject, makeReadyObjects,
+  makeSdkPrefabObjects, parseSceneJson,
   sdkPrefabById, setVrcComponentEnabled, validateVRChat,
   vrcBudgets, type SceneData,
 } from "./src/model";
@@ -282,6 +283,90 @@ check("validation SDK : id inconnu signalé",
 const roundTrip = parseSceneJson(JSON.stringify(sdkScene));
 check("sdkPrefabId conservé après aller-retour JSON",
   roundTrip.objects.filter((o) => sdkPrefabById(o.sdkPrefabId)).length === 9);
+
+// 7. VRCWorld = Scene Descriptor + spawn (pas de Spawn Point séparé).
+// Régression : un projet importé contenant VRCWorld + Spawn Point
+// affichait « Aucun Spawn Point » + « Aucun VRC Scene Descriptor ».
+{
+  const errorsOf = (sc: SceneData) =>
+    validateVRChat(sc, "pc").filter((i) => i.level === "error");
+  const def = defaultScene("Base");
+  const world = def.objects[0];
+  check("scène de départ : VRCWorld en tête, descriptor + spawn, pas de Spawn Point séparé",
+    Boolean(world && isVrcWorldObject(world) && world.sdkPrefabId === "vrcWorld"
+      && world.kind === "spawn" && world.vrc.sceneDescriptor.enabled
+      && !def.objects.some((o) => o.name === "Spawn Point")));
+  check("scène de départ : aucune erreur de validation", errorsOf(def).length === 0,
+    errorsOf(def).map((i) => i.message).join(" | "));
+  const readyScene: SceneData = { name: "Ready", objects: [], scripts: [] };
+  const readyParent = makeObject("cube", readyScene);
+  readyScene.objects.push(readyParent);
+  const readyWorld = makeReadyObjects("spawn", readyScene, readyParent.id)[0];
+  check("prêt à poser spawn = VRCWorld à la racine (descriptor + prefab SDK)",
+    Boolean(readyWorld && readyWorld.name === "VRCWorld" && readyWorld.parentId === null
+      && readyWorld.sdkPrefabId === "vrcWorld" && readyWorld.vrc.sceneDescriptor.enabled));
+  // Projet importé relu d'un JSON : VRCWorld sans descriptor actif
+  // (GUID SDK perdu à l'import Unity) + enfant Spawn Point.
+  const imported = parseSceneJson(JSON.stringify({
+    name: "ProjetBaseMondeVRChat",
+    objects: [
+      { id: "w", name: "VRCWorld", parentId: null, active: true, kind: "empty",
+        pos: [0, 0, 0], rot: [0, 0, 0], scale: [1, 1, 1], color: "#ffffff",
+        roughness: 0.6, metalness: 0, collider: "none", isTrigger: false,
+        rigidbody: { enabled: false, mass: 1, gravity: true, kinematic: false },
+        tag: "Untagged", layer: "Default",
+        light: { intensity: 1, range: 10, angle: 30, color: "#ffffff" },
+        cameraFov: 60, scriptId: null, vrc: {} },
+      { id: "sp", name: "Spawn Point", parentId: "w", active: true, kind: "empty",
+        pos: [0, 0, -2], rot: [0, 0, 0], scale: [1, 1, 1], color: "#ffffff",
+        roughness: 0.6, metalness: 0, collider: "none", isTrigger: false,
+        rigidbody: { enabled: false, mass: 1, gravity: true, kinematic: false },
+        tag: "Untagged", layer: "Default",
+        light: { intensity: 1, range: 10, angle: 30, color: "#ffffff" },
+        cameraFov: 60, scriptId: null, vrc: {} },
+    ],
+    scripts: [],
+  }));
+  const importedWorld = imported.objects.find((o) => o.name === "VRCWorld");
+  check("import JSON : VRCWorld reconnu descriptor + spawn, Spawn Point enfant repéré",
+    Boolean(importedWorld?.sdkPrefabId === "vrcWorld" && importedWorld.kind === "spawn"
+      && importedWorld.vrc.sceneDescriptor.enabled
+      && findSpawnObject(imported)?.name === "Spawn Point"));
+  check("import JSON : 0 erreur spawn/descriptor", errorsOf(imported).length === 0,
+    errorsOf(imported).map((i) => i.message).join(" | "));
+  // Même sans normalisation (scène en mémoire, descriptor désactivé) :
+  const rawWorld = makeObject("empty", readyScene);
+  rawWorld.name = "VRCWorld";
+  const rawScene: SceneData = { name: "Raw", objects: [rawWorld], scripts: [] };
+  check("VRCWorld seul (descriptor inhérent) : 0 erreur", errorsOf(rawScene).length === 0);
+  const manual = makeObject("cube", readyScene);
+  manual.vrc.sceneDescriptor.enabled = true;
+  check("descriptor manuel seul : vaut spawn, 0 erreur",
+    errorsOf({ name: "Manual", objects: [manual], scripts: [] }).length === 0);
+  const emptyErrors = errorsOf({ name: "Vide", objects: [], scripts: [] });
+  check("scène sans rien : une seule erreur VRCWorld actionnable",
+    emptyErrors.length === 1
+    && emptyErrors[0]!.message.includes("Aucun VRCWorld")
+    && emptyErrors[0]!.message.includes("Project > Packages > VRChat SDK - Worlds > Prefabs")
+    && !emptyErrors[0]!.message.includes("Aucun Spawn Point")
+    && !emptyErrors[0]!.message.includes("Add Component"),
+    emptyErrors.map((i) => i.message).join(" | "));
+  const lone = makeObject("empty", readyScene);
+  lone.name = "Spawn Point";
+  const loneErrors = errorsOf({ name: "Lone", objects: [lone], scripts: [] });
+  check("Spawn Point seul : erreur VRCWorld (il ne définit pas le monde)",
+    loneErrors.length === 1 && loneErrors[0]!.message.includes("Aucun VRCWorld")
+    && loneErrors[0]!.message.includes("seul ne définit pas le monde"));
+  const defFiles = buildUnityExport(def);
+  const defReadme = defFiles.find((file) => file.path === "README-VRChat.md")?.content ?? "";
+  const defUnity = defFiles.find((file) => file.path.endsWith(".unity"))?.content ?? "";
+  check("export : README = glisser le vrai VRCWorld, aucun Add Component descriptor",
+    defReadme.includes("Glisse le prefab officiel **VRCWorld**")
+    && defReadme.includes("n'ajoute pas de descriptor à la main")
+    && !defReadme.includes("Add Component > **VRC Scene Descriptor**")
+    && defUnity.includes("PLACEHOLDER VRChat : Prefab SDK VRChat — VRCWorld.prefab")
+    && defUnity.includes("PLACEHOLDER VRChat : VRC_SceneDescriptor"));
+}
 
 if (failed) {
   console.error("\nÉCHECS dans le test du catalogue.");

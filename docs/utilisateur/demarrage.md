@@ -19,13 +19,13 @@ Ensuite, trois choix :
 
 ## Ta première map en 2 minutes
 
-Si tu débutes, pars du modèle **Map VRChat** (c'est la scène par défaut) : un sol, un Spawn Point avec VRC Scene Descriptor, une lumière, une caméra, un cube et un miroir. Elle est déjà valide pour VRChat.
+Si tu débutes, pars du modèle **Map VRChat** (c'est la scène par défaut) : un **VRCWorld** (le prefab SDK qui porte le VRC Scene Descriptor et définit le spawn — pas de Spawn Point séparé), un sol, une lumière, une caméra, un cube et un miroir. Elle est déjà valide pour VRChat.
 
 1. Clique sur le **Cube** dans la Hierarchy (à gauche) ou directement dans la vue 3D : il se sélectionne et l'Inspector (à droite) affiche ses composants.
 2. Appuie sur **W** (Move Tool) et glisse les flèches du gizmo pour le déplacer. **E** pour tourner, **R** pour redimensionner, **Q** pour l'outil Main (déplacer la vue).
 3. Menu **GameObject > 3D Object > Sphere** : une sphère apparaît, sélectionnée, prête à placer.
 4. Appuie sur **F** pour cadrer la caméra sur l'objet sélectionné (ou sur toute la map si rien n'est sélectionné).
-5. Clique sur le bouton **Play** (au centre de la barre d'outils) : tu incarnes ton avatar au Spawn Point. **WASD/ZQSD** pour marcher, glisser la souris pour regarder, **Espace** pour sauter, **Shift** pour courir. Reclique sur Play (devenu Stop) pour revenir à l'édition : la scène est restaurée comme avant Play, comme dans Unity.
+5. Clique sur le bouton **Play** (au centre de la barre d'outils) : tu incarnes ton avatar au spawn du VRCWorld. **WASD/ZQSD** pour marcher, glisser la souris pour regarder, **Espace** pour sauter, **Shift** pour courir. Reclique sur Play (devenu Stop) pour revenir à l'édition : la scène est restaurée comme avant Play, comme dans Unity.
 6. **Ctrl+S** pour sauvegarder ton projet (voir [Créer et gérer un projet](projet.md) pour savoir où il est sauvegardé selon ton mode d'accès).
 
 ## Solo ou multi ?

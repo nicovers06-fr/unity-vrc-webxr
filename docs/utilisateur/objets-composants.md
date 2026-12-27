@@ -12,7 +12,7 @@ Menu **GameObject** (ou Assets > Create, ou clic droit dans la Hierarchy pour cr
 | — | Camera (tag MainCamera) |
 | VRChat (prêts à poser) | 42 objets en 7 groupes : Essentiels VRChat, Interaction, Téléportation & zones, Écrans & panneaux, Mobilier, Architecture, UI (Canvas World Space) (détail plus bas) |
 
-Les noms sont uniques automatiquement (`Cube`, `Cube (2)`…). Chaque objet naît avec des réglages sensés : les primitives mesh ont un Box Collider, le miroir est sur le layer MirrorReflection avec un matériau très lisse et métallique, le spawn porte déjà le VRC Scene Descriptor, etc.
+Les noms sont uniques automatiquement (`Cube`, `Cube (2)`…). Chaque objet naît avec des réglages sensés : les primitives mesh ont un Box Collider, le miroir est sur le layer MirrorReflection avec un matériau très lisse et métallique, le **VRCWorld** porte déjà le VRC Scene Descriptor et définit le spawn, etc.
 
 ## Réglages de base (Inspector)
 
@@ -30,7 +30,7 @@ Menu **GameObject > VRChat (prêts à poser)**, en 7 groupes. Chaque objet naît
 
 ### Essentiels VRChat
 
-- **Spawn Point + VRC Scene Descriptor** : là où les joueurs apparaissent. **Obligatoire** pour builder. Réglages : **Capacity** (défaut 16) et **Respawn Y** (défaut −10). Un seul Scene Descriptor par scène.
+- **VRCWorld (spawn + VRC Scene Descriptor)** : le prefab SDK qui définit le monde — sur VRChat, le spawn c'est le VRCWorld (son Transform, ou son enfant Spawn Point), pas un objet séparé. **Obligatoire** pour builder, un seul par scène, à la racine. Réglages : **Capacity** (défaut 16) et **Respawn Y** (défaut −10). Aussi instanciable depuis Project > Packages > VRChat SDK - Worlds > Prefabs.
 - **Mirror** : miroir VRChat (VRC Mirror Reflection), layer MirrorReflection automatique.
 - **Video Player / ProTV** : écran vidéo ; placeholder à l'export, ProTV (ou le VRC Video Player du SDK) se branche dans Unity.
 - **Portal Marker** : portail vers un autre monde ; World ID dans Unity.
@@ -117,7 +117,7 @@ Sélectionne l'objet, puis menu **Component** (groupes Physics / Mesh / VRChat S
 
 ### VRChat SDK Worlds
 
-- **VRC Scene Descriptor** : Capacity, Respawn Y (voir plus haut).
+- **VRC Scene Descriptor** : Capacity, Respawn Y — porté par le VRCWorld (voir plus haut), pas à ajouter à la main sur un Spawn Point.
 - **VRC Object Sync** : synchronise position/rotation entre joueurs. Indispensable pour les pickups.
 - **VRC Pickup** : Proximity (défaut 0,2 m), Orientation (Any / Grip / Gun). Exige Object Sync + Rigidbody + Collider.
 - **VRC Station**, **VRC Mirror Reflection**, **VRC Video Player / ProTV**, **VRC Portal Marker**, **VRC Avatar Pedestal** : comme les prêts à poser.

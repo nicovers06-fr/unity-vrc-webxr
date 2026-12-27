@@ -223,9 +223,9 @@ const PERMISSIONS = ["Unaffected", "BlockHere", "OnlyAllowHere"] as const;
 const SHAPES = ["Sphere", "Capsule", "Box"] as const;
 export const VRC_COMPONENT_CATALOG: VrcComponentSpec[] = [
   { key: "sceneDescriptor", label: "VRC Scene Descriptor", group: "VRChat SDK Worlds",
-    description: "Décrit le monde VRChat (obligatoire, un seul par scène). Spawns : ce Transform.",
+    description: "Décrit le monde VRChat (obligatoire, un seul par scène). Il est porté par le prefab VRCWorld, qui définit aussi le spawn.",
     exportName: "VRC_SceneDescriptor",
-    exportNote: "Add Component > VRC Scene Descriptor, puis vérifier Spawns / Capacity / Respawn Height.",
+    exportNote: "Porté par le prefab VRCWorld (Packages > VRChat SDK - Worlds > Samples > UdonExampleScene > Prefabs > VRCWorld.prefab) : vérifier Spawns / Capacity / Respawn Height, ne pas ajouter un second descriptor à la main.",
     fields: [
       { key: "capacity", label: "Capacity", type: "number", step: 1, min: 1 },
       { key: "respawnHeight", label: "Respawn Y", type: "number", step: 1 },
@@ -664,6 +664,84 @@ export interface SceneData {
   scripts: ScriptAsset[];
 }
 
+// ---------- VRCWorld = Scene Descriptor + spawn ----------
+// Sur VRChat, le spawn n'est pas un objet séparé à valider en plus du
+// descriptor : le prefab officiel VRCWorld porte le VRC Scene Descriptor
+// et définit le spawn (son Transform, ou son enfant « Spawn Point »
+// référencé dans Spawns). Un VRCWorld instancié depuis le catalogue SDK,
+// importé d'un zip Unity (placeholder descriptor, prefab déplié…) ou
+// relu d'un ancien JSON vaut donc descriptor + spawn, même si le champ
+// sceneDescriptor.enabled n'a pas survécu à l'import (GUID SDK inconnu
+// hors Unity). Le kind interne historique « spawn » désigne ce VRCWorld.
+export function isVrcWorldObject(o: GameObjectData): boolean {
+  return o.sdkPrefabId === "vrcWorld"
+    || /^vrc[\s_-]*world(\s*\(\d+\))?$/i.test(o.name.trim());
+}
+export function hasSceneDescriptor(o: GameObjectData): boolean {
+  return isVrcWorldObject(o) || normalizeVrc(o.vrc).sceneDescriptor.enabled;
+}
+const isSpawnPointName = (o: GameObjectData): boolean =>
+  /^spawn[\s_-]*point(\s*\(\d+\))?$/i.test(o.name.trim());
+
+// Normalise un VRCWorld reconnu (création, import Unity/JSON, ancien
+// projet) : instance du prefab SDK, kind spawn, descriptor actif. Un
+// enfant « Spawn Point » du VRCWorld devient le repère de spawn (kind
+// spawn sans descriptor propre : c'est le Transform référencé par le
+// descriptor du parent). Ne déplace rien et ne renomme rien.
+export function normalizeVrcWorldObjects(objects: GameObjectData[]): GameObjectData[] {
+  for (const o of objects) {
+    if (!isVrcWorldObject(o)) continue;
+    o.sdkPrefabId = "vrcWorld";
+    o.kind = "spawn";
+    o.vrc = normalizeVrc(o.vrc);
+    o.vrc.sceneDescriptor.enabled = true;
+    o.vrc.udonBehaviour = true; // réglages du monde du prefab
+  }
+  const byId = new Map(objects.map((o) => [o.id, o]));
+  for (const o of objects) {
+    if (isVrcWorldObject(o) || !isSpawnPointName(o)) continue;
+    let cur = o.parentId ? byId.get(o.parentId) : undefined;
+    const seen = new Set<string>();
+    while (cur && !seen.has(cur.id)) {
+      seen.add(cur.id);
+      if (isVrcWorldObject(cur)) {
+        o.kind = "spawn";
+        o.vrc = normalizeVrc(o.vrc);
+        o.vrc.sceneDescriptor.enabled = false;
+        break;
+      }
+      cur = cur.parentId ? byId.get(cur.parentId) : undefined;
+    }
+  }
+  return objects;
+}
+
+// Objet dont le Transform sert de spawn (Play, entrée VR, export) :
+// l'enfant « Spawn Point » du VRCWorld/descriptor s'il existe, sinon le
+// VRCWorld/descriptor lui-même, sinon un ancien objet spawn.
+export function findSpawnObject(scene: SceneData): GameObjectData | undefined {
+  const active = scene.objects.filter((o) => o.active);
+  const worlds = active.filter((o) => hasSceneDescriptor(o));
+  for (const world of worlds) {
+    const child = active.find((o) => o.id !== world.id
+      && isSpawnPointName(o)
+      && (() => {
+        let cur: GameObjectData | undefined = o;
+        const seen = new Set<string>();
+        while (cur?.parentId && !seen.has(cur.id)) {
+          seen.add(cur.id);
+          if (cur.parentId === world.id) return true;
+          cur = scene.objects.find((x) => x.id === cur?.parentId);
+        }
+        return false;
+      })());
+    if (child) return child;
+  }
+  return worlds[0]
+    ?? active.find((o) => o.kind === "spawn")
+    ?? active.find((o) => isSpawnPointName(o));
+}
+
 // Prefab du projet (Assets/Prefabs) : un GameObject modèle réutilisable.
 // Voyage avec le projet complet (solo ou room), s'exporte en .prefab YAML
 // + dans les métadonnées du zip pour un round-trip exact.
@@ -682,7 +760,7 @@ const KIND_LABELS: Record<Kind, string> = {
   empty: "GameObject", cube: "Cube", sphere: "Sphere", capsule: "Capsule",
   cylinder: "Cylinder", plane: "Plane", quad: "Quad",
   dirLight: "Directional Light", pointLight: "Point Light", spotLight: "Spot Light",
-  camera: "Camera", spawn: "Spawn Point",
+  camera: "Camera", spawn: "VRCWorld",
   mirror: "Mirror", video: "Video Player (ProTV)", portal: "Portal Marker",
   pedestal: "Avatar Pedestal", chair: "Chair (VRC Station)",
   interactButton: "Interact Button", door: "Door", teleportPad: "Teleport Pad",
@@ -794,7 +872,10 @@ export function makeObject(kind: Kind, scene: SceneData, parentId: string | null
   };
   const d = defaults[kind] ?? {};
   return {
-    id: newId(), name, parentId, active: true, kind,
+    // Le prêt à poser « spawn » EST le VRCWorld (descriptor + spawn),
+    // toujours à la racine comme le prefab SDK.
+    id: newId(), name, parentId: kind === "spawn" ? null : parentId, active: true, kind,
+    ...(kind === "spawn" ? { sdkPrefabId: "vrcWorld" } : {}),
     pos: d.pos ?? [0, kind === "plane" || kind === "quad" ? 0 : 0.5, 0],
     rot: d.rot ?? [0, 0, 0],
     scale: d.scale ?? [1, 1, 1],
@@ -810,7 +891,7 @@ export function makeObject(kind: Kind, scene: SceneData, parentId: string | null
     interaction: defaultInteraction(),
     vrc: (() => {
       const v = defaultVrc();
-      if (kind === "spawn") v.sceneDescriptor.enabled = true;
+      if (kind === "spawn") { v.sceneDescriptor.enabled = true; v.udonBehaviour = true; }
       if (kind === "mirror") v.mirror = true;
       if (kind === "video" || kind === "bigVideoScreen") v.videoPlayer = true;
       if (kind === "portal") v.portalMarker = true;
@@ -1018,6 +1099,12 @@ export const SDK_PREFABS: SdkPrefabSpec[] = [
 ];
 export const sdkPrefabById = (id: string | undefined): SdkPrefabSpec | undefined =>
   SDK_PREFABS.find((p) => p.id === id);
+// Spec SDK d'un objet, y compris un VRCWorld importé sans sdkPrefabId
+// (reconnu à son nom : il vaut prefab VRCWorld, descriptor + spawn).
+export function sdkPrefabSpecOf(o: GameObjectData): SdkPrefabSpec | undefined {
+  return sdkPrefabById(o.sdkPrefabId)
+    ?? (isVrcWorldObject(o) ? sdkPrefabById("vrcWorld") : undefined);
+}
 
 // Instancie un prefab SDK dans la scène : hiérarchie placeholder
 // reconnaissable (géométrie du kind + composants préconfigurés), racine
@@ -1079,26 +1166,28 @@ export function cleanProjectName(raw: string): string {
     .trim();
 }
 
-// Modèle « Map VRChat » : scène minimale valide (sol, spawn + Scene
-// Descriptor, lumière, caméra, cube, miroir), nommée d'après le projet.
+// Modèle « Map VRChat » : scène minimale valide (VRCWorld — Scene
+// Descriptor + spawn —, sol, lumière, caméra, cube, miroir), nommée
+// d'après le projet. Pas de Spawn Point séparé : sur VRChat, le spawn
+// est le VRCWorld.
 export function defaultScene(name = "SampleScene"): SceneData {
   const empty: SceneData = { name, objects: [], scripts: [] };
   const cam = makeObject("camera", empty);
   const light = makeObject("dirLight", empty);
   const ground = makeObject("plane", empty); ground.name = "Ground";
   const cube = makeObject("cube", empty); cube.pos = [0, 0.5, 2];
-  const spawn = makeObject("spawn", empty); spawn.pos = [0, 0, -2];
+  const vrcWorld = makeObject("spawn", empty); vrcWorld.pos = [0, 0, -2];
   const mirror = makeObject("mirror", empty);
   return {
     name,
-    objects: [cam, light, ground, cube, spawn, mirror],
+    objects: [vrcWorld, ground, cube, mirror, light, cam],
     scripts: [{ id: newId(), name: "InteractExample", language: "typescript", source: TS_TEMPLATE }],
   };
 }
 
 // Modèle « Vide » : caméra + lumière directionnelle seulement, comme une
-// scène Unity neuve. Les validations VRChat signaleront le spawn/descriptor
-// manquants jusqu'à leur ajout.
+// scène Unity neuve. Les validations VRChat signaleront le VRCWorld
+// manquant (descriptor + spawn) jusqu'à son ajout depuis les prefabs SDK.
 export function emptyScene(name = "EmptyScene"): SceneData {
   const empty: SceneData = { name, objects: [], scripts: [] };
   const cam = makeObject("camera", empty);
@@ -1188,7 +1277,9 @@ export function buildUnityExport(scene: SceneData, opts: UnityExportOptions = {}
     ids.set(o.id, { go: base, tr: base + 1, extra: [base + 2, base + 3, base + 4, base + 5, base + 6, base + 7] });
   });
   const childrenOf = (pid: string | null) => scene.objects.filter((o) => o.parentId === pid);
-  const spawn = scene.objects.find((o) => o.kind === "spawn");
+  const spawn = findSpawnObject(scene);
+  const vrcWorld = scene.objects.find((o) => o.active && isVrcWorldObject(o));
+  const descriptorObject = scene.objects.find((o) => o.active && hasSceneDescriptor(o));
   const docs: string[] = [];
   docs.push(`--- !u!29 &1
 RenderSettings:
@@ -1366,7 +1457,11 @@ AudioListener:
     const vrcDocs: { name: string; fields: string; scriptGuid?: string }[] = [];
     const v = normalizeVrc(o.vrc);
     for (const spec of VRC_COMPONENT_CATALOG) {
-      if (!isVrcComponentEnabled(v, spec.key)) continue;
+      // Le descriptor est inhérent au VRCWorld : exporté même si le champ
+      // enabled a été perdu à l'import (GUID SDK inconnu hors Unity).
+      const enabled = spec.key === "sceneDescriptor"
+        ? hasSceneDescriptor(o) : isVrcComponentEnabled(v, spec.key);
+      if (!enabled) continue;
       if (spec.key === "udonBehaviour") {
         const attached = o.scriptId ? (scene.scripts ?? []).find((sc) => sc.id === o.scriptId) : undefined;
         if (attached) {
@@ -1403,7 +1498,9 @@ AudioListener:
         if (opts.blueprintId?.trim()) lines.push(`  blueprintId: ${opts.blueprintId.trim()}`);
         lines.push(`  capacity: ${f(v.sceneDescriptor.capacity)}`);
         lines.push(`  respawnHeightY: ${f(v.sceneDescriptor.respawnHeight)}`);
-        lines.push(`  spawns:\n  - {fileID: ${id.tr}}`);
+        const spawnTr = spawn && (spawn.id === o.id || descendants(scene, o.id).includes(spawn.id))
+          ? (ids.get(spawn.id)?.tr ?? id.tr) : id.tr;
+        lines.push(`  spawns:\n  - {fileID: ${spawnTr}}`);
       } else if (typeof state === "object") {
         for (const field of spec.fields) {
           const value = (state as Record<string, unknown>)[field.key];
@@ -1422,7 +1519,7 @@ AudioListener:
     // référence le prefab d'origine du package com.vrchat.worlds (aucune
     // copie inventée du prefab n'est exportée) — dans Unity, on glisse le
     // vrai prefab à la place de cet objet et de ses enfants placeholder.
-    const sdkSpec = sdkPrefabById(o.sdkPrefabId);
+    const sdkSpec = sdkPrefabSpecOf(o);
     if (sdkSpec) {
       vrcDocs.push({
         name: `Prefab SDK VRChat — ${sdkSpec.fileName}`,
@@ -1633,7 +1730,11 @@ Creator Companion — pas Unity 6). Le fichier
 1. Installe **Unity ${UNITY_REFERENCE_VERSION}** et crée un projet **Worlds** via le VRChat Creator Companion, qui installe le **VRChat SDK Worlds ${VRC_SDK_WORLDS_VERSION}**. N'ouvre pas le projet avec Unity 6 : VRChat ne le supporte pas.
 2. Copie le dossier \`Assets/Scenes\` et \`Assets/Materials\` de ce zip dans le dossier \`Assets\` de ton projet Unity (garde les fichiers \`.meta\` à côté de chaque asset, ils portent les GUID).
 3. Ouvre \`Assets/Scenes/${scene.name}.unity\` dans Unity.
-4. Sélectionne l'objet **${spawn?.name ?? "Spawn Point"}** : il contient un MonoBehaviour placeholder (script manquant, GUID à zéro). Supprime ce composant, puis Add Component > **VRC Scene Descriptor** (VRChat SDK - Worlds). Assigne le Transform du spawn dans le champ **Spawns** du descriptor (et règle Capacity / Respawn Height).
+4. ${vrcWorld
+    ? `Glisse le prefab officiel **VRCWorld** depuis \`Packages/com.vrchat.worlds/Samples/UdonExampleScene/Prefabs/VRCWorld.prefab\` à la place de l'objet placeholder **${vrcWorld.name}** (Transform reporté : c'est lui le spawn). Il porte déjà le **VRC Scene Descriptor** : n'ajoute pas de descriptor à la main. Vérifie **Spawns** (le Transform du VRCWorld, ou son enfant Spawn Point s'il existe), **Capacity** et **Respawn Height** (valeurs de l'éditeur en commentaire dans le placeholder).`
+    : descriptorObject
+      ? `Sélectionne l'objet **${descriptorObject.name}** : remplace son placeholder par le vrai **VRC Scene Descriptor** du SDK Worlds — ou, mieux, glisse le prefab officiel **VRCWorld** (\`Packages/com.vrchat.worlds/Samples/UdonExampleScene/Prefabs/VRCWorld.prefab\`) qui le porte déjà avec le spawn. Vérifie **Spawns**, **Capacity** et **Respawn Height**.`
+      : "Ajoute le prefab officiel **VRCWorld** depuis `Packages/com.vrchat.worlds/Samples/UdonExampleScene/Prefabs/VRCWorld.prefab` : il porte le **VRC Scene Descriptor** et définit le spawn. Place-le là où les joueurs doivent apparaître, puis vérifie **Spawns**, **Capacity** et **Respawn Height**."}
 5. Vérifie les matériaux : chaque primitive utilise un matériau Standard généré dans \`Assets/Materials\` (couleur, metallic, smoothness = 1 - roughness). Remplace-les par tes propres matériaux/textures si besoin.
 6. Menu **VRChat SDK > Show Control Panel** : connecte ton compte, onglet Builder, **Build & Test** pour tester en local, puis **Build & Publish** pour publier (compte VRChat avec Trust Rank suffisant requis).
 
@@ -1648,8 +1749,8 @@ règle ses champs publics. La compilation Udon finale est validée ici, dans
 Unity — l'éditeur convertit/valide la structure, il ne compile pas l'Udon.
 
 ## Prefabs SDK VRChat instanciés
-${scene.objects.filter((o) => sdkPrefabById(o.sdkPrefabId)).length ? scene.objects.filter((o) => sdkPrefabById(o.sdkPrefabId)).map((o) => {
-    const spec = sdkPrefabById(o.sdkPrefabId) as SdkPrefabSpec;
+${scene.objects.filter((o) => sdkPrefabSpecOf(o)).length ? scene.objects.filter((o) => sdkPrefabSpecOf(o)).map((o) => {
+    const spec = sdkPrefabSpecOf(o) as SdkPrefabSpec;
     return `- **${o.name}** — prefab officiel **${spec.label}** (\`${spec.fileName}\`), à glisser depuis \`${spec.packagePath}\` (Packages > VRChat SDK - Worlds > Samples > UdonExampleScene > Prefabs) à la place de l'objet placeholder du même nom (et de ses enfants), Transform reporté. ${spec.setupNote}`;
   }).join("\n") : "- Aucun prefab du SDK instancié dans cette map (panneau Project > Packages > VRChat SDK - Worlds > Prefabs dans l'éditeur)."}
 Les prefabs du SDK ne sont **pas copiés** dans ce zip : ils appartiennent au
@@ -1713,7 +1814,13 @@ export function parseSceneJson(text: string): SceneData {
           && (sc.language === "typescript" || sc.language === "udonsharp"),
       ).map((sc) => ({ ...sc, id: typeof sc.id === "string" && sc.id ? sc.id : newId() }))
     : [];
-  return { name: typeof obj.name === "string" ? obj.name : "ImportedScene", objects, scripts };
+  // Ancien projet / import : un VRCWorld sans descriptor actif relu du
+  // JSON vaut quand même descriptor + spawn (voir normalizeVrcWorldObjects).
+  return {
+    name: typeof obj.name === "string" ? obj.name : "ImportedScene",
+    objects: normalizeVrcWorldObjects(objects),
+    scripts,
+  };
 }
 
 const MESH_KIND: Record<number, Kind> = { 10202: "cube", 10207: "sphere", 10208: "capsule", 10206: "cylinder", 10209: "plane", 10210: "quad" };
@@ -2010,6 +2117,9 @@ export function parseUnityYaml(
     }
     scene.objects.push(o);
   }
+  // VRCWorld importé (prefab déplié, placeholder descriptor, GUID SDK
+  // inconnu…) : descriptor + spawn inhérents, enfant Spawn Point repéré.
+  normalizeVrcWorldObjects(scene.objects);
   if (unrecognized.size) {
     opts.onWarning?.(
       `Composants MonoBehaviour non reconnus (ignorés, objets conservés) : ${[...unrecognized].slice(0, 12).join(", ")}${unrecognized.size > 12 ? "…" : ""}.`,
@@ -2152,11 +2262,24 @@ export function vrcBudgets(scene: SceneData): VrcBudgets {
 export function validateVRChat(scene: SceneData, platform: "pc" | "quest"): VrcIssue[] {
   const issues: VrcIssue[] = [];
   const active = scene.objects.filter((o) => o.active);
-  const spawns = active.filter((o) => o.kind === "spawn");
-  const descriptors = active.filter((o) => o.vrc?.sceneDescriptor.enabled);
-  if (!spawns.length) issues.push({ level: "error", message: "Aucun Spawn Point : les joueurs n'ont nulle part où apparaître (GameObject > VRChat > Spawn Point)." });
-  if (!descriptors.length) issues.push({ level: "error", message: "Aucun VRC Scene Descriptor : VRChat refusera le build (Add Component > VRC Scene Descriptor sur le Spawn)." });
-  if (descriptors.length > 1) issues.push({ level: "warning", message: `${descriptors.length} VRC Scene Descriptors : un seul est attendu par scène.` });
+  // VRCWorld = Scene Descriptor + spawn : une seule erreur actionnable
+  // quand il manque, jamais « aucun Spawn Point » + « aucun descriptor »
+  // séparés. Un descriptor manuel actif vaut aussi spawn (son Transform,
+  // ou son enfant Spawn Point). Un Spawn Point seul ne définit pas le monde.
+  const descriptors = active.filter((o) => hasSceneDescriptor(o));
+  const vrcWorlds = active.filter((o) => isVrcWorldObject(o));
+  if (!descriptors.length) {
+    const loneSpawn = active.find((o) => o.kind === "spawn" || isSpawnPointName(o));
+    issues.push({
+      level: "error",
+      message: loneSpawn
+        ? `Aucun VRCWorld : « ${loneSpawn.name} » seul ne définit pas le monde VRChat. Ajoute le prefab VRCWorld depuis Project > Packages > VRChat SDK - Worlds > Prefabs : il porte le VRC Scene Descriptor et le spawn, place-le là où les joueurs doivent apparaître.`
+        : "Aucun VRCWorld : sans lui, pas de VRC Scene Descriptor ni de spawn, VRChat refusera le build. Ajoute le prefab VRCWorld depuis Project > Packages > VRChat SDK - Worlds > Prefabs (il porte le descriptor et le spawn), puis place-le là où les joueurs doivent apparaître.",
+    });
+  }
+  if (descriptors.length > 1 && vrcWorlds.length <= 1) {
+    issues.push({ level: "warning", message: `${descriptors.length} VRC Scene Descriptors : un seul est attendu par scène (celui du VRCWorld).` });
+  }
   const b = vrcBudgets(scene);
   const lightLimit = platform === "quest" ? 2 : 8;
   if (b.realtimeLights > lightLimit) issues.push({ level: "warning", message: `${b.realtimeLights} lumières temps réel (Point/Spot) : budget ${platform === "quest" ? "Quest" : "PC"} conseillé ≤ ${lightLimit}, préfère le baked.` });
@@ -2285,16 +2408,15 @@ export function validateVRChat(scene: SceneData, platform: "pc" | "quest"): VrcI
   }
   // Instances de prefabs officiels du SDK : racine obligatoire pour
   // VRCWorld / VRCPortalMarker, un seul VRCWorld, id connu du catalogue.
-  const sdkInstances = active.filter((o) => o.sdkPrefabId);
+  const sdkInstances = active.filter((o) => o.sdkPrefabId || isVrcWorldObject(o));
   for (const o of sdkInstances) {
-    const spec = sdkPrefabById(o.sdkPrefabId);
+    const spec = sdkPrefabSpecOf(o);
     if (!spec) {
       issues.push({ level: "warning", message: `${o.name} : prefab SDK inconnu « ${o.sdkPrefabId} » — il ne correspond à aucun prefab du SDK Worlds ${VRC_SDK_WORLDS_VERSION} connu de l'éditeur, l'export ne pourra pas le référencer.` });
     } else if (spec.rootOnly && o.parentId) {
       issues.push({ level: "warning", message: `${o.name} : le prefab SDK ${spec.label} doit rester à la racine de la hiérarchie${spec.id === "vrcPortalMarker" ? " (exigence du SDK pour synchroniser la destination du portail)" : ""} — remets-le à la racine (Parent : aucun).` });
     }
   }
-  const vrcWorlds = sdkInstances.filter((o) => o.sdkPrefabId === "vrcWorld");
   if (vrcWorlds.length > 1) {
     issues.push({ level: "warning", message: `${vrcWorlds.length} instances du prefab SDK VRCWorld : un seul VRC Scene Descriptor est attendu par scène, supprime les doublons.` });
   }
@@ -2302,7 +2424,7 @@ export function validateVRChat(scene: SceneData, platform: "pc" | "quest"): VrcI
     if (o.scriptId && !(scene.scripts ?? []).some((sc) => sc.id === o.scriptId)) {
       issues.push({ level: "error", message: `${o.name} : script attaché introuvable dans le projet (supprimé ?) — détache-le ou rattache un script existant.` });
     }
-    if (o.vrc?.udonBehaviour && !o.scriptId && !sdkPrefabById(o.sdkPrefabId)) {
+    if (o.vrc?.udonBehaviour && !o.scriptId && !sdkPrefabSpecOf(o)) {
       issues.push({ level: "warning", message: `${o.name} : Udon Behaviour sans script attaché — placeholder exporté, attache un script .ts/.cs dans l'onglet Scripts.` });
     }
   }

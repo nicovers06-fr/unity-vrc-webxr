@@ -28,14 +28,13 @@ Entrée : scène + plateforme `pc|quest`. Sortie : liste `{level: error|warning,
 
 Erreurs bloquantes :
 
-- aucun Spawn Point actif ;
-- aucun VRC Scene Descriptor actif ;
+- aucun VRCWorld actif ni descriptor manuel actif (VRCWorld = Scene Descriptor + spawn, ADR-0025 ; une seule erreur actionnable proposant le prefab VRCWorld depuis Project > Packages > VRChat SDK - Worlds > Prefabs, jamais deux erreurs spawn/descriptor séparées ; un Spawn Point seul ne définit pas le monde) ;
 - script attaché introuvable dans le projet ;
 - toute erreur de compilation de script (préfixée fichier + ligne).
 
 Avertissements :
 
-- plus d'un Scene Descriptor ;
+- plus d'un VRCWorld / Scene Descriptor (un seul attendu) ;
 - lumières temps réel (Point/Spot) > 8 (PC) ou > 2 (Quest) ;
 - Quest : triangles estimés > 250 000 ; matériaux > 30 ;
 - sources audio (audioSource ou spatialAudio) > 16 ;
@@ -66,7 +65,7 @@ Estimation locale, rang réel calculé par le SDK au build. Triangles par type a
 - **Prefabs du projet** : `Assets/Prefabs/<Nom>.prefab` + `.meta` (YAML de l'objet racine, réglages de scène retirés) pour chaque prefab du contexte courant.
 - **ProjectSettings** : `ProjectVersion.txt` (référence Unity) + `ProjectSettings.asset` (`productName` = nom du projet, relu à l'ouverture zip).
 - **Blueprint ID** : reporté dans le placeholder Scene Descriptor (`blueprintId:`) et les métadonnées ci-dessous.
-- **`README-VRChat.md`** : étapes d'import personnalisées (nom de scène, nom du spawn, scripts, prefabs SDK et du projet, réouverture dans l'éditeur), limites honnêtes.
+- **`README-VRChat.md`** : étapes d'import personnalisées (nom de scène, VRCWorld à glisser depuis le package SDK à la place du placeholder — aucun descriptor à ajouter à la main —, scripts, prefabs SDK et du projet, réouverture dans l'éditeur), limites honnêtes.
 - **`<nom>.scene.json` + `VRChatEditorProject.json`** : round-trip éditeur exact via File > Open Project… (scène complète + Blueprint ID + prefabs du projet ; métadonnées ignorées par Unity). Test : `client/test-project-zip.ts` §1 (export → import = même projet).
 - **Zip** : format stored (sans compression), CRC32 implémenté localement, noms UTF-8 ; aucune dépendance.
 

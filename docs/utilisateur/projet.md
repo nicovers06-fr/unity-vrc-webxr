@@ -13,8 +13,8 @@ L'éditeur a toujours un **contexte** courant, affiché en permanence (barre de 
 1. Menu **File > New Project…**.
 2. **Nom du projet** : lettres, chiffres et espaces (64 caractères maximum ; les caractères interdits dans un nom de fichier sont retirés automatiquement). Ce nom devient celui de la scène : il s'affiche dans la Hierarchy et sert à l'export (`MonProjet.unity`, `MonProjet-VRChat.zip`, `MonProjet.scene.json`).
 3. **Modèle de départ** :
-   - **Map VRChat** : scène minimale valide — sol, Spawn Point + VRC Scene Descriptor, lumière directionnelle, caméra, cube, miroir, et un script d'exemple `InteractExample` en TypeScript.
-   - **Vide** : caméra + lumière directionnelle seulement, comme une scène Unity neuve. À toi d'ajouter le spawn et le Scene Descriptor (les validations VRChat te le signaleront).
+   - **Map VRChat** : scène minimale valide — **VRCWorld** (Scene Descriptor + spawn), sol, lumière directionnelle, caméra, cube, miroir, et un script d'exemple `InteractExample` en TypeScript.
+   - **Vide** : caméra + lumière directionnelle seulement, comme une scène Unity neuve. À toi d'ajouter le **VRCWorld** depuis Project > Packages > VRChat SDK - Worlds > Prefabs : il porte le Scene Descriptor et le spawn (les validations VRChat te le signaleront).
 4. Clique sur **Continuer** : un écran de confirmation liste exactement ce qui va se passer. Lis-le, puis **Créer le nouveau projet**.
 
 Ce que fait la création, en toute transparence :

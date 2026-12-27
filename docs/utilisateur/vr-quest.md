@@ -6,7 +6,7 @@ L'éditeur fonctionne en **VR immersive (WebXR)** : tu entres dans ta map avec t
 
 1. Ouvre l'éditeur **en pleine page dans le navigateur du casque** (par exemple l'adresse de production). C'est indispensable : dans une fenêtre intégrée (iframe) sans permission WebXR, le navigateur bloque la VR immersive — l'éditeur te l'explique alors en clair, avec la marche à suivre, et l'erreur brute du navigateur reste visible dans la Console.
 2. Si tu édites à plusieurs, rejoins d'abord ta room avec son code.
-3. Clique sur **Entrer en VR** (barre d'outils, ou menu Window > Entrer en VR). La session immersive démarre, ton rig est placé au **Spawn Point** de la map, et l'aide des contrôles s'affiche dans le casque.
+3. Clique sur **Entrer en VR** (barre d'outils, ou menu Window > Entrer en VR). La session immersive démarre, ton rig est placé au **spawn du VRCWorld** de la map, et l'aide des contrôles s'affiche dans le casque.
 4. Pour sortir, utilise le bouton système du casque comme d'habitude : la caméra bureau est restaurée là où tu l'avais laissée.
 
 Si le navigateur ou l'appareil ne supporte pas WebXR immersive-vr, un message te le dit et l'éditeur reste pleinement utilisable en bureau. Le HTTPS est requis par WebXR : l'adresse de production et toute instance auto-hébergée derrière HTTPS conviennent.
@@ -46,5 +46,5 @@ L'aide affichée au démarrage de la session se masque aussi en tirant la gâche
 
 - **« La VR immersive est bloquée dans cette fenêtre »** : tu es dans une fenêtre intégrée sans permission WebXR. Ouvre l'éditeur en pleine page dans le navigateur du casque, rejoins ta room, puis Entrer en VR.
 - **Aucun contrôle une fois en VR** : vérifie que les manettes sont éveillées et suivies par le casque ; sors de la session et rentre. Les rayons doivent être visibles dès le démarrage.
-- **Je suis placé au mauvais endroit** : le rig démarre au Spawn Point ; déplace-toi au stick gauche, monte/descends au stick droit.
+- **Je suis placé au mauvais endroit** : le rig démarre au spawn du VRCWorld ; déplace-toi au stick gauche, monte/descends au stick droit.
 - Plus de cas dans [Dépannage](depannage.md).

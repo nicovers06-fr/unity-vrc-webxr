@@ -11,7 +11,7 @@ Implémentation : `client/src/Editor3D.ts` (session, rig, manettes, aide en casq
   - `blocked` : fenêtre intégrée sans permission `xr-spatial-tracking` (détection `permissionsPolicy.allowsFeature`) → dialogue de guidage français (ouvrir en pleine page dans le navigateur du casque), erreur brute conservée en Console ;
   - `unsupported` : pas de WebXR / pas de session immersive sur l'appareil ;
   - `refused` : demande de session rejetée par le navigateur.
-- Rig placé au Spawn Point (ou `[0,0,-2]` par défaut) ; aide des contrôles affichée en casque au démarrage ; à la sortie, caméra bureau restaurée, gizmo bureau réactivé.
+- Rig placé au spawn du VRCWorld (`findSpawnObject` : enfant Spawn Point du VRCWorld/descriptor s'il existe, sinon le VRCWorld ; `[0,0,-2]` par défaut) ; aide des contrôles affichée en casque au démarrage ; à la sortie, caméra bureau restaurée, gizmo bureau réactivé.
 
 ```mermaid
 stateDiagram-v2

@@ -53,7 +53,7 @@ Vérifie que les manettes sont éveillées, suivies par le casque et dans le cha
 ## Objets, validations, export
 
 **Les boutons Build sont désactivés.**
-Une erreur bloquante subsiste dans l'onglet **VRChat SDK** : le plus souvent aucun Spawn Point ou aucun VRC Scene Descriptor. Ajoute **GameObject > VRChat (prêts à poser) > Essentiels VRChat > Spawn Point + VRC Scene Descriptor**, corrige les erreurs ✕, puis réessaie.
+Une erreur bloquante subsiste dans l'onglet **VRChat SDK** : le plus souvent aucun **VRCWorld** (descriptor + spawn). Ajoute le prefab **VRCWorld** depuis **Project > Packages > VRChat SDK - Worlds > Prefabs**, corrige les erreurs ✕, puis réessaie.
 
 **« … : pas de Collider — les joueurs passeront au travers. »**
 Ajoute un collider via Component > Physics, ou le champ Type de collider dans l'Inspector. Miroir et écran vidéo sont exemptés volontairement.
