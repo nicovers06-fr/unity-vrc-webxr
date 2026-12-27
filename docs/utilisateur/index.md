@@ -18,7 +18,7 @@ Tu peux éditer **seul**, ou **à plusieurs** dans une room protégée par un co
 6. [Multi-joueurs : rooms et vocal](multi-joueurs.md) — inviter des amis avec un code, parler en vocal, régler le relais et le TURN.
 7. [VR sur Quest](vr-quest.md) — entrer en VR et utiliser les deux manettes.
 8. [Exporter vers VRChat](export-vrchat.md) — validations, budgets, zip Unity, import dans Unity, Build & Test, Build & Publish.
-9. [Piloter l'éditeur avec WebMCP](webmcp.md) — les 69 outils qu'un agent peut appeler à ta place.
+9. [Piloter l'éditeur avec WebMCP](webmcp.md) — les 70 outils qu'un agent peut appeler à ta place.
 10. [L'agent IA intégré](ia.md) — menu IA, IA locale de Chrome en priorité, repli Gemini via le serveur.
 11. [Raccourcis clavier et souris](raccourcis.md) — la liste complète, y compris sans molette ni clic milieu.
 12. [Auto-hébergement](auto-hebergement.md) — lancer ta propre instance (front + back, un seul port, PostgreSQL).
@@ -33,7 +33,7 @@ Tu peux éditer **seul**, ou **à plusieurs** dans une room protégée par un co
 - **Multi-joueurs P2P** : rooms protégées par code (`MAP-XXXX-XXXX`), 8 joueurs maximum en mesh WebRTC, avatars « boule à 2 yeux » à la couleur de chaque créateur (aucun pseudo reçu des autres clients), **1 projet par room** synchronisé en quasi temps réel entre participants (ton projet solo n'est jamais synchronisé ni écrasé), vocal client-à-client.
 - **VR WebXR** : session immersive sur Quest, rayons de pointage des deux manettes, sélection à la gâchette, saisie au grip, déplacement aux sticks.
 - **Scripts** : TypeScript converti en UdonSharp à l'export, ou Udon# direct exporté tel quel, attachés aux objets via leur Udon Behaviour.
-- **WebMCP** : 69 outils structurés pour qu'un agent fasse tout ce qui se fait à la main.
+- **WebMCP** : 70 outils structurés pour qu'un agent fasse tout ce qui se fait à la main.
 - **Agent IA intégré** (menu IA, activable/désactivable, état local) : IA locale de Chrome (LanguageModel) en priorité, repli Gemini en streaming via le serveur, actions sur l'éditeur avec confirmation pour les actions sensibles.
 - **Export Unity** : zip avec scène `.unity` en YAML texte, fichiers `.meta`, matériaux, scripts et un README d'import pas à pas.
 

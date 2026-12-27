@@ -1,6 +1,6 @@
 // Éditeur de map Unity WebXR / VRChat — disposition, UX, UI et DX calquées sur
 // l'éditeur Unity par défaut : menus File/Edit/Assets/GameObject/Component/
-// Window/IA/Help, Hierarchy à gauche, Scene/Game au centre, Inspector à droite
+// Window/Multi/IA/Help, Hierarchy à gauche, Scene/Game au centre, Inspector à droite
 // (aucun onglet IA par défaut : menu IA > toggle panneau, agent activé),
 // Project + Console (+ Room) en bas, raccourcis Q/W/E/R, Ctrl+D, Ctrl+Z/Y, F…
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
@@ -8,7 +8,7 @@ import { createPortal } from "react-dom";
 import {
   Box, Camera, Check, ChevronDown, ChevronRight, Circle, Copy, Download, Eye, EyeOff,
   File, Flag, Folder, Hand, Headset, Lightbulb, Magnet, Mic, MicOff, MoreVertical, Move,
-  HelpCircle, LogOut, Minus, Pause, Play, Plus, RotateCw, Save, Scale, Search, Settings, SquareCode, StepForward, Trash2,
+  HelpCircle, Link2, LogOut, Minus, Pause, Play, Plus, RotateCw, Save, Scale, Search, Settings, SquareCode, StepForward, Trash2,
   Undo2, Redo2, Upload, Users, Volume2, X,
 } from "lucide-react";
 import { Editor3D, VR_CONTROL_LINES, xrBlockedByPermissionsPolicy, type Presence, type ToolMode } from "./Editor3D";
@@ -62,6 +62,7 @@ import {
 } from "./projectZip";
 import { readAiEnabled, writeAiEnabled } from "./aiAgent";
 import { PHONE_SPECTATOR_MESSAGE, phoneWebMcpBlocked, usePhoneMode } from "./phoneMode";
+import { buildCurrentRoomLink, parseRoomLink, withRoomParam } from "./roomLink";
 
 type LogType = "log" | "warning" | "error";
 interface LogEntry { id: number; type: LogType; text: string; time: string }
@@ -412,7 +413,16 @@ export function App() {
   const [turnUrl, setTurnUrl] = useState("");
   const [turnUser, setTurnUser] = useState("");
   const [turnCred, setTurnCred] = useState("");
-  const [joinCode, setJoinCode] = useState("");
+  // Lien d'invitation ?room=MAP-XXXX-XXXX (roomLink.ts) : lu une fois à
+  // l'ouverture, code pré-rempli dans la popup de démarrage. Le pseudo
+  // n'est jamais dans l'URL : il vient du localStorage de ce navigateur
+  // (auto-saisie) ou de la saisie, puis « Rejoindre » fait la jonction —
+  // jamais de jonction automatique silencieuse.
+  const [invite] = useState(() => parseRoomLink(window.location.href));
+  const [joinCode, setJoinCode] = useState(() => invite.code ?? "");
+  // Repli copie manuelle : si le presse-papiers est refusé, le lien (ou
+  // le code) s'affiche dans un champ sélectionnable à copier à la main.
+  const [manualCopy, setManualCopy] = useState<{ title: string; value: string } | null>(null);
   // Création de room : choix explicite du projet de la room — copie du
   // projet solo courant, ou nouveau projet (nom ci-dessous). Dans les deux
   // cas le solo reste intact et sera restauré en quittant la room.
@@ -492,6 +502,7 @@ export function App() {
   const prefabsRef = useRef(prefabs);
   const blueprintRef = useRef(blueprintId);
   const roomCodeRef = useRef<string | null>(null);
+  const standaloneRef = useRef(false);
   // Projet solo mis de côté pendant qu'on est dans une room (restauré à la
   // sortie). null hors room.
   const soloProjectRef = useRef<ProjectSnapshot | null>(null);
@@ -517,6 +528,7 @@ export function App() {
   prefabsRef.current = prefabs;
   blueprintRef.current = blueprintId;
   roomCodeRef.current = roomCode;
+  standaloneRef.current = standalone;
 
   const log = useCallback((text: string, type: LogType = "log") => {
     logId.current += 1;
@@ -534,6 +546,63 @@ export function App() {
       : `Mode solo : projet « ${sceneRef.current.name} ». Tu pourras créer/rejoindre une room depuis l'onglet Room & Vocal ou Window > Popup de démarrage — chaque room a son propre projet, ton solo sera restauré tel quel à la sortie.`);
   }, [log, roomCode]);
   const reopenWelcome = useCallback(() => { setEntered(false); }, []);
+
+  // ---- Partage de la room par lien (menu Multi, roomLink.ts) ----
+  // Lien ?room=MAP-XXXX-XXXX, jamais de pseudo dedans. Base : même
+  // origine en standalone (production auto-hébergée), production
+  // publique depuis l'espace hébergé dont l'URL interne n'est pas
+  // partageable (même règle que Help > Documentation).
+  const currentRoomLink = useCallback((code: string | null = roomCodeRef.current): string | null =>
+    code ? buildCurrentRoomLink(code, standaloneRef.current, window.location.href) : null,
+  []);
+  // Adresse affichée synchronisée en standalone uniquement : ?room=CODE
+  // tant qu'on est dans la room (partageable depuis la barre d'adresse,
+  // retrouvée au rechargement), retiré à la sortie.
+  const syncRoomUrl = useCallback((code: string | null) => {
+    if (!standaloneRef.current) return;
+    try {
+      window.history.replaceState(null, "", withRoomParam(window.location.href, code));
+    } catch { /* historique non modifiable : le lien copié reste valable */ }
+  }, []);
+  const copyText = useCallback(async (
+    value: string,
+    successNotice: string,
+    manualTitle: string,
+  ): Promise<boolean> => {
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error("presse-papiers indisponible");
+      // Certains navigateurs laissent la promesse en attente (permission
+      // jamais tranchée) : au-delà de 1,5 s, on bascule en copie manuelle
+      // plutôt que de laisser l'utilisateur sans confirmation.
+      await Promise.race([
+        navigator.clipboard.writeText(value),
+        new Promise<never>((_, reject) =>
+          window.setTimeout(() => reject(new Error("presse-papiers sans réponse")), 1500)),
+      ]);
+      setNotice(successNotice);
+      log(successNotice);
+      return true;
+    } catch {
+      setManualCopy({ title: manualTitle, value });
+      setNotice("Copie automatique refusée par le navigateur : copie le texte affiché manuellement.");
+      log(`Copie automatique refusée par le navigateur : ${value} affiché pour copie manuelle.`, "warning");
+      return false;
+    }
+  }, [log]);
+  const copyRoomLink = useCallback(async (): Promise<{ ok: boolean; copied: boolean; link: string | null; code: string | null }> => {
+    const code = roomCodeRef.current;
+    if (!code) {
+      setNotice("Aucune room active : crée ou rejoins une room d'abord (menu Multi ou onglet Room & Vocal), puis copie son lien.");
+      return { ok: false, copied: false, link: null, code: null };
+    }
+    const link = currentRoomLink(code);
+    if (!link) {
+      setNotice(`Code de room illisible (${code}) : lien de partage impossible.`);
+      return { ok: false, copied: false, link: null, code };
+    }
+    const copied = await copyText(link, `Lien copié : ${link}`, "Copier le lien de la room");
+    return { ok: true, copied, link, code };
+  }, [copyText, currentRoomLink]);
 
   // ---- Disposition locale redimensionnable (jamais synchronisée) ----
   // Les tailles choisies sont conservées telles quelles ; l'affichage les
@@ -1672,6 +1741,7 @@ export function App() {
     networkRef.current = null;
     roomCodeRef.current = null;
     setRoomCode(null);
+    syncRoomUrl(null);
     setPlayers([]);
     setPresences(new Map());
     setMicOn(false);
@@ -1687,7 +1757,7 @@ export function App() {
     }
     log("Room quittée. Édition solo.");
     return { left: true, restoredProjectName: null };
-  }, [log, currentProject, switchProject, stopPlayIfNeeded]);
+  }, [log, currentProject, switchProject, stopPlayIfNeeded, syncRoomUrl]);
 
   // overrides : utilisés par les outils WebMCP (pseudo/code/couleur/source
   // du projet passés en paramètres) ; sans eux, ce sont les champs de
@@ -1768,8 +1838,8 @@ export function App() {
         knownSceneVersion.current = res.sceneVersion;
         roomCodeResult = res.code;
         log(source === "copy"
-          ? `Room créée : ${res.code}, avec une copie de ton projet solo « ${solo.scene.name} » comme projet de la room. À partir de maintenant ils sont indépendants : éditer la room ne touche pas le solo, restauré tel quel à la sortie. Partage le code pour inviter (max 8 joueurs, mesh P2P).`
-          : `Room créée : ${res.code}, avec le nouveau projet « ${roomProject.scene.name} » (ton projet solo « ${solo.scene.name} » reste intact, restauré à la sortie). Partage le code pour inviter (max 8 joueurs, mesh P2P).`);
+          ? `Room créée : ${res.code}, avec une copie de ton projet solo « ${solo.scene.name} » comme projet de la room. À partir de maintenant ils sont indépendants : éditer la room ne touche pas le solo, restauré tel quel à la sortie. Partage le code ou le lien d'invitation (Multi > Copier le lien de la room, ?room=CODE, sans pseudo) pour inviter (max 8 joueurs, mesh P2P).`
+          : `Room créée : ${res.code}, avec le nouveau projet « ${roomProject.scene.name} » (ton projet solo « ${solo.scene.name} » reste intact, restauré à la sortie). Partage le code ou le lien d'invitation (Multi > Copier le lien de la room, ?room=CODE, sans pseudo) pour inviter (max 8 joueurs, mesh P2P).`);
       } else {
         const res = await net.join(code, name, color);
         knownSceneVersion.current = res.sceneVersion;
@@ -1785,6 +1855,7 @@ export function App() {
       switchProject(roomProject);
       roomCodeRef.current = roomCodeResult;
       setRoomCode(roomCodeResult);
+      syncRoomUrl(roomCodeResult);
       setSignalingMode(net.mode);
       setEntered(true);
       if (!phoneRef.current) activateTab("room");
@@ -1808,7 +1879,7 @@ export function App() {
     } finally {
       setJoining(false);
     }
-  }, [pseudo, playerColor, joinCode, createRoomSource, createRoomProjectName, makeNetwork, log, standalone, relayUrl, leaveRoom, currentProject, switchProject, stopPlayIfNeeded]);
+  }, [pseudo, playerColor, joinCode, createRoomSource, createRoomProjectName, makeNetwork, log, standalone, relayUrl, leaveRoom, currentProject, switchProject, stopPlayIfNeeded, syncRoomUrl]);
 
   // ---- Help > Documentation ----
   // La documentation utilisateur vit sur /docs du serveur auto-hébergé
@@ -2415,6 +2486,7 @@ export function App() {
     playInteractables: () => [...(simRef.current?.interactables().values() ?? [])],
     playHover,
     enterRoom, leaveRoom, setMicEnabled, createNewProject,
+    copyRoomLink, roomLink: () => currentRoomLink(),
     createPrefabFromObject, instantiatePrefab, deletePrefab, instantiateSdkPrefab, enterVR,
     createScript, renameScript, deleteScript, updateScriptSource, attachScript,
     setSelectedScriptId,
@@ -2540,6 +2612,8 @@ export function App() {
       const a = A();
       return {
         inRoom: Boolean(a.roomCode), code: a.roomCode, signaling: a.signalingMode,
+        // Lien d'invitation ?room=CODE (jamais de pseudo dedans), null hors room.
+        link: a.roomLink(),
         // 1 projet par room : nom du projet de la room, et nom du projet
         // solo mis de côté (restauré à la sortie, jamais écrasé).
         projectName: a.roomCode ? a.scene.name : null,
@@ -2699,10 +2773,24 @@ export function App() {
       },
       {
         name: "get_room_state",
-        description: "État multi-joueurs : room rejointe ou non, code, signalisation, joueurs présents (étiquette locale générique, couleur, micro, vocal P2P connecté — aucun pseudo reçu des autres clients), micro local.",
+        description: "État multi-joueurs : room rejointe ou non, code, lien d'invitation ?room=CODE (jamais de pseudo dedans, null hors room), signalisation, joueurs présents (étiquette locale générique, couleur, micro, vocal P2P connecté — aucun pseudo reçu des autres clients), micro local.",
         inputSchema: schema({}),
         annotations: { readOnly: true },
         execute: () => toolOk({ room: roomState() }),
+      },
+      {
+        name: "get_room_link",
+        description: "Lien d'invitation de la room active, comme Multi > Copier le lien de la room : URL avec le code en paramètre (?room=MAP-XXXX-XXXX, jamais de pseudo dans le lien ; l'invité saisit le sien, pré-rempli depuis son propre localStorage, puis clique Rejoindre). Renvoie code + link sans toucher au presse-papiers. Hors room : erreur explicite (créer ou rejoindre une room d'abord).",
+        inputSchema: schema({}),
+        annotations: { readOnly: true },
+        execute: () => {
+          const link = A().roomLink();
+          const code = link ? parseRoomLink(link).code : null;
+          if (!link || !code) {
+            fail("Aucune room active : crée une room (create_room) ou rejoins-en une (join_room) avant de demander son lien de partage.");
+          }
+          return toolOk({ code, link });
+        },
       },
       {
         name: "get_console_logs",
@@ -3631,7 +3719,7 @@ export function App() {
       // ---------- Multi-joueurs ----------
       {
         name: "create_room",
-        description: "Crée une room multi-joueurs protégée par un code généré (MAP-XXXX-XXXX) avec SON projet (1 projet par room), comme le bouton « Créer une room » : projectSource copy = copie du projet solo courant, new = nouveau projet (projectName + template). Le projet solo reste intact, mis de côté et restauré en quittant la room ; éditer la room ne le touche jamais. Si déjà dans une room, elle est quittée proprement d'abord. Renvoie le code à partager (max 8 joueurs, mesh P2P, vocal).",
+        description: "Crée une room multi-joueurs protégée par un code généré (MAP-XXXX-XXXX) avec SON projet (1 projet par room), comme le bouton « Créer une room » : projectSource copy = copie du projet solo courant, new = nouveau projet (projectName + template). Le projet solo reste intact, mis de côté et restauré en quittant la room ; éditer la room ne le touche jamais. Si déjà dans une room, elle est quittée proprement d'abord. Renvoie le code et le lien d'invitation ?room=CODE à partager (jamais de pseudo dedans ; max 8 joueurs, mesh P2P, vocal).",
         inputSchema: schema({
           pseudo: { type: "string", description: "Pseudo dans la room (défaut : préférence actuelle)." },
           color: { type: "string", pattern: "^#[0-9a-fA-F]{6}$", description: "Couleur d'avatar #rrggbb." },
@@ -3651,6 +3739,7 @@ export function App() {
           if (!res.ok) fail(`Création de room refusée : ${res.error ?? "erreur inconnue"}`);
           return toolOk({
             code: res.code, signaling: res.mode, context: "room",
+            link: A().roomLink(),
             projectName: res.projectName, soloProjectName: res.soloProjectName,
             room: roomState(),
           });
@@ -3674,6 +3763,7 @@ export function App() {
           if (!res.ok) fail(`Connexion à la room refusée : ${res.error ?? "erreur inconnue"}`);
           return toolOk({
             code: res.code, signaling: res.mode, context: "room",
+            link: A().roomLink(),
             sceneName: res.projectName, projectName: res.projectName,
             soloProjectName: res.soloProjectName, room: roomState(),
           });
@@ -4075,6 +4165,35 @@ export function App() {
       { label: "Console", action: () => activateTab("console", { mobile: true }) },
       { label: "Ouvrir dans VSCode (scripts du projet)", action: () => { openVsCode(); } },
       { label: "Entrer en VR (WebXR)", action: () => void enterVR() },
+    ],
+    Multi: [
+      {
+        // Lien ?room=CODE copié dans le presse-papiers (jamais de pseudo
+        // dedans) ; grisé hors room, avec l'action pour en créer une.
+        label: "Copier le lien de la room",
+        disabled: !roomCode,
+        action: () => { void copyRoomLink(); },
+      },
+      {
+        label: "Copier le code de la room",
+        disabled: !roomCode,
+        action: () => {
+          if (roomCode) void copyText(roomCode, `Code copié : ${roomCode}`, "Copier le code de la room");
+        },
+      },
+      { sep: true, label: "" },
+      ...(roomCode
+        ? [
+            { label: `Room ${roomCode} · ${players.length}/8 joueurs`, disabled: true },
+            { label: "Room & Vocal", action: () => activateTab("room", { mobile: true }) },
+            { label: "Quitter la room (restaurer mon projet solo)", action: () => { void leaveRoom(); } },
+          ]
+        : [
+            { label: "Aucune room active", disabled: true },
+            { label: "Créer une room…", action: () => reopenWelcome() },
+            { label: "Rejoindre une room…", action: () => reopenWelcome() },
+            { label: "Room & Vocal", action: () => activateTab("room", { mobile: true }) },
+          ]),
     ],
     IA: [
       {
@@ -4940,9 +5059,17 @@ export function App() {
                             <button
                               type="button"
                               className="btn !py-0.5 !px-2"
-                              onClick={() => { void navigator.clipboard?.writeText(roomCode).catch(() => undefined); setNotice("Code copié : " + roomCode); }}
+                              onClick={() => { void copyText(roomCode, `Code copié : ${roomCode}`, "Copier le code de la room"); }}
                             >
                               <Copy size={12} /> Copier
+                            </button>
+                            <button
+                              type="button"
+                              className="btn !py-0.5 !px-2"
+                              title="Copie le lien d'invitation avec le code dans l'URL (?room=CODE, sans pseudo) — aussi dans le menu Multi"
+                              onClick={() => { void copyRoomLink(); }}
+                            >
+                              <Link2 size={12} /> Copier le lien
                             </button>
                           </span>
                           <span>Signalisation : {signalingMode === "relais" ? "relais WebSocket public" : "intégrée (serveur de l'espace)"}</span>
@@ -5136,6 +5263,15 @@ export function App() {
           </span>
           {roomCode ? (
             <>
+              <button
+                type="button"
+                aria-label="Copier le lien de la room"
+                title="Copier le lien d'invitation (?room=CODE, sans pseudo)"
+                className="tool-btn !w-9 !h-9 flex-none"
+                onClick={() => { void copyRoomLink(); }}
+              >
+                <Link2 size={16} />
+              </button>
               <button
                 type="button"
                 aria-label={micOn ? "Couper le micro" : "Activer le micro"}
@@ -5492,6 +5628,32 @@ export function App() {
         </div>
       )}
 
+      {/* Repli copie manuelle (presse-papiers refusé) : lien/code affiché
+          dans un champ sélectionné, à copier à la main (Ctrl+C). */}
+      {manualCopy && (
+        <div className="fixed inset-0 z-[80] bg-black/55 flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-label={manualCopy.title}>
+          <div className="bg-[var(--surface)] border border-[var(--border)] rounded-md shadow-2xl w-full max-w-[480px] p-5">
+            <h2 className="font-semibold text-[15px]">{manualCopy.title}</h2>
+            <p className="text-[12.5px] text-[var(--dim)] mt-1">
+              Le navigateur a refusé la copie automatique. Le texte est sélectionné :
+              copie-le manuellement (Ctrl+C), puis envoie-le à tes invités.
+            </p>
+            <input
+              aria-label={manualCopy.title}
+              className="field mono w-full mt-3 !py-2"
+              readOnly
+              value={manualCopy.value}
+              autoFocus
+              onFocus={(e) => e.target.select()}
+              onClick={(e) => (e.target as HTMLInputElement).select()}
+            />
+            <div className="flex justify-end gap-2 mt-4">
+              <button type="button" className="btn" onClick={() => setManualCopy(null)}>Fermer</button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Écran d'accueil : pseudo avant de rejoindre */}
       {!entered && (
         <div className="fixed inset-0 z-[70] bg-black/55 flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-label="Rejoindre une room">
@@ -5511,6 +5673,21 @@ export function App() {
                 ? "Mode téléphone spectateur : vue 3D seule, aucun panneau, édition désactivée. Rejoins une room avec son code pour voir l'édition des autres en direct, ou regarde ton projet solo — Play reste tactile. Pour éditer, ouvre l'éditeur sur tablette ou PC."
                 : "Construis des maps compatibles VRChat, seul ou à plusieurs dans une room protégée par code. Ton avatar : une boule avec 2 yeux. Ton pseudo reste dans ton navigateur (auto-saisie) et n'est envoyé au serveur que pour reconnaître ton créateur synchronisé : aucun autre client ne le reçoit."}
             </p>
+            {invite.code && (
+              <p className="text-[12.5px] mt-3 px-3 py-2 rounded bg-[#123524] text-emerald-200" role="status">
+                Lien d'invitation : la room <strong className="mono">{invite.code}</strong> est
+                pré-remplie ci-dessous{pseudo.trim()
+                  ? <>, ainsi que ton pseudo mémorisé dans ce navigateur</>
+                  : <> — choisis ton pseudo</>}. Clique sur <strong>Rejoindre</strong> pour
+                entrer{isPhone ? " en spectateur" : ""} ; rien ne se rejoint tout seul.
+              </p>
+            )}
+            {invite.invalid && (
+              <p className="text-[12.5px] mt-3 px-3 py-2 rounded bg-[#3d2f16] text-amber-200" role="alert">
+                Ce lien d'invitation contient un code de room illisible : demande un nouveau lien
+                à l'hôte, ou saisis le code (MAP-XXXX-XXXX) manuellement ci-dessous.
+              </p>
+            )}
             <div className="flex flex-col gap-1 text-xs text-[var(--dim)] mt-4">
               <span>Pseudo (affiché au-dessus de ta tête)</span>
               <input
@@ -5519,6 +5696,12 @@ export function App() {
                 className="field !py-2 !text-sm"
                 value={pseudo}
                 onChange={(e) => setPseudo(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && pseudo.trim() && joinCode.trim() && !joining) {
+                    e.preventDefault();
+                    void enterRoom("join");
+                  }
+                }}
                 placeholder="Ex : Nicolas"
                 autoFocus
               />
@@ -5548,6 +5731,12 @@ export function App() {
                 className="field mono flex-1 uppercase !py-2"
                 value={joinCode}
                 onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && pseudo.trim() && joinCode.trim() && !joining) {
+                    e.preventDefault();
+                    void enterRoom("join");
+                  }
+                }}
                 placeholder="MAP-XXXX-XXXX"
               />
               <button type="button" className="btn" disabled={joining || !pseudo.trim() || !joinCode.trim()} onClick={() => void enterRoom("join")}>
@@ -5914,6 +6103,7 @@ export function App() {
                 ["Onglet focalisé + Alt+flèches", "Alt+←/→ réordonner dans la zone, Alt+↑/↓ déplacer vers la zone précédente/suivante"],
                 ["Téléphone (< 768 px)", "Vue 3D plein écran seule, aucun panneau ni menu d'édition : spectateur en édition (tu vois l'édition des autres en direct, aucune modification envoyée), Play tactile (toucher un objet interactif, joystick, glisser pour regarder), bouton Help avec lien documentation. Tablette (≥ 768 px) et PC : éditeur complet, mêmes droits"],
                 ["Menu IA", "Activer/désactiver l'agent IA (état local ; désactivé = aucun appel, aucun onglet) et toggle « Afficher le panneau IA » : aucun onglet IA par défaut, il ne se place en zone de droite que si l'agent est activé et le toggle coché, déplaçable ensuite comme les autres ; IA locale de Chrome en priorité, sinon Gemini via le serveur"],
+                ["Menu Multi", "Partager la room : « Copier le lien de la room » copie un lien d'invitation avec le code dans l'URL (?room=MAP-XXXX-XXXX, jamais de pseudo dedans). L'invité qui ouvre le lien voit le code pré-rempli et son pseudo pré-rempli depuis son propre navigateur, puis clique Rejoindre (spectateur sur téléphone). Hors room, l'entrée est grisée : crée une room d'abord"],
               ].map(([k, v]) => (
                 <div key={k} className="contents">
                   <span className="mono text-[var(--cyan)]">{k}</span>

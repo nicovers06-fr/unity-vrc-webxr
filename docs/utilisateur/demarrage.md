@@ -12,7 +12,7 @@ Au premier affichage, un écran d'accueil te demande :
 Ensuite, trois choix :
 
 - **Créer une room (code généré)** : tu démarres une session multi-joueurs ; tu choisis si le projet de la room est une **copie de ton projet solo** ou un **nouveau projet**, et l'éditeur génère un code du type `MAP-XXXX-XXXX` à partager à tes invités. **1 projet par room** : ton solo n'est jamais synchronisé ni écrasé, il sera restauré tel quel quand tu quitteras la room.
-- **Rejoindre** : saisis le code qu'on t'a donné, puis clique sur **Rejoindre**. Le projet propre à cette room se charge ; ton projet solo est mis de côté intact.
+- **Rejoindre** : saisis le code qu'on t'a donné — ou ouvre le **lien d'invitation** reçu (`?room=MAP-XXXX-XXXX`), qui pré-remplit le code et ton pseudo s'il est mémorisé dans ton navigateur — puis clique sur **Rejoindre**. Le projet propre à cette room se charge ; ton projet solo est mis de côté intact.
 - **Éditer en solo (sans room)** : tu entres directement dans l'éditeur, sans room. La **croix en haut à droite** de la popup (ou la touche **Échap**) fait exactement la même chose. Tu pourras créer ou rejoindre une room plus tard depuis l'onglet **Room & Vocal** en bas de l'écran, ou rouvrir cette popup sans recharger via **Window > Popup de démarrage** (ou le bouton **Popup de démarrage** de l'onglet Room & Vocal).
 
 > Le bouton de création de room reste désactivé tant que le pseudo est vide. C'est normal : choisis un pseudo d'abord.

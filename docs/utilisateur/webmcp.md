@@ -1,6 +1,6 @@
 # Piloter l'éditeur avec WebMCP
 
-**WebMCP** permet à un agent compatible de découvrir et d'appeler des outils structurés exposés par une page web. Cet éditeur expose **69 outils** qui couvrent **tout ce qui se fait à la main** : objets, Transform, matériaux, composants VRChat, scripts, projet, Play, rooms, prefabs, export.
+**WebMCP** permet à un agent compatible de découvrir et d'appeler des outils structurés exposés par une page web. Cet éditeur expose **70 outils** qui couvrent **tout ce qui se fait à la main** : objets, Transform, matériaux, composants VRChat, scripts, projet, Play, rooms, prefabs, export.
 
 Chaque outil appelle exactement les mêmes fonctions que l'interface manuelle : Undo/Redo, diffusion multi-joueurs, sauvegarde du projet et validations VRChat s'appliquent à l'identique. Tu vois le résultat dans l'éditeur, en direct.
 
@@ -12,13 +12,13 @@ Sans l'API, rien ne casse : l'éditeur fonctionne exactement comme avant, un mes
 
 ## Annotations : readOnly et consequential
 
-- **`readOnly`** (13 outils) : lecture seule, aucun effet de bord. Un agent peut les appeler librement pour comprendre l'état de ta map.
+- **`readOnly`** (14 outils) : lecture seule, aucun effet de bord. Un agent peut les appeler librement pour comprendre l'état de ta map.
 - **`consequential`** (17 outils) : action destructrice ou externe — suppression, nouveau projet, sauvegarde, export, import, room, micro, VR, ouverture du clone VS Code. Un client WebMCP sérieux demande ton accord avant de les appeler (par exemple un flag de confirmation côté CLI).
 - Les autres outils modifient l'éditeur de façon réversible (Undo) sans conséquence externe.
 
 Les identifiants et le mot de passe **TURN ne transitent jamais par WebMCP**, ni en lecture ni en écriture. Les préférences exposées sont limitées au pseudo, à la couleur, à l'URL du relais et à l'état propriétaire/standalone.
 
-## Les 69 outils
+## Les 70 outils
 
 ### Lecture (readOnly)
 
@@ -32,7 +32,8 @@ Les identifiants et le mot de passe **TURN ne transitent jamais par WebMCP**, ni
 | `list_sdk_prefabs` | Prefabs officiels du SDK VRChat Worlds (9 fichiers, recherche optionnelle) |
 | `list_materials` | Matériaux utilisés et objets concernés |
 | `get_preferences` | Préférences non secrètes |
-| `get_room_state` | Room, code, signalisation, joueurs, vocal |
+| `get_room_state` | Room, code, lien d'invitation, signalisation, joueurs, vocal |
+| `get_room_link` | Lien d'invitation de la room active (`?room=CODE`, sans pseudo) |
 | `get_console_logs` | Derniers messages de la Console |
 | `list_scripts` | Scripts du projet, langage et attachements |
 | `get_script` | Source complète d'un script |
@@ -137,7 +138,7 @@ Les identifiants et le mot de passe **TURN ne transitent jamais par WebMCP**, ni
 
 - **Construire une pièce** : `new_project` (modèle Map VRChat), puis `create_object` pour les murs, `set_transform` pour les placer, `set_material` pour les couleurs, `validate_vrchat` pour vérifier, `export_vrchat_zip` pour livrer.
 - **Corriger une map** : `validate_vrchat` pour lister les problèmes, `list_objects` pour retrouver les objets fautifs, `set_collider` / `set_vrc_component` pour corriger, `validate_vrchat` à nouveau.
-- **Session à plusieurs** : `create_room`, partager le code renvoyé, `get_room_state` pour suivre les joueurs, `set_microphone` pour le vocal.
+- **Session à plusieurs** : `create_room`, partager le lien d'invitation renvoyé (`?room=CODE`, aussi via `get_room_link`), `get_room_state` pour suivre les joueurs, `set_microphone` pour le vocal.
 - **Script interactif** : `create_script` en TypeScript, `attach_script` sur un cube, `compile_script` pour récupérer le C# ou les erreurs ligne par ligne.
 
 Les erreurs d'outils sont renvoyées en français, de façon exploitable par l'agent (objet introuvable, nom ambigu avec les id candidats, paramètre invalide avec les valeurs possibles…), jamais en exception brute illisible.

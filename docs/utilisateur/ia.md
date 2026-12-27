@@ -29,7 +29,7 @@ Deux limites honnêtes :
 
 ## Ce que l'agent peut faire
 
-Il connaît l'état de ta scène (objets, sélection, scripts, contexte solo ou room) et dispose des **69 outils de l'éditeur** (les mêmes que [WebMCP](webmcp.md)) : créer, déplacer, colorer, dupliquer, attacher des scripts, ouvrir un projet zip, valider pour VRChat, changer la disposition des panneaux… Les erreurs sont en français simple, avec le détail brut dépliable et copiable.
+Il connaît l'état de ta scène (objets, sélection, scripts, contexte solo ou room) et dispose des **70 outils de l'éditeur** (les mêmes que [WebMCP](webmcp.md)) : créer, déplacer, colorer, dupliquer, attacher des scripts, ouvrir un projet zip, valider pour VRChat, changer la disposition des panneaux… Les erreurs sont en français simple, avec le détail brut dépliable et copiable.
 
 ## Le bloc Réflexion
 

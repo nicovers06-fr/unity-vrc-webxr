@@ -16,12 +16,26 @@ C'est le fonctionnement confirmé de l'éditeur :
 1. Choisis ton **pseudo** et ta couleur (écran d'accueil, ou onglet **Room & Vocal**).
 2. Choisis explicitement le **projet de la room** : **copier ton projet solo** (copie ponctuelle au moment de la création, ensuite les deux sont indépendants et ton solo n'est jamais synchronisé) ou **nouveau projet** pour cette room (nom à saisir, modèle Map VRChat).
 3. Clique sur **Créer une room** : un code du type `MAP-XXXX-XXXX` est généré.
-4. Partage ce code à tes invités (bouton **Copier** dans l'onglet Room & Vocal). Le code est le seul « mot de passe » de la room : ne le publie pas si tu veux rester entre vous.
+4. Partage ce code à tes invités (bouton **Copier** dans l'onglet Room & Vocal), ou mieux : envoie-leur le **lien d'invitation** (voir ci-dessous). Le code est le seul « mot de passe » de la room : ne le publie pas si tu veux rester entre vous.
+
+## Partager la room par lien
+
+Menu **Multi > Copier le lien de la room** (aussi bouton **Copier le lien** dans l'onglet Room & Vocal, et icône lien dans la barre téléphone) : le lien est copié dans ton presse-papiers, avec la confirmation « Lien copié ». Si le navigateur refuse la copie automatique, le lien s'affiche dans un champ à copier manuellement.
+
+Le lien contient le code dans l'URL, par exemple `https://unity-multi-vrc.nicovers06.fr/?room=MAP-XXXX-XXXX`. **Aucun pseudo n'est jamais dans le lien.**
+
+Quand un invité ouvre le lien :
+
+1. La popup de jonction s'ouvre avec le **code pré-rempli** depuis l'URL.
+2. Son **pseudo est pré-rempli s'il est mémorisé dans son navigateur** (stockage local de son navigateur uniquement — jamais le tien) ; sinon il le saisit.
+3. Il clique sur **Rejoindre** : la jonction se fait à ce moment-là, jamais automatiquement à l'ouverture du lien. Sur téléphone, il rejoint en **spectateur** (vue 3D seule, aucune édition envoyée).
+
+Hors room, **Multi > Copier le lien de la room** est grisé : crée d'abord une room (**Multi > Créer une room…**). Tant que tu es dans la room sur le site auto-hébergé, l'adresse affichée par ton navigateur contient aussi `?room=CODE` : elle est partageable telle quelle, et le paramètre disparaît quand tu quittes la room.
 
 ## Rejoindre une room
 
-1. Choisis ton pseudo et ta couleur.
-2. Saisis le code reçu (`MAP-XXXX-XXXX`, majuscules automatiques) et clique sur **Rejoindre**.
+1. Choisis ton pseudo et ta couleur (pseudo pré-rempli s'il est mémorisé dans ton navigateur).
+2. Saisis le code reçu (`MAP-XXXX-XXXX`, majuscules automatiques) — ou ouvre directement le **lien d'invitation** reçu, qui pré-remplit le code — puis clique sur **Rejoindre**.
 3. Le **projet de cette room** se charge. Ton projet solo est mis de côté intact — pas besoin de l'exporter avant : il sera restauré tel quel quand tu quitteras la room.
 
 Erreurs possibles, affichées en clair : pseudo manquant, code manquant, **room introuvable** (vérifie le code), **room pleine** (8 joueurs déjà présents).
