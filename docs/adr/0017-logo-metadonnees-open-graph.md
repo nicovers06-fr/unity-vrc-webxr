@@ -8,7 +8,9 @@ Le propriétaire a fait générer trois variantes de logo inspirées de
 celui de Unity, intégrant le côté multi-créateurs et le côté VR, puis
 choisi la **2e variante** : cube low-poly plein, casque VR posé dessus,
 trois avatars « boule-à-2-yeux » (cyan, orange, violet) en orbite sur
-fond sombre `#18141c`. Il demande son intégration à l'application
+fond sombre `#18141c` — remplacé le même jour, à sa demande, par la
+**version fond transparent** (détourée, recadrée au contenu) dans
+toute l'application. Il demande son intégration à l'application
 (favicon, en-tête de l'éditeur, README du repo, page d'accueil de la
 documentation `/docs`) et, à partir de ce logo, les méta-données et
 Open Graph complets.
@@ -21,8 +23,12 @@ Open Graph complets.
   client/public/apple-touch-icon.png is not UTF-8 »). Déclinaisons
   depuis la source 1600×1600 stockées dans `client/public-assets/`
   en `*.png.b64` (favicon 64/32, apple-touch-icon 180, icônes
-  manifest 192/512, `og-image.png` 1200×630 dédiée — logo + nom de
-  l'application) plus `manifest.webmanifest` (texte) ;
+  manifest 192/512 — tous régénérés depuis la source transparente
+  1141×1226 avec canal alpha, centrés dans leur carré — et
+  `og-image.png` 1200×630 dédiée : logo + nom de l'application sur
+  fond sombre composé `#18141c`, seule déclinaison opaque car les
+  plateformes sociales gèrent mal la transparence) plus
+  `manifest.webmanifest` (texte) ;
   `icon-512.png.b64` sert aussi de `logo.png` (même image 512×512,
   stockée une fois, en-tête de la documentation et barre de menus).
   Le README du repo référence le logo par son URL de production

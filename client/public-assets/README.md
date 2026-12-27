@@ -1,9 +1,12 @@
 # Assets publics du logo (base64 texte)
 
 Logo officiel (variante 2 : cube low-poly, casque VR, trois avatars
-boule-à-2-yeux en orbite, fond `#18141c`) décliné en favicon,
-apple-touch-icon, icônes du manifest et image Open Graph 1200×630
-(ADR-0017).
+boule-à-2-yeux en orbite) en **version fond transparent** (détourée,
+recadrée au contenu), décliné en favicon, apple-touch-icon, icônes du
+manifest et logo de la barre de menus / de la doc — tous avec canal
+alpha. Seule l'image Open Graph 1200×630 garde un fond sombre composé
+`#18141c` avec le logo transparent posé dessus (les plateformes
+sociales gèrent mal la transparence) (ADR-0017).
 
 Ces images sont stockées **en base64 dans des fichiers texte**
 (`*.png.b64`, lignes de 76 caractères), jamais en PNG binaire dans le

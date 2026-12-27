@@ -33,8 +33,9 @@ import {
 } from "./vscodeSync";
 import { api } from "./api";
 // Logo officiel (variante 2 : cube low-poly, casque VR, trois avatars
-// boule-à-2-yeux en orbite), affiché discrètement dans la barre de
-// menus. Aucun PNG binaire dans le repo (push GitHub UTF-8 uniquement) :
+// boule-à-2-yeux en orbite, fond transparent), affiché discrètement
+// dans la barre de menus. Aucun PNG binaire dans le repo (push GitHub
+// UTF-8 uniquement) :
 // le logo est stocké en base64 texte (client/public-assets/) et décodé
 // au build par client/build.mjs dans dist/assets/logo.png (chemin
 // relatif valable dans l'espace hébergé, qui ne sert que assets/, comme
