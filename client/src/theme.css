@@ -250,12 +250,20 @@ select.field { padding: 2px 4px; }
   transition: left .28s ease, right .28s ease, bottom .28s ease, top .28s ease;
 }
 .panel-swipe { overflow: hidden; }
+/* JAMAIS de will-change permanent ici : une couche compositeur
+   permanente sur chaque zone peut faire garder au navigateur les
+   anciens pixels peints au changement d'onglet. Le will-change ne
+   vit que pendant le swipe (~280 ms), et le fond opaque force
+   l'effacement complet à chaque repaint. (Le doublage de panneaux
+   signalé le 2026-12-27 venait lui de clés React dupliquées entre
+   section de zone et bouton toggle — voir App.tsx / ADR-0023.) */
 .panel-swipe-inner {
   display: flex; flex-direction: column;
   flex: 1 1 auto; min-height: 0; min-width: 0; height: 100%;
-  will-change: transform;
+  background: var(--panel);
 }
 .panel-swipe-closing .panel-swipe-inner, .panel-swipe-opening .panel-swipe-inner {
+  will-change: transform;
   animation-duration: .28s;
   animation-timing-function: ease;
   animation-fill-mode: both;
@@ -290,6 +298,10 @@ select.field { padding: 2px 4px; }
 .dock-content {
   flex: 1 1 auto; min-height: 0; min-width: 0;
   display: flex; flex-direction: column; overflow: hidden;
+  /* Fond opaque (même raison que .panel-swipe-inner) : au changement
+     d'onglet, le nouveau contenu efface intégralement l'ancien au
+     lieu de laisser ses pixels en surimpression. */
+  background: var(--panel);
 }
 .dock-content > * { min-width: 0; }
 .dock-content :is(input, select, textarea, button) { max-width: 100%; }

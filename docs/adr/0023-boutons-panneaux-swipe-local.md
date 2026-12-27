@@ -19,6 +19,10 @@ Jusque-là, masquer un panneau passait uniquement par le menu Window (sans anima
 - **Accessibilité** : vrais boutons (clavier Entrée/Espace, focus visible), `aria-expanded`, `aria-controls` vers la zone, libellé « Fermer/Ouvrir le panneau gauche/droite/bas (onglet actif) », panneau en fermeture retiré de l'arbre d'accessibilité.
 - **Téléphone inchangé** : la grille et les boutons n'existent pas en mode téléphone spectateur (< 768 px, ADR-0020 ; media query de garde en plus dans `theme.css`) ; tablette (≥ 768 px) = PC, boutons compris.
 
+## Correctif ghosting (2026-12-27, même jour)
+
+Bug signalé par le propriétaire sur production : panneaux « doublés » — Hierarchy dédoublée à gauche, contenu Inspector superposé à l'onglet VRChat SDK à droite, Project/Scripts/Room superposés en bas. **Cause racine** : la section de chaque zone (`renderDockZone`) et son bouton toggle (`renderPanelToggle`) partageaient la même clé React `key={zone}` (`left`/`right`/`bottom`) alors qu'ils sont frères dans la grille — réconciliation cassée, les anciennes sections n'étaient jamais démontées et s'accumulaient à chaque rendu (DOM mesuré en reproduction : 13 zones, Hierarchy ×4, Inspector/Project ×4 ; le centre, sans bouton toggle, restait unique). Correctif : clés namespacées `dock-zone-*` / `panel-toggle-*` (et clés sur les séparateurs de grille). Durcissement associé dans `theme.css` : `will-change` uniquement pendant l'animation swipe (jamais permanent sur `.panel-swipe-inner`), fond opaque `var(--panel)` sur `.panel-swipe-inner` et `.dock-content`. Non-régression : `client/test-layout.ts` §7 (une instance par zone, seul l'onglet actif rendu, clés namespacées, pas de will-change permanent, fond opaque) + comptage DOM en navigateur (4 zones, 4 contenus).
+
 ## Conséquences
 
 - La vue 3D peut occuper tout l'écran sur desktop/tablette (trois panneaux fermés) sans perdre l'accès aux panneaux : trois petits boutons aux bords suffisent à les rouvrir, à leur taille précédente.

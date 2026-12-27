@@ -7,6 +7,8 @@
 // participant n'émet aucune op P2P et ne touche pas la disposition d'un
 // second participant (les tailles ne vivent ni dans le projet ni dans
 // projectSync).
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { defaultScene } from "./src/model";
 import { diffProject, type ProjectState } from "./src/projectSync";
 import {
@@ -269,6 +271,42 @@ check("panneaux ouverts par défaut (gauche/droite/bas)",
     && JSON.stringify(roomProject) === JSON.stringify(beforePanels));
   check("second participant toujours panneaux ouverts après fermeture chez A",
     JSON.stringify(readPanelVisibility(panelsB)) === JSON.stringify(DEFAULT_PANEL_VISIBILITY));
+}
+
+// 7. Non-régression « panneaux doublés / onglets superposés »
+//    (signalé 2026-12-27 : Hierarchy dédoublée à gauche, Inspector
+//    resté peint sous VRChat SDK à droite, Project/Scripts/Room
+//    superposés en bas). Cause racine : la section de chaque zone et
+//    son bouton toggle partageaient la même clé React key={zone}
+//    ("left"/"right"/"bottom") alors qu'ils sont frères dans la
+//    grille — réconciliation cassée, anciennes sections jamais
+//    démontées (DOM mesuré : 13 zones, Hierarchy ×4 ; le centre, sans
+//    toggle, restait unique). Correctif : clés namespacées
+//    dock-zone-*/panel-toggle-* (+ séparateurs). Durcissement associé :
+//    will-change réservé à l'animation swipe (jamais permanent) et
+//    fond opaque des contenus, dans theme.css.
+{
+  const app = readFileSync(join(import.meta.dir, "src", "App.tsx"), "utf8");
+  const css = readFileSync(join(import.meta.dir, "src", "theme.css"), "utf8");
+  const count = (haystack: string, needle: string) => haystack.split(needle).length - 1;
+  check("une seule instance de chaque zone (gauche/centre/droite/bas)",
+    (["left", "center", "right", "bottom"] as const)
+      .every((zone) => count(app, `renderDockZone("${zone}")`) === 1));
+  check("un seul contenu d'onglet rendu par zone : l'actif uniquement",
+    count(app, "data-tab-content={active}") === 1
+    && count(app, "{renderTabContent(active)}") === 1);
+  check("clés React namespacées zone vs toggle (cause racine du doublage)",
+    count(app, "key={`dock-zone-${zone}`}") === 1
+    && count(app, "key={`panel-toggle-${zone}`}") === 1
+    && !/^\s*key=\{zone\}$/m.test(app));
+  const baseInner = css.match(/(?:^|\n)\.panel-swipe-inner \{([^}]*)\}/)?.[1] ?? "";
+  check("pas de will-change permanent sur .panel-swipe-inner (ghosting)",
+    baseInner.length > 0 && !baseInner.includes("will-change"));
+  check("fond opaque sur .panel-swipe-inner et .dock-content (effacement)",
+    baseInner.includes("background: var(--panel)")
+    && /\.dock-content \{[^}]*background: var\(--panel\)/.test(css));
+  check("will-change réservé à l'animation swipe (closing/opening)",
+    /\.panel-swipe-closing \.panel-swipe-inner, \.panel-swipe-opening \.panel-swipe-inner \{\s*will-change: transform;/.test(css));
 }
 
 console.log(failed ? "TEST LAYOUT : ÉCHEC" : "TEST LAYOUT : OK (local, borné, jamais synchronisé)");

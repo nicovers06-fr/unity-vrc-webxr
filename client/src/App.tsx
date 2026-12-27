@@ -5196,7 +5196,12 @@ export function App() {
       : { height: effectiveLayout.bottomHeight, flex: "none" };
     return (
       <section
-        key={zone}
+        // Clé namespacée : les boutons toggle de la même zone sont des
+        // frères dans la grille — partager key={zone} entre la section
+        // et son bouton cassait la réconciliation React (anciennes
+        // sections jamais démontées, panneaux doublés/superposés,
+        // bug 2026-12-27 ; le centre, sans toggle, n'était pas doublé).
+        key={`dock-zone-${zone}`}
         id={zone === "center" ? undefined : `dock-panel-${zone}`}
         data-dock-zone={zone}
         data-panel-state={zone === "center" ? undefined : anim ?? (visible ? "open" : "closed")}
@@ -5328,7 +5333,9 @@ export function App() {
         : (open ? <ChevronDown size={15} /> : <ChevronUp size={15} />);
     return (
       <button
-        key={zone}
+        // Voir renderDockZone : jamais la même clé que la section de
+        // la zone (frères dans la grille), sinon panneaux doublés.
+        key={`panel-toggle-${zone}`}
         type="button"
         data-panel-toggle={zone}
         aria-label={label}
@@ -5637,6 +5644,7 @@ export function App() {
       >
         {showHierarchy && !panelAnim.left && dock.zones.left.length > 0 && (
           <LayoutSeparator
+            key="sep-left"
             label="Redimensionner la zone gauche"
             orientation="vertical"
             direction={1}
@@ -5656,6 +5664,7 @@ export function App() {
         )}
         {showInspector && !panelAnim.right && dock.zones.right.length > 0 && (
           <LayoutSeparator
+            key="sep-right"
             label="Redimensionner la zone droite"
             orientation="vertical"
             direction={-1}
@@ -5675,6 +5684,7 @@ export function App() {
         )}
         {showBottom && !panelAnim.bottom && dock.zones.bottom.length > 0 && (
           <LayoutSeparator
+            key="sep-bottom"
             label="Redimensionner la zone du bas"
             orientation="horizontal"
             direction={-1}
@@ -5690,6 +5700,7 @@ export function App() {
         )}
         {mobilePanel !== "none" && (
           <LayoutSeparator
+            key="sep-mobile"
             label="Redimensionner le panneau mobile"
             orientation="horizontal"
             direction={-1}
