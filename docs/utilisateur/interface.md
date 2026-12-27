@@ -12,6 +12,12 @@ L'éditeur reprend la disposition par défaut d'Unity. De haut en bas, de gauche
 
 **Sur tablette** (768 px de large et plus) **et sur PC**, rien ne change : même interface complète et mêmes droits d'édition. Le menu **Window** permet d'afficher ou masquer chaque panneau, d'ouvrir directement le panneau VRChat SDK, Room & Vocal ou la Console, et d'**ouvrir le clone de VS Code** avec les scripts du projet (auto-hébergé ; voir [Scripts](scripts.md)).
 
+## Fermer et rouvrir les panneaux (desktop/tablette)
+
+Sur **tablette et PC**, chaque panneau a un **petit bouton détaché** à côté de lui : bouton **vertical** pour le panneau de gauche (Hierarchy) et celui de droite (Inspector), bouton **horizontal** pour le panneau du bas (Project / Console…). Clique dessus : le panneau se ferme avec une **animation de swipe** (il glisse vers son bord) et la vue 3D prend la place. Le même bouton **reste visible panneau fermé**, collé au bord de l'écran : clique-le pour rouvrir le panneau, qui revient **à sa taille précédente** avec l'animation inverse. Le menu **Window** (Hierarchy / Inspector / Project / Console) fait la même chose.
+
+Comme les tailles et le docking, l'état ouvert/fermé est **strictement local** à ton navigateur : retrouvé au rechargement, jamais synchronisé avec les autres créateurs d'une room. **Window > Réinitialiser la disposition (locale)** rouvre les trois panneaux. Sur téléphone, il n'y a ni panneau ni bouton (vue 3D seule, spectateur).
+
 ## Zones redimensionnables (locales)
 
 Comme dans Unity, les zones se redimensionnent en **glissant leur bord** à la souris ou au tactile : Hierarchy, Inspector, panneau du bas (Project / Console / VRChat SDK / Room & Vocal / Scripts), arbre de dossiers de Project et liste des scripts. Sur téléphone, il n'y a pas de panneau à redimensionner (vue 3D seule, spectateur en édition) ; sur tablette et PC, les bords se glissent au tactile comme à la souris. Les curseurs deviennent `col-resize` / `row-resize` sur les bords, et chaque zone a des tailles minimale et maximale : un panneau ne peut jamais être perdu, et la vue Scene garde toujours sa place.
@@ -80,7 +86,7 @@ Ajouter des composants à l'objet sélectionné : **Physics** (Box / Sphere / Ca
 
 ### Window
 
-Afficher / masquer Hierarchy, Inspector, Project / Console ; **Réinitialiser la disposition (locale)** (tailles des zones et docking des onglets remis par défaut, dans ton navigateur uniquement) ; ouvrir VRChat SDK (Control Panel), Room & Vocal, Console ; **Entrer en VR (WebXR)**.
+Afficher / masquer Hierarchy, Inspector, Project / Console (même swipe que les petits boutons détachés des panneaux, état local) ; **Réinitialiser la disposition (locale)** (tailles des zones, docking des onglets et panneaux rouverts, dans ton navigateur uniquement) ; ouvrir VRChat SDK (Control Panel), Room & Vocal, Console ; **Entrer en VR (WebXR)**.
 
 ### Help
 

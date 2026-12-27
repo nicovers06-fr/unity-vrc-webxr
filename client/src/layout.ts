@@ -290,3 +290,63 @@ export function writeDockLayout(
     // Stockage plein/bloqué : la disposition reste valable pour la session.
   }
 }
+
+// ---- Panneaux gauche/droite/bas ouverts ou fermés (boutons swipe) ----
+// Desktop/tablette uniquement (le téléphone spectateur n'a aucun
+// panneau, ADR-0020) : chaque zone latérale/basse se ferme et se rouvre
+// par un petit bouton détaché du panneau, avec animation de glissement.
+// Même règle que tailles et docking : STRICTEMENT LOCAL à ce navigateur
+// (localStorage), jamais dans le projet, les ops P2P ni le snapshot de
+// room. Fermer un panneau ne change ni sa taille mémorisée (réouverture
+// à la taille précédente) ni son docking.
+export type PanelZoneId = "left" | "right" | "bottom";
+export const PANEL_ZONES: PanelZoneId[] = ["left", "right", "bottom"];
+
+export interface PanelVisibility {
+  left: boolean;
+  right: boolean;
+  bottom: boolean;
+}
+
+export const DEFAULT_PANEL_VISIBILITY: PanelVisibility = { left: true, right: true, bottom: true };
+export const PANEL_VISIBILITY_STORAGE_KEY = "unity-vrc-editor-panels-v1";
+
+export function normalizePanelVisibility(raw: unknown): PanelVisibility {
+  const record = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  const pick = (zone: PanelZoneId): boolean =>
+    typeof record[zone] === "boolean" ? record[zone] : DEFAULT_PANEL_VISIBILITY[zone];
+  return { left: pick("left"), right: pick("right"), bottom: pick("bottom") };
+}
+
+export function togglePanelVisibility(
+  visibility: PanelVisibility,
+  zone: PanelZoneId,
+  visible?: boolean,
+): PanelVisibility {
+  const current = normalizePanelVisibility(visibility);
+  return { ...current, [zone]: visible ?? !current[zone] };
+}
+
+export function readPanelVisibility(
+  storage: LayoutStorage | null = browserStorage(),
+): PanelVisibility {
+  if (!storage) return { ...DEFAULT_PANEL_VISIBILITY };
+  try {
+    const raw = storage.getItem(PANEL_VISIBILITY_STORAGE_KEY);
+    return raw ? normalizePanelVisibility(JSON.parse(raw) as unknown) : { ...DEFAULT_PANEL_VISIBILITY };
+  } catch {
+    return { ...DEFAULT_PANEL_VISIBILITY };
+  }
+}
+
+export function writePanelVisibility(
+  visibility: PanelVisibility,
+  storage: LayoutStorage | null = browserStorage(),
+): void {
+  if (!storage) return;
+  try {
+    storage.setItem(PANEL_VISIBILITY_STORAGE_KEY, JSON.stringify(normalizePanelVisibility(visibility)));
+  } catch {
+    // Stockage plein/bloqué : l'état reste valable pour la session.
+  }
+}

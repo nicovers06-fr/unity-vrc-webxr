@@ -6,7 +6,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import {
-  Box, Camera, Check, ChevronDown, ChevronRight, Circle, Copy, Download, Eye, EyeOff,
+  Box, Camera, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Circle, Copy, Download, Eye, EyeOff,
   File, Flag, Folder, Hand, Headset, Lightbulb, Magnet, Mic, MicOff, MoreVertical, Move,
   HelpCircle, Link2, LogOut, Minus, Pause, Play, Plus, RotateCw, Save, Scale, Search, Settings, SquareCode, StepForward, Trash2,
   Undo2, Redo2, Upload, Users, Volume2, X,
@@ -51,9 +51,10 @@ import {
   DEFAULT_DOCK_LAYOUT, DEFAULT_EDITOR_LAYOUT, DOCK_TAB_LABELS, DOCK_ZONES,
   DOCK_ZONE_LABELS, EDITOR_LAYOUT_LIMITS, activateDockTab, clampLayoutValue,
   dockZoneOf, hasDockTab, moveDockTab, normalizeEditorLayout, readDockLayout,
-  removeAiDockTab, showAiDockTab,
-  readEditorLayout, writeDockLayout, writeEditorLayout,
+  readPanelVisibility, removeAiDockTab, showAiDockTab, togglePanelVisibility,
+  readEditorLayout, writeDockLayout, writeEditorLayout, writePanelVisibility,
   type DockLayout, type DockTabId, type DockZoneId, type EditorLayout,
+  type PanelVisibility, type PanelZoneId,
 } from "./layout";
 import { LayoutSeparator } from "./LayoutSeparator";
 import { AiPanel } from "./AiPanel";
@@ -301,9 +302,51 @@ export function App() {
     dropZone: DockZoneId | null; dropIndex: number;
   } | null>(null);
   const suppressTabClickRef = useRef(0);
-  const [showHierarchy, setShowHierarchy] = useState(true);
-  const [showInspector, setShowInspector] = useState(true);
-  const [showBottom, setShowBottom] = useState(true);
+  // Panneaux gauche/droite/bas ouverts ou fermés (desktop/tablette :
+  // petits boutons détachés + swipe, voir theme.css) : état STRICTEMENT
+  // LOCAL à ce navigateur (layout.ts, localStorage), jamais synchronisé
+  // avec la room. Fermer ne touche ni la taille mémorisée (réouverture
+  // à la taille précédente) ni le docking des onglets.
+  const [panels, setPanels] = useState<PanelVisibility>(() => readPanelVisibility());
+  const panelsRef = useRef(panels);
+  panelsRef.current = panels;
+  const showHierarchy = panels.left;
+  const showInspector = panels.right;
+  const showBottom = panels.bottom;
+  // Phase d'animation swipe par zone (fermeture : le panneau reste monté
+  // le temps de glisser hors de sa zone qui se replie ; ouverture : il
+  // glisse depuis son bord pendant que la zone se déplie).
+  const [panelAnim, setPanelAnim] = useState<Partial<Record<PanelZoneId, "closing" | "opening">>>({});
+  const panelAnimTimers = useRef<Partial<Record<PanelZoneId, number>>>({});
+  const setPanelVisible = useCallback((zone: PanelZoneId, visible: boolean) => {
+    if (panelsRef.current[zone] === visible) return;
+    const next = togglePanelVisibility(panelsRef.current, zone, visible);
+    panelsRef.current = next;
+    setPanels(next);
+    writePanelVisibility(next);
+    const reduced = typeof window !== "undefined"
+      && typeof window.matchMedia === "function"
+      && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const timer = panelAnimTimers.current[zone];
+    if (timer !== undefined) window.clearTimeout(timer);
+    if (reduced) {
+      setPanelAnim((prev) => ({ ...prev, [zone]: undefined }));
+      return;
+    }
+    const phase = visible ? "opening" : "closing";
+    setPanelAnim((prev) => ({ ...prev, [zone]: phase }));
+    panelAnimTimers.current[zone] = window.setTimeout(() => {
+      setPanelAnim((prev) => (prev[zone] === phase ? { ...prev, [zone]: undefined } : prev));
+    }, 300);
+  }, []);
+  const setShowHierarchy = useCallback((visible: boolean) => setPanelVisible("left", visible), [setPanelVisible]);
+  const setShowInspector = useCallback((visible: boolean) => setPanelVisible("right", visible), [setPanelVisible]);
+  const setShowBottom = useCallback((visible: boolean) => setPanelVisible("bottom", visible), [setPanelVisible]);
+  useEffect(() => () => {
+    for (const timer of Object.values(panelAnimTimers.current)) {
+      if (timer !== undefined) window.clearTimeout(timer);
+    }
+  }, []);
   const [mobilePanel, setMobilePanel] = useState<"none" | "hierarchy" | "inspector" | "bottom">("none");
   // Tailles des zones : état STRICTEMENT LOCAL à ce navigateur (voir
   // layout.ts). Ni le projet, ni les ops P2P, ni le snapshot de room ne
@@ -2648,7 +2691,9 @@ export function App() {
         spectator: a.isPhone,
         playInteractables: a.playInteractables(),
         playHover: a.playHover,
-        panels: { hierarchy: a.showHierarchy, inspector: a.showInspector, bottom: a.showBottom },
+        // Panneaux ouverts/fermés (boutons swipe desktop/tablette) :
+        // état strictement local, comme les tailles ci-dessous.
+        panels: { hierarchy: a.showHierarchy, inspector: a.showInspector, bottom: a.showBottom, scope: "local-browser" },
         // Tailles des zones : préférence strictement locale à ce
         // navigateur, jamais synchronisée avec la room.
         panelSizes: { ...a.layout, scope: "local-browser" },
@@ -5113,19 +5158,34 @@ export function App() {
     const mobileKey = zone === "left" ? "hierarchy" : zone === "right" ? "inspector" : zone === "bottom" ? "bottom" : null;
     const isMobile = mobileKey !== null && isMobilePanel(mobileKey);
     const dragging = tabDrag !== null;
-    // Zone vide ou masquée : repliée (pas de trou), sauf pendant un drag
-    // où elle réapparaît en bande de dépôt pour pouvoir y déposer.
-    if (zone !== "center" && !isMobile && !dragging && (!visible || tabs.length === 0)) return null;
-    const strip = zone !== "center" && dragging && !isMobile && (!visible || tabs.length === 0);
+    // Animation swipe (desktop/tablette) : pendant la fermeture, le
+    // panneau reste monté le temps de glisser hors de sa zone qui se
+    // replie ; pendant l'ouverture, il glisse depuis son bord.
+    const panelZone: PanelZoneId | null = zone === "center" ? null : zone;
+    const anim = panelZone ? panelAnim[panelZone] : undefined;
+    // Zone vide ou fermée : repliée (pas de trou, seul le petit bouton
+    // détaché reste visible pour rouvrir), sauf pendant un drag où elle
+    // réapparaît en bande de dépôt, et pendant le swipe de fermeture.
+    if (zone !== "center" && !isMobile && !dragging && anim !== "closing" && (!visible || tabs.length === 0)) return null;
+    const strip = zone !== "center" && dragging && !isMobile && anim !== "closing" && (!visible || tabs.length === 0);
     const areaClass = zone === "left" ? "area-hierarchy" : zone === "center" ? "area-scene"
       : zone === "right" ? "area-inspector" : "area-bottom";
     const dropHere = tabDrag?.dropZone === zone;
+    // Taille figée du contenu pendant le swipe : le panneau glisse sans
+    // se déformer pendant que la grille se replie/déplie autour de lui.
+    const swipeInnerStyle: CSSProperties | undefined = !anim || zone === "center" ? undefined
+      : zone === "left" ? { width: effectiveLayout.hierarchyWidth, flex: "none" }
+      : zone === "right" ? { width: effectiveLayout.inspectorWidth, flex: "none", alignSelf: "flex-end" }
+      : { height: effectiveLayout.bottomHeight, flex: "none" };
     return (
       <section
         key={zone}
+        id={zone === "center" ? undefined : `dock-panel-${zone}`}
         data-dock-zone={zone}
+        data-panel-state={zone === "center" ? undefined : anim ?? (visible ? "open" : "closed")}
         aria-label={`Zone ${DOCK_ZONE_LABELS[zone]}`}
-        className={`panel ${areaClass} dock-zone ${zone === "right" ? "border-r-0" : ""} ${zone === "bottom" ? "border-t border-[var(--border)]" : ""} ${zone !== "center" && !isMobile ? "mobile-hidden" : ""} ${dropHere ? "dock-drop-target" : ""} ${strip ? "dock-strip" : ""}`}
+        aria-hidden={anim === "closing" || undefined}
+        className={`panel ${areaClass} dock-zone ${zone === "right" ? "border-r-0" : ""} ${zone === "bottom" ? "border-t border-[var(--border)]" : ""} ${zone !== "center" && !isMobile ? "mobile-hidden" : ""} ${dropHere ? "dock-drop-target" : ""} ${strip ? "dock-strip" : ""} ${anim ? `panel-swipe panel-swipe-${zone} panel-swipe-${anim}` : ""}`}
         onDragOver={(e) => { if (e.dataTransfer.types.includes("application/x-sdk-prefab")) e.preventDefault(); }}
         onDrop={(e) => {
           const id = e.dataTransfer.getData("application/x-sdk-prefab") as SdkPrefabId;
@@ -5135,7 +5195,18 @@ export function App() {
         {strip ? (
           <div className="dock-strip-label">Déposer ici · zone {DOCK_ZONE_LABELS[zone]}</div>
         ) : (
-          <>
+          <div
+            className="panel-swipe-inner"
+            style={swipeInnerStyle}
+            onAnimationEnd={(e) => {
+              // Fin du swipe : la phase se termine ici aussi (le timer
+              // de setPanelVisible reste le filet si l'animation est
+              // interrompue) — panneau fermé démonté, zone = bouton seul.
+              if (anim && panelZone && e.target === e.currentTarget) {
+                setPanelAnim((prev) => (prev[panelZone] === anim ? { ...prev, [panelZone]: undefined } : prev));
+              }
+            }}
+          >
             <div className="panel-head" role="tablist" aria-label={`Onglets zone ${DOCK_ZONE_LABELS[zone]}`}>
               {tabs.map((tab, index) => (
                 <button
@@ -5195,9 +5266,64 @@ export function App() {
                 <p className="text-xs text-[var(--dim)]">Zone {DOCK_ZONE_LABELS[zone]} vide — glisse un onglet ici pour l'y ancrer.</p>
               </div>
             )}
-          </>
+          </div>
         )}
       </section>
+    );
+  };
+
+  // Petit bouton détaché de fermeture/ouverture d'un panneau
+  // (desktop/tablette uniquement : la grille n'existe pas sur
+  // téléphone). Vertical pour gauche/droite, horizontal pour le bas,
+  // séparé du panneau de 6 px quand il est ouvert, collé au bord de
+  // l'écran quand il est fermé — toujours visible pour rouvrir, et il
+  // suit le bord pendant le swipe. Masqué pendant un drag d'onglet
+  // (les bandes de dépôt doivent rester atteignables) et si la zone est
+  // vide (aucun panneau à fermer/rouvrir).
+  const renderPanelToggle = (zone: PanelZoneId): ReactNode => {
+    if (tabDrag || dock.zones[zone].length === 0) return null;
+    const open = panels[zone];
+    const active = dock.active[zone];
+    const panelName = active ? DOCK_TAB_LABELS[active] : `zone ${DOCK_ZONE_LABELS[zone]}`;
+    const label = `${open ? "Fermer" : "Ouvrir"} le panneau ${DOCK_ZONE_LABELS[zone]} (${panelName})`;
+    const bottomPx = showBottom && dock.zones.bottom.length > 0 ? effectiveLayout.bottomHeight : 0;
+    const style: CSSProperties = zone === "left"
+      ? {
+          left: (open ? effectiveLayout.hierarchyWidth : 0) + 6,
+          top: `calc((100% - ${bottomPx}px) / 2)`,
+          transform: "translateY(-50%)",
+        }
+      : zone === "right"
+        ? {
+            right: (open ? effectiveLayout.inspectorWidth : 0) + 6,
+            top: `calc((100% - ${bottomPx}px) / 2)`,
+            transform: "translateY(-50%)",
+          }
+        : {
+            left: "50%",
+            bottom: (open ? effectiveLayout.bottomHeight : 0) + 6,
+            transform: "translateX(-50%)",
+          };
+    const icon = zone === "left"
+      ? (open ? <ChevronLeft size={15} /> : <ChevronRight size={15} />)
+      : zone === "right"
+        ? (open ? <ChevronRight size={15} /> : <ChevronLeft size={15} />)
+        : (open ? <ChevronDown size={15} /> : <ChevronUp size={15} />);
+    return (
+      <button
+        key={zone}
+        type="button"
+        data-panel-toggle={zone}
+        aria-label={label}
+        aria-expanded={open}
+        aria-controls={`dock-panel-${zone}`}
+        title={`${label} — disposition locale à ton navigateur, non synchronisée`}
+        className={`panel-toggle panel-toggle-${zone}`}
+        style={style}
+        onClick={(e) => { e.stopPropagation(); setPanelVisible(zone, !open); }}
+      >
+        {icon}
+      </button>
     );
   };
 
@@ -5478,7 +5604,7 @@ export function App() {
           un drag où elle réapparaît en bande de dépôt. */}
       <div
         ref={gridRef}
-        className="unity-grid flex-1 min-h-0"
+        className={`unity-grid flex-1 min-h-0 ${panelAnim.left || panelAnim.right || panelAnim.bottom ? "panel-animating" : ""}`}
         style={{
           "--hierarchy-width": `${effectiveLayout.hierarchyWidth}px`,
           "--inspector-width": `${effectiveLayout.inspectorWidth}px`,
@@ -5492,7 +5618,7 @@ export function App() {
             ? `${effectiveLayout.bottomHeight}px` : tabDrag ? "44px" : "0px",
         } as CSSProperties}
       >
-        {showHierarchy && dock.zones.left.length > 0 && (
+        {showHierarchy && !panelAnim.left && dock.zones.left.length > 0 && (
           <LayoutSeparator
             label="Redimensionner la zone gauche"
             orientation="vertical"
@@ -5511,7 +5637,7 @@ export function App() {
             }}
           />
         )}
-        {showInspector && dock.zones.right.length > 0 && (
+        {showInspector && !panelAnim.right && dock.zones.right.length > 0 && (
           <LayoutSeparator
             label="Redimensionner la zone droite"
             orientation="vertical"
@@ -5530,7 +5656,7 @@ export function App() {
             }}
           />
         )}
-        {showBottom && dock.zones.bottom.length > 0 && (
+        {showBottom && !panelAnim.bottom && dock.zones.bottom.length > 0 && (
           <LayoutSeparator
             label="Redimensionner la zone du bas"
             orientation="horizontal"
@@ -5574,6 +5700,10 @@ export function App() {
         {renderDockZone("center")}
         {renderDockZone("right")}
         {renderDockZone("bottom")}
+        {/* Boutons détachés fermer/rouvrir (swipe), desktop/tablette. */}
+        {renderPanelToggle("left")}
+        {renderPanelToggle("right")}
+        {renderPanelToggle("bottom")}
         {tabDrag && (
           <div
             className="dock-ghost"
@@ -6096,6 +6226,7 @@ export function App() {
                 ["Clic milieu glissé", "Pan (déplacer la vue)"],
                 ["Clic droit + WASD/QE", "Vol dans la Scene (Q : bas, E : haut, Shift : rapide)"],
                 ["Play + WASD", "Marcher avec ton avatar, glisser pour regarder, Espace sauter ; viser un objet interactif affiche son texte, clic (gâchette en VR) déclenche sa fonction"],
+                ["Petits boutons détachés (desktop/tablette)", "Fermer/rouvrir les panneaux gauche et droite (boutons verticaux) et du bas (bouton horizontal) avec une animation de swipe ; le bouton reste visible panneau fermé, collé au bord de l'écran, et la réouverture retrouve la taille précédente — état strictement local à ce navigateur, jamais synchronisé"],
                 ["Glisser un bord de zone", "Redimensionner Hierarchy, Inspector, panneau du bas, arbre Project ou liste Scripts (souris ou tactile)"],
                 ["Double-clic sur un bord", "Réinitialiser la taille de cette zone ; Window > Réinitialiser la disposition (locale) pour tout remettre par défaut"],
                 ["Bord focalisé + flèches", "Redimensionner au clavier (Maj = pas plus grand, Origine = taille par défaut)"],

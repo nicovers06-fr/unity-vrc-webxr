@@ -21,6 +21,7 @@ Les raccourcis suivent ceux d'Unity. Ils sont inactifs pendant que tu écris dan
 
 | Geste | Action |
 | --- | --- |
+| **Petit bouton détaché d'un panneau** (desktop/tablette) | Fermer/rouvrir le panneau gauche/droite (bouton vertical) ou du bas (bouton horizontal) en swipe ; visible panneau fermé, réouverture à la taille précédente, état local |
 | **Glisser le bord d'une zone** (souris/tactile) | Redimensionner Hierarchy, Inspector, panneau du bas, arbre Project, liste Scripts ; sur mobile, bord supérieur du panneau ouvert |
 | **Double-clic sur un bord** | Réinitialiser la taille de cette zone |
 | **Bord focalisé + flèches** | Ajuster la taille au clavier (Maj = pas plus grand) |
@@ -30,7 +31,7 @@ Les raccourcis suivent ceux d'Unity. Ils sont inactifs pendant que tu écris dan
 | **Onglet focalisé + Alt+←/→** | Réordonner l'onglet dans sa zone |
 | **Onglet focalisé + Alt+↑/↓** | Déplacer l'onglet vers la zone précédente/suivante |
 
-Tailles et docking des onglets sont strictement locaux à ton navigateur : jamais synchronisés avec les autres créateurs d'une room. **Window > Réinitialiser la disposition (locale)** remet toutes les zones et les onglets par défaut, sans onglet IA (il ne réapparaît que via le toggle **IA > Afficher le panneau IA**, agent activé). Chaque contenu d'onglet est responsive : trop étroit pour son contenu horizontal, il passe en mode vertical (empilé) selon la largeur de sa zone.
+Tailles, docking des onglets et panneaux ouverts/fermés sont strictement locaux à ton navigateur : jamais synchronisés avec les autres créateurs d'une room. **Window > Réinitialiser la disposition (locale)** remet toutes les zones et les onglets par défaut, sans onglet IA (il ne réapparaît que via le toggle **IA > Afficher le panneau IA**, agent activé). Chaque contenu d'onglet est responsive : trop étroit pour son contenu horizontal, il passe en mode vertical (empilé) selon la largeur de sa zone.
 
 ## Projet
 

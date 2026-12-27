@@ -10,11 +10,13 @@
 import { defaultScene } from "./src/model";
 import { diffProject, type ProjectState } from "./src/projectSync";
 import {
-  DEFAULT_DOCK_LAYOUT, DEFAULT_EDITOR_LAYOUT, DOCK_LAYOUT_STORAGE_KEY,
-  EDITOR_LAYOUT_LIMITS, EDITOR_LAYOUT_STORAGE_KEY, activateDockTab, dockZoneOf,
+  DEFAULT_DOCK_LAYOUT, DEFAULT_EDITOR_LAYOUT, DEFAULT_PANEL_VISIBILITY,
+  DOCK_LAYOUT_STORAGE_KEY, EDITOR_LAYOUT_LIMITS, EDITOR_LAYOUT_STORAGE_KEY,
+  PANEL_VISIBILITY_STORAGE_KEY, activateDockTab, dockZoneOf,
   hasDockTab, moveDockTab, normalizeDockLayout, normalizeEditorLayout,
-  readDockLayout, readEditorLayout, removeAiDockTab, showAiDockTab,
-  writeDockLayout, writeEditorLayout, type LayoutStorage,
+  normalizePanelVisibility, readDockLayout, readEditorLayout,
+  readPanelVisibility, removeAiDockTab, showAiDockTab, togglePanelVisibility,
+  writeDockLayout, writeEditorLayout, writePanelVisibility, type LayoutStorage,
 } from "./src/layout";
 
 let failed = false;
@@ -219,6 +221,54 @@ check("zone de droite par défaut = Inspector seul, aucun onglet IA nulle part",
     && JSON.stringify(roomProject) === JSON.stringify(beforeDock));
   check("second participant toujours sur son docking après les déplacements de A",
     JSON.stringify(readDockLayout(dockB)) === JSON.stringify(DEFAULT_DOCK_LAYOUT));
+}
+
+// 6. Panneaux ouverts/fermés (boutons swipe desktop/tablette) : défauts
+//    ouverts, bascule par zone, persistance locale A/B, réparation,
+//    taille mémorisée intacte à la réouverture, 0 op en room.
+check("panneaux ouverts par défaut (gauche/droite/bas)",
+  JSON.stringify(readPanelVisibility(fakeStorage())) === JSON.stringify(DEFAULT_PANEL_VISIBILITY)
+  && DEFAULT_PANEL_VISIBILITY.left && DEFAULT_PANEL_VISIBILITY.right && DEFAULT_PANEL_VISIBILITY.bottom);
+{
+  const closed = togglePanelVisibility(DEFAULT_PANEL_VISIBILITY, "left");
+  check("fermer la gauche ne touche ni droite ni bas",
+    !closed.left && closed.right && closed.bottom);
+  check("rouvrir la gauche (bascule inverse)",
+    togglePanelVisibility(closed, "left").left);
+  check("état explicite (menu Window / WebMCP) respecté",
+    !togglePanelVisibility(DEFAULT_PANEL_VISIBILITY, "bottom", false).bottom
+    && togglePanelVisibility(closed, "left", true).left);
+  check("visibilité illisible/partielle réparée (défauts ouverts)",
+    JSON.stringify(normalizePanelVisibility("n'importe quoi")) === JSON.stringify(DEFAULT_PANEL_VISIBILITY)
+    && JSON.stringify(normalizePanelVisibility({ left: false, right: "oui" }))
+      === JSON.stringify({ left: false, right: true, bottom: true }));
+  const panelsA = fakeStorage(); const panelsB = fakeStorage();
+  writePanelVisibility({ left: false, right: true, bottom: false }, panelsA);
+  check("participant A retrouve ses panneaux fermés après rechargement",
+    JSON.stringify(readPanelVisibility(panelsA)) === JSON.stringify({ left: false, right: true, bottom: false }));
+  check("participant B garde ses panneaux ouverts (défauts)",
+    JSON.stringify(readPanelVisibility(panelsB)) === JSON.stringify(DEFAULT_PANEL_VISIBILITY));
+  check("clé panneaux locale unique, sans projet ni code de room",
+    [...panelsA.data.keys()].join(",") === PANEL_VISIBILITY_STORAGE_KEY
+    && !(panelsA.data.get(PANEL_VISIBILITY_STORAGE_KEY) ?? "").includes("scene")
+    && !(panelsA.data.get(PANEL_VISIBILITY_STORAGE_KEY) ?? "").includes("room"));
+  // Fermer/rouvrir ne change pas la taille mémorisée : la réouverture
+  // retrouve la taille précédente (les deux états sont indépendants).
+  const sized = fakeStorage();
+  writeEditorLayout({ ...DEFAULT_EDITOR_LAYOUT, hierarchyWidth: 340, bottomHeight: 300 }, sized);
+  writePanelVisibility(togglePanelVisibility(DEFAULT_PANEL_VISIBILITY, "left", false), sized);
+  writePanelVisibility(togglePanelVisibility(readPanelVisibility(sized), "left", true), sized);
+  check("fermer puis rouvrir retrouve la taille précédente",
+    readEditorLayout(sized).hierarchyWidth === 340 && readEditorLayout(sized).bottomHeight === 300
+    && readPanelVisibility(sized).left);
+  // En room : fermer des panneaux n'émet aucune op, projet inchangé.
+  const beforePanels = structuredClone(roomProject);
+  writePanelVisibility({ left: false, right: false, bottom: false }, panelsA);
+  check("fermer les panneaux en room = 0 op P2P, projet de room inchangé",
+    diffProject(beforePanels, roomProject).length === 0
+    && JSON.stringify(roomProject) === JSON.stringify(beforePanels));
+  check("second participant toujours panneaux ouverts après fermeture chez A",
+    JSON.stringify(readPanelVisibility(panelsB)) === JSON.stringify(DEFAULT_PANEL_VISIBILITY));
 }
 
 console.log(failed ? "TEST LAYOUT : ÉCHEC" : "TEST LAYOUT : OK (local, borné, jamais synchronisé)");
