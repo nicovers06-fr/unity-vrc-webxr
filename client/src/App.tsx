@@ -8,7 +8,7 @@ import { createPortal } from "react-dom";
 import {
   Box, Camera, Check, ChevronDown, ChevronRight, Circle, Copy, Download, Eye, EyeOff,
   File, Flag, Folder, Hand, Headset, Lightbulb, Magnet, Mic, MicOff, MoreVertical, Move,
-  Minus, Pause, Play, Plus, RotateCw, Save, Scale, Search, Settings, SquareCode, StepForward, Trash2,
+  HelpCircle, LogOut, Minus, Pause, Play, Plus, RotateCw, Save, Scale, Search, Settings, SquareCode, StepForward, Trash2,
   Undo2, Redo2, Upload, Users, Volume2, X,
 } from "lucide-react";
 import { Editor3D, VR_CONTROL_LINES, xrBlockedByPermissionsPolicy, type Presence, type ToolMode } from "./Editor3D";
@@ -60,6 +60,7 @@ import {
   importProjectZip, ProjectZipError, type ImportedProject,
 } from "./projectZip";
 import { readAiEnabled, writeAiEnabled } from "./aiAgent";
+import { PHONE_SPECTATOR_MESSAGE, phoneWebMcpBlocked, usePhoneMode } from "./phoneMode";
 
 type LogType = "log" | "warning" | "error";
 interface LogEntry { id: number; type: LogType; text: string; time: string }
@@ -193,6 +194,53 @@ function KindIcon({ kind }: { kind: Kind }) {
   return <Box size={13} className="text-[var(--dim)] flex-none" />;
 }
 
+// Joystick tactile du mode Play téléphone : glisser le pouce déplace
+// l'avatar (strafe/avance analogiques), relâcher arrête. Le regard se
+// fait en glissant ailleurs sur la vue 3D, l'interaction en touchant
+// l'objet.
+function PhoneJoystick({ onMove }: { onMove: (x: number, z: number) => void }) {
+  const [knob, setKnob] = useState({ x: 0, y: 0 });
+  const activePointer = useRef<number | null>(null);
+  const update = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const dx = e.clientX - (rect.left + rect.width / 2);
+    const dy = e.clientY - (rect.top + rect.height / 2);
+    const max = rect.width / 2 - 14;
+    const len = Math.hypot(dx, dy);
+    const scale = len > max && len > 0 ? max / len : 1;
+    const kx = dx * scale;
+    const ky = dy * scale;
+    setKnob({ x: kx, y: ky });
+    onMove(kx / max, -ky / max);
+  };
+  const release = () => {
+    activePointer.current = null;
+    setKnob({ x: 0, y: 0 });
+    onMove(0, 0);
+  };
+  return (
+    <div
+      role="application"
+      aria-label="Joystick de déplacement Play"
+      className="absolute left-3 bottom-14 z-20 w-[104px] h-[104px] rounded-full bg-black/40 border border-white/25 touch-none"
+      onPointerDown={(e) => {
+        activePointer.current = e.pointerId;
+        e.currentTarget.setPointerCapture(e.pointerId);
+        update(e);
+      }}
+      onPointerMove={(e) => { if (activePointer.current === e.pointerId) update(e); }}
+      onPointerUp={release}
+      onPointerCancel={release}
+    >
+      <div
+        aria-hidden="true"
+        className="absolute left-1/2 top-1/2 w-11 h-11 rounded-full bg-white/35 border border-white/50"
+        style={{ transform: `translate(calc(-50% + ${knob.x}px), calc(-50% + ${knob.y}px))` }}
+      />
+    </div>
+  );
+}
+
 export function App() {
   const [scene, setSceneState] = useState<SceneData>(() => defaultScene());
   // null = pas encore chargé ; true = propriétaire (persistance serveur) ;
@@ -203,6 +251,14 @@ export function App() {
   const [snapOn, setSnapOn] = useState(false);
   const [snapInc, setSnapInc] = useState(0.5);
   const [playState, setPlayState] = useState<"edit" | "play" | "paused">("edit");
+  // Mode téléphone (phoneMode.ts, seuil documenté : largeur < 768 px, ou
+  // tactile + hauteur ≤ 500 px en paysage) : vue 3D plein écran seule,
+  // aucun panneau ni menu d'édition, spectateur strict en édition (voir
+  // les gardes phoneRef ci-dessous), Play tactile possible. Tablette
+  // (≥ 768 px) et PC : interface et droits inchangés.
+  const isPhone = usePhoneMode();
+  const phoneRef = useRef(isPhone);
+  phoneRef.current = isPhone;
   // Simulation Play : interactif visé (libellé façon VRChat) + proximité.
   const [playHover, setPlayHover] = useState<InteractableInfo | null>(null);
   const [playProximity, setPlayProximity] = useState<InteractableInfo | null>(null);
@@ -470,7 +526,9 @@ export function App() {
   // rouvre depuis Window ou l'onglet Room & Vocal, sans recharger.
   const closeWelcome = useCallback(() => {
     setEntered(true);
-    if (!roomCode) log(`Mode solo : projet « ${sceneRef.current.name} ». Tu pourras créer/rejoindre une room depuis l'onglet Room & Vocal ou Window > Popup de démarrage — chaque room a son propre projet, ton solo sera restauré tel quel à la sortie.`);
+    if (!roomCode) log(phoneRef.current
+      ? `Mode téléphone spectateur : projet solo « ${sceneRef.current.name} » en lecture seule (vue 3D, Play tactile). Rejoins une room avec son code pour voir l'édition des autres en direct ; l'édition se fait sur tablette ou PC.`
+      : `Mode solo : projet « ${sceneRef.current.name} ». Tu pourras créer/rejoindre une room depuis l'onglet Room & Vocal ou Window > Popup de démarrage — chaque room a son propre projet, ton solo sera restauré tel quel à la sortie.`);
   }, [log, roomCode]);
   const reopenWelcome = useCallback(() => { setEntered(false); }, []);
 
@@ -740,6 +798,9 @@ export function App() {
   const selected = scene.objects.find((o) => o.id === selectedId) ?? null;
 
   const setScene = useCallback((next: SceneData, opts?: { undo?: boolean; remote?: boolean }) => {
+    // Spectateur téléphone : seule une scène reçue (remote : ops/projet
+    // des autres, restauration après Play) peut remplacer la scène.
+    if (phoneRef.current && !opts?.remote) return;
     if (opts?.undo) {
       undoStack.current.push(JSON.stringify(sceneRef.current));
       if (undoStack.current.length > 80) undoStack.current.shift();
@@ -752,6 +813,11 @@ export function App() {
   }, []);
 
   const mutate = useCallback((fn: (s: SceneData) => SceneData, undo = true) => {
+    // Garde centrale du spectateur téléphone : aucune mutation locale du
+    // projet (objets, scripts, composants…), donc aucune op P2P ni
+    // sauvegarde déclenchée par une édition mobile. La simulation Play
+    // ne passe pas par mutate (mutations locales restaurées au Stop).
+    if (phoneRef.current) return;
     setScene(fn(sceneRef.current), { undo });
   }, [setScene]);
 
@@ -882,8 +948,9 @@ export function App() {
     let editor: Editor3D;
     try {
       editor = new Editor3D(containerRef.current, {
-      onSelect: (id) => setSelectedId(id),
+      onSelect: (id) => { if (!phoneRef.current) setSelectedId(id); },
       onTransform: (id, pos, rot, scale, commit) => {
+        if (phoneRef.current) return; // spectateur téléphone : aucun transform local
         if (!commit && preDragRef.current === null) preDragRef.current = JSON.stringify(sceneRef.current);
         const next: SceneData = {
           ...sceneRef.current,
@@ -922,6 +989,19 @@ export function App() {
   }, []);
 
   useEffect(() => { editorRef.current?.sync(scene, selectedId); }, [scene, selectedId, tool, playState]);
+  useEffect(() => {
+    editorRef.current?.setSpectator(isPhone);
+    if (isPhone) {
+      // Entrée en mode téléphone : plus de sélection, de menu ni de
+      // panneau — vue 3D seule, spectateur en édition.
+      setSelectedId(null);
+      setOpenMenu(null);
+      setContextMenu(null);
+      setCompMenu(null);
+      setMobilePanel("none");
+      log("Mode téléphone : vue 3D plein écran, spectateur en édition (aucun panneau, aucune modification possible — tu vois l'édition des autres en direct). Play reste tactile. Tablette et PC gardent l'éditeur complet.");
+    }
+  }, [isPhone, log]);
   useEffect(() => { editorRef.current?.setTool(tool); }, [tool]);
   useEffect(() => { editorRef.current?.setSnap(snapOn ? snapInc : 0); }, [snapOn, snapInc]);
   useEffect(() => {
@@ -940,11 +1020,14 @@ export function App() {
   // le projet d'un contexte dans l'autre après une bascule.
   useEffect(() => {
     if (playState !== "edit") return;
+    // Spectateur téléphone : aucune sauvegarde ni diffusion, même en
+    // écho d'un projet reçu — le téléphone ne renvoie jamais d'op.
+    if (isPhone) return;
     const project: ProjectSnapshot = { scene, blueprintId, prefabs };
     if (!roomCode) {
       if (!hydratedRef.current || isOwnerRef.current !== true) return;
       const t = window.setTimeout(() => {
-        if (roomCodeRef.current) return; // bascule en room entre-temps
+        if (roomCodeRef.current || phoneRef.current) return; // bascule en room / téléphone entre-temps
         void api.saveProject({
           sceneJson: JSON.stringify(project.scene),
           prefabsJson: JSON.stringify(project.prefabs),
@@ -968,7 +1051,7 @@ export function App() {
     if (!broadcastTimer.current) {
       broadcastTimer.current = window.setTimeout(() => {
         broadcastTimer.current = null;
-        if (networkRef.current !== net || roomCodeRef.current !== code) return;
+        if (networkRef.current !== net || roomCodeRef.current !== code || phoneRef.current) return;
         const current = currentProject();
         const base = lastSyncedProjectRef.current;
         if (!base) {
@@ -996,14 +1079,14 @@ export function App() {
     };
     if (saveTimer.current) window.clearTimeout(saveTimer.current);
     saveTimer.current = window.setTimeout(() => {
-      if (networkRef.current === net && roomCodeRef.current === code) {
+      if (networkRef.current === net && roomCodeRef.current === code && !phoneRef.current) {
         void net.saveProject(payload).then((v) => { if (v) knownSceneVersion.current = v; });
       }
     }, 900);
     return () => {
       if (saveTimer.current) window.clearTimeout(saveTimer.current);
     };
-  }, [scene, blueprintId, prefabs, roomCode, isOwner, playState, currentProject]);
+  }, [scene, blueprintId, prefabs, roomCode, isOwner, playState, currentProject, isPhone]);
 
   // Préférences persistées côté serveur (propriétaire uniquement) ; pour un
   // invité elles restent en mémoire de session.
@@ -1020,6 +1103,7 @@ export function App() {
 
   // ---- Actions d'édition (DX Unity) ----
   const createObject = useCallback((kind: Kind, parentId: string | null = null, pos?: Vec3, name?: string) => {
+    if (phoneRef.current) return null as unknown as GameObjectData; // spectateur téléphone
     // Prêts à poser UI : hiérarchie Canvas > élément(s) créée d'un bloc.
     const created = makeReadyObjects(kind, sceneRef.current, parentId);
     const root = created[0] as GameObjectData;
@@ -1041,6 +1125,7 @@ export function App() {
   }, [mutate, log]);
 
   const deleteObject = useCallback((id: string) => {
+    if (phoneRef.current) return { name: id, deleted: 0 }; // spectateur téléphone
     const ids = new Set([id, ...descendants(sceneRef.current, id)]);
     const name = sceneRef.current.objects.find((o) => o.id === id)?.name;
     mutate((s) => ({ ...s, objects: s.objects.filter((o) => !ids.has(o.id)) }));
@@ -1050,6 +1135,7 @@ export function App() {
   }, [mutate, log]);
 
   const duplicateObject = useCallback((id: string) => {
+    if (phoneRef.current) return null; // spectateur téléphone
     const s = sceneRef.current;
     const subtree = [id, ...descendants(s, id)];
     const idMap = new Map<string, string>();
@@ -1071,6 +1157,7 @@ export function App() {
   }, [mutate, log]);
 
   const undo = useCallback(() => {
+    if (phoneRef.current) return false; // spectateur téléphone
     const prev = undoStack.current.pop();
     if (!prev) return false;
     redoStack.current.push(JSON.stringify(sceneRef.current));
@@ -1080,6 +1167,7 @@ export function App() {
     return true;
   }, [setScene, log]);
   const redo = useCallback(() => {
+    if (phoneRef.current) return false; // spectateur téléphone
     const next = redoStack.current.pop();
     if (!next) return false;
     undoStack.current.push(JSON.stringify(sceneRef.current));
@@ -1104,6 +1192,10 @@ export function App() {
   // en solo, le projet solo du propriétaire.
   const saveLocal = useCallback(async (): Promise<{ ok: boolean; error: string | null; context: "solo" | "room"; roomCode: string | null }> => {
     const code = roomCodeRef.current;
+    if (phoneRef.current) {
+      // Spectateur téléphone : jamais de sauvegarde ni de diffusion.
+      return { ok: false, error: PHONE_SPECTATOR_MESSAGE, context: code ? "room" : "solo", roomCode: code };
+    }
     const net = networkRef.current;
     if (code && net) {
       const project = currentProject();
@@ -1173,6 +1265,7 @@ export function App() {
   }, [log]);
 
   const importSceneText = useCallback((text: string, fileName: string) => {
+    if (phoneRef.current) throw new Error(PHONE_SPECTATOR_MESSAGE);
     const imported = fileName.toLowerCase().endsWith(".json")
       ? parseSceneJson(text)
       : parseUnityYaml(text, fileName);
@@ -1342,6 +1435,20 @@ export function App() {
       const target = e.target as HTMLElement;
       const typing = target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable;
       if (typing) return;
+      if (phoneRef.current) {
+        // Spectateur téléphone : aucun raccourci d'édition (Ctrl+S/Z/Y/D,
+        // outils, Suppr…). En Play, la touche d'interaction réglée sur
+        // l'objet visé reste active.
+        if (playRef.current === "play") {
+          const hover = playHoverRef.current;
+          if (hover && hover.method === "key"
+            && (e.code === `Key${hover.key}` || e.code === `Digit${hover.key}`)) {
+            e.preventDefault();
+            interactRef.current(hover.objectId, `touche ${hover.key}`);
+          }
+        }
+        return;
+      }
       const mod = e.ctrlKey || e.metaKey;
       if (mod && e.code === "KeyS") { e.preventDefault(); void saveLocal(); return; }
       if (mod && e.code === "KeyZ" && !e.shiftKey) { e.preventDefault(); undo(); return; }
@@ -1533,7 +1640,7 @@ export function App() {
     if (!net && !code) return { left: false, restoredProjectName: null };
     if (broadcastTimer.current) { window.clearTimeout(broadcastTimer.current); broadcastTimer.current = null; }
     if (saveTimer.current) { window.clearTimeout(saveTimer.current); saveTimer.current = null; }
-    if (net && code) {
+    if (net && code && !phoneRef.current) {
       const project = currentProject();
       const payload = {
         sceneJson: JSON.stringify(project.scene),
@@ -1544,6 +1651,10 @@ export function App() {
       const version = await net.saveProject(payload);
       if (version) knownSceneVersion.current = version;
       else log(`Projet de la room ${code} non confirmé côté serveur avant la sortie (réseau ?) : la dernière autosave fait foi.`, "warning");
+    } else if (net && code) {
+      // Spectateur téléphone : sortie sans flush — le téléphone n'a rien
+      // modifié, il ne renvoie ni projet ni snapshot à la room.
+      log(`Room ${code} quittée en spectateur téléphone : aucune modification envoyée.`);
     }
     await net?.leave();
     networkRef.current = null;
@@ -1590,6 +1701,11 @@ export function App() {
     if (mode === "join" && !code) {
       return fail("Code de room manquant : fournis le code partagé par l'hôte (format MAP-XXXX-XXXX).");
     }
+    if (mode === "create" && phoneRef.current) {
+      const msg = "Création de room désactivée sur téléphone (spectateur) : rejoins une room avec son code pour voir l'édition des autres, ou crée la room depuis une tablette ou un PC.";
+      setNotice(msg);
+      return fail(msg);
+    }
     const source = overrides?.projectSource ?? createRoomSource;
     const newProjectName = cleanProjectName(overrides?.projectName ?? createRoomProjectName);
     if (mode === "create" && source === "new" && !newProjectName) {
@@ -1610,7 +1726,7 @@ export function App() {
       const solo = currentProject();
       // Solo propriétaire : persisté avant la bascule, pour qu'aucune
       // édition récente (< délai d'autosave) ne soit perdue.
-      if (hydratedRef.current && isOwnerRef.current === true) {
+      if (hydratedRef.current && isOwnerRef.current === true && !phoneRef.current) {
         await api.saveProject({
           sceneJson: JSON.stringify(solo.scene),
           prefabsJson: JSON.stringify(solo.prefabs),
@@ -1659,7 +1775,7 @@ export function App() {
       setRoomCode(roomCodeResult);
       setSignalingMode(net.mode);
       setEntered(true);
-      activateTab("room");
+      if (!phoneRef.current) activateTab("room");
       log(net.mode === "relais"
         ? (standalone && !relayUrl.trim()
           ? "Signalisation : relais WebSocket du serveur auto-hébergé (/relay, même port que le front et le back)."
@@ -1722,6 +1838,7 @@ export function App() {
       noticeSolo: string; logSolo: string; logGuest: string;
     },
   ) => {
+    if (phoneRef.current) throw new Error(PHONE_SPECTATOR_MESSAGE);
     stopPlayIfNeeded();
     const code = roomCodeRef.current;
     const net = networkRef.current;
@@ -1960,6 +2077,7 @@ export function App() {
   // dans la ligne de la room (et le flush de sortie les confirme) —
   // jamais dans le workspace solo.
   const persistPrefabs = useCallback((next: Prefab[]) => {
+    if (phoneRef.current) return; // spectateur téléphone
     setPrefabs(next);
     prefabsRef.current = next;
     if (!roomCodeRef.current && hydratedRef.current && isOwnerRef.current === true) {
@@ -1968,6 +2086,7 @@ export function App() {
   }, []);
 
   const createPrefabFromObject = useCallback((obj: GameObjectData) => {
+    if (phoneRef.current) return obj.name; // spectateur téléphone
     const next = [...prefabsRef.current.filter((p) => p.name !== obj.name), { name: obj.name, data: structuredClone(obj) }];
     persistPrefabs(next);
     log(`Prefab créé : Assets/Prefabs/${obj.name}.prefab${roomCodeRef.current
@@ -1980,6 +2099,7 @@ export function App() {
   }, [persistPrefabs, log]);
 
   const instantiatePrefab = useCallback((name: string, parentId: string | null = null, pos?: Vec3) => {
+    if (phoneRef.current) return null; // spectateur téléphone
     const prefab = prefabsRef.current.find((p) => p.name === name);
     if (!prefab) return null;
     const inst = { ...structuredClone(prefab.data), id: newId(), parentId };
@@ -1991,6 +2111,7 @@ export function App() {
   }, [mutate, log]);
 
   const deletePrefab = useCallback((name: string) => {
+    if (phoneRef.current) return false; // spectateur téléphone
     if (!prefabsRef.current.some((p) => p.name === name)) return false;
     persistPrefabs(prefabsRef.current.filter((p) => p.name !== name));
     log(`Prefab supprimé : Assets/Prefabs/${name}.prefab.`);
@@ -2002,6 +2123,7 @@ export function App() {
   // persistés ni supprimables — l'instance créée porte sdkPrefabId et
   // l'export référence le prefab d'origine du package com.vrchat.worlds.
   const instantiateSdkPrefab = useCallback((id: SdkPrefabId, parentId: string | null = null, pos?: Vec3) => {
+    if (phoneRef.current) return null; // spectateur téléphone
     const spec = sdkPrefabById(id);
     if (!spec) return null;
     const created = makeSdkPrefabObjects(id, sceneRef.current, parentId);
@@ -2025,6 +2147,7 @@ export function App() {
   // Les scripts vivent dans la scène : sauvegarde workspace, undo et
   // synchronisation room les transportent comme les objets.
   const createScript = useCallback((language: ScriptLanguage, rawName?: string, source?: string) => {
+    if (phoneRef.current) return null as unknown as ScriptAsset; // spectateur téléphone
     const existing = sceneRef.current.scripts ?? [];
     let name = cleanScriptName(rawName ?? "") || (language === "typescript" ? "NouveauScript" : "NouveauScriptDirect");
     let n = 1;
@@ -2043,6 +2166,7 @@ export function App() {
   }, [mutate, log]);
 
   const renameScript = useCallback((id: string, rawName: string) => {
+    if (phoneRef.current) return null; // spectateur téléphone
     const script = (sceneRef.current.scripts ?? []).find((sc) => sc.id === id);
     if (!script) return null;
     const name = cleanScriptName(rawName);
@@ -2060,6 +2184,7 @@ export function App() {
   }, [mutate, log]);
 
   const deleteScript = useCallback((id: string) => {
+    if (phoneRef.current) return false; // spectateur téléphone
     const script = (sceneRef.current.scripts ?? []).find((sc) => sc.id === id);
     if (!script) return false;
     mutate((sc) => ({
@@ -2080,6 +2205,7 @@ export function App() {
   }, [mutate]);
 
   const attachScript = useCallback((objectId: string, scriptId: string | null) => {
+    if (phoneRef.current) return false; // spectateur téléphone
     const obj = sceneRef.current.objects.find((o) => o.id === objectId);
     if (!obj) return false;
     const script = scriptId ? (sceneRef.current.scripts ?? []).find((sc) => sc.id === scriptId) : null;
@@ -2104,6 +2230,7 @@ export function App() {
   // ici. Dans l'espace Muse hébergé, pas de /vscode même origine :
   // message clair, aucun lien mort. Protocole : client/src/vscodeSync.ts.
   const applyVsCodeSession = useCallback((session: VsCodeSession) => {
+    if (phoneRef.current) return null; // spectateur : session laissée en attente
     const currentKey = vscodeContextKey(roomCodeRef.current, sceneRef.current.name);
     if (session.contextKey !== currentKey) return null;
     const current = sceneRef.current.scripts ?? [];
@@ -2261,7 +2388,7 @@ export function App() {
   // (un log Console discret l'indique, liste dans Help > Outils WebMCP).
   // Jamais exposés : identifiants/mot de passe TURN (ni lecture ni écriture).
   const wm = {
-    scene, selectedId, tool, snapOn, snapInc, playState, centerTab, bottomTab,
+    scene, selectedId, tool, snapOn, snapInc, playState, centerTab, bottomTab, isPhone,
     showHierarchy, showInspector, showBottom, platform, blueprintId, prefabs,
     layout: effectiveLayout, setLayoutSizes, resetLayout,
     dock, activateTab, moveTab, aiEnabled, aiPanelOpen, aiForeground, setAiEnabledPersisted, openAiPanel, closeAiPanel,
@@ -2428,6 +2555,11 @@ export function App() {
         selection: sel ? summary(sel) : null,
         tool: a.tool, snap: { enabled: a.snapOn, increment: a.snapInc },
         playState: a.playState, centerTab: a.centerTab, bottomTab: a.bottomTab,
+        // Appareil : téléphone = spectateur (vue 3D seule, édition refusée,
+        // Play tactile) ; tablette/PC = éditeur complet. Seuil : largeur
+        // < 768 px, ou tactile + hauteur ≤ 500 px (paysage téléphone).
+        deviceMode: a.isPhone ? "phone-spectator" : "tablet-pc-editor",
+        spectator: a.isPhone,
         playInteractables: a.playInteractables(),
         playHover: a.playHover,
         panels: { hierarchy: a.showHierarchy, inspector: a.showInspector, bottom: a.showBottom },
@@ -3779,10 +3911,19 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Garde WebMCP / IA du spectateur téléphone : lectures et actions non
+  // éditantes (Play, interaction, rejoindre/quitter, micro, caméra)
+  // autorisées ; toute édition refusée avec le message spectateur.
+  const phoneToolGuard = useCallback((tool: WebMcpTool): string | null => (
+    phoneRef.current && phoneWebMcpBlocked(tool.name, tool.annotations?.readOnly === true)
+      ? PHONE_SPECTATOR_MESSAGE
+      : null
+  ), []);
+
   useEffect(() => {
     if (webMcpRegisteredRef.current) return;
     webMcpRegisteredRef.current = true;
-    const tools = webMcpTools.map((t) => wrapTool(t, () => setEntered(true)));
+    const tools = webMcpTools.map((t) => wrapTool(t, () => setEntered(true), phoneToolGuard));
     void registerWebMcpTools(tools, log).then(setWebMcp);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -4167,9 +4308,13 @@ export function App() {
                 <div className="relative flex-1 min-h-0">
                   <div ref={attachViewport} className="absolute inset-0" />
                   <div className="viewport-hint absolute bottom-2 left-2 z-10 pointer-events-none bg-black/55 text-white/90 text-[11px] leading-snug px-2.5 py-1.5 rounded max-w-[calc(100%-72px)]">
-                    {playState === "edit"
-                      ? "Alt + glisser gauche : orbiter · Alt + glisser droit, boutons +/− ou touches +/− : zoom · Outil Main (Q) + glisser : pan · Clic droit maintenu + WASD/QE : vol · F : cadrer"
-                      : "Clique sur un objet interactif · WASD/ZQSD : marcher · glisser : regarder · Espace : sauter · Shift : courir"}
+                    {isPhone
+                      ? playState === "edit"
+                        ? "Spectateur : glisse pour orbiter · pince ou +/− pour zoomer · tu vois l'édition des autres en direct"
+                        : "Touche un objet interactif · glisse pour regarder · joystick pour marcher"
+                      : playState === "edit"
+                        ? "Alt + glisser gauche : orbiter · Alt + glisser droit, boutons +/− ou touches +/− : zoom · Outil Main (Q) + glisser : pan · Clic droit maintenu + WASD/QE : vol · F : cadrer"
+                        : "Clique sur un objet interactif · WASD/ZQSD : marcher · glisser : regarder · Espace : sauter · Shift : courir"}
                   </div>
                   {playState !== "edit" && (
                     <>
@@ -4181,7 +4326,7 @@ export function App() {
                         <div className="absolute inset-x-0 top-[calc(50%+18px)] z-10 flex justify-center pointer-events-none px-3">
                           <span className="bg-black/70 text-white text-[13px] font-medium px-3.5 py-1.5 rounded-full border border-white/25 text-center">
                             {(playHover ?? playProximity)?.label}
-                            {(playHover ?? playProximity)?.method === "click" ? " — clique pour interagir" : ""}
+                            {(playHover ?? playProximity)?.method === "click" ? (isPhone ? " — touche pour interagir" : " — clique pour interagir") : ""}
                           </span>
                         </div>
                       )}
@@ -4946,6 +5091,75 @@ export function App() {
         }}
       />
 
+      {/* Téléphone : barre minimale (Édition spectateur / Play, room,
+          micro, Help) — aucun menu d'édition, aucun panneau.
+          Tablette/PC : barre de menus + barre d'outils Unity complètes. */}
+      {isPhone ? (
+        <div className="flex items-center gap-2 px-2 h-[48px] bg-[var(--header)] border-b border-[var(--border)] flex-none relative z-50">
+          <div className="flex items-center rounded-full bg-[var(--surface)] border border-[var(--border)] p-0.5" role="group" aria-label="Mode Édition ou Play">
+            <button
+              type="button"
+              aria-label="Mode Édition (spectateur)"
+              aria-pressed={playState === "edit"}
+              className={`px-3 py-1.5 rounded-full text-[12.5px] font-medium ${playState === "edit" ? "bg-[var(--sel)] text-white" : "text-[var(--dim)]"}`}
+              onClick={() => { if (playState !== "edit") togglePlay(); }}
+            >
+              Édition
+            </button>
+            <button
+              type="button"
+              aria-label="Mode Play"
+              aria-pressed={playState !== "edit"}
+              className={`px-3 py-1.5 rounded-full text-[12.5px] font-medium flex items-center gap-1 ${playState !== "edit" ? "bg-[var(--accent)] text-[var(--on-accent)]" : "text-[var(--dim)]"}`}
+              onClick={() => { if (playState === "edit") togglePlay(); }}
+            >
+              <Play size={13} /> Play
+            </button>
+          </div>
+          <span className="flex-1 min-w-0 truncate text-[11.5px] text-[var(--dim)]">
+            {roomCode
+              ? <span className="mono text-green-400">Room {roomCode} · {players.length}/8</span>
+              : <span>Solo · <span className="text-[var(--text)]">{scene.name}</span></span>}
+            {playState === "edit" && <span className="block text-[10.5px] truncate">Spectateur</span>}
+          </span>
+          {roomCode ? (
+            <>
+              <button
+                type="button"
+                aria-label={micOn ? "Couper le micro" : "Activer le micro"}
+                title="Canal vocal P2P"
+                className={`tool-btn !w-9 !h-9 flex-none ${micOn ? "active" : ""}`}
+                onClick={() => void toggleMic()}
+              >
+                {micOn ? <Mic size={16} /> : <MicOff size={16} />}
+              </button>
+              <button
+                type="button"
+                aria-label="Quitter la room"
+                title="Quitter la room (restaurer mon projet solo)"
+                className="tool-btn !w-9 !h-9 flex-none"
+                onClick={() => void leaveRoom()}
+              >
+                <LogOut size={16} />
+              </button>
+            </>
+          ) : (
+            <button type="button" className="btn flex-none !py-1.5 !px-2" onClick={reopenWelcome}>
+              <Users size={14} /> Rejoindre
+            </button>
+          )}
+          <button
+            type="button"
+            aria-label="Help"
+            title="Help — documentation"
+            className="tool-btn !w-9 !h-9 flex-none"
+            onClick={() => setHelpOpen(true)}
+          >
+            <HelpCircle size={18} />
+          </button>
+        </div>
+      ) : (
+      <>
       {/* Barre de menus Unity. Le dropdown est en position fixed : la barre
           défile horizontalement sur mobile (overflow-x-auto), ce qui clipperait
           un dropdown absolute dans les 30 px de la barre. */}
@@ -5078,6 +5292,8 @@ export function App() {
           <Download size={14} /> <span className="hidden sm:inline">Builder pour VRChat</span><span className="sm:hidden">Build</span>
         </button>
       </div>
+      </>
+      )}
 
       {notice && (
         <div className="flex items-center gap-2 px-3 py-1.5 bg-[#3d2f16] text-amber-200 text-xs flex-none" role="status">
@@ -5086,6 +5302,28 @@ export function App() {
         </div>
       )}
 
+      {/* Téléphone : vue 3D plein écran seule (spectateur en édition,
+          Play tactile) — aucun panneau Hierarchy/Inspector/Project/
+          Console, aucune barre de statut d'édition. */}
+      {isPhone ? (
+        <div className="relative flex-1 min-h-0 flex flex-col" aria-label="Vue 3D téléphone spectateur">
+          {renderViewportContent(viewportTab)}
+          {playState !== "edit" && (
+            <>
+              <PhoneJoystick onMove={(x, z) => editorRef.current?.setTouchMove(x, z)} />
+              <button
+                type="button"
+                aria-label="Sauter"
+                className="absolute right-3 bottom-14 z-20 w-14 h-14 rounded-full bg-black/40 border border-white/25 text-white text-[11px] font-medium touch-none active:bg-[var(--sel)]"
+                onPointerDown={(e) => { e.preventDefault(); editorRef.current?.touchJump(); }}
+              >
+                Saut
+              </button>
+            </>
+          )}
+        </div>
+      ) : (
+      <>
       {/* Grille Unity — tailles locales redimensionnables et docking des
           onglets (layout.ts), jamais synchronisés avec les autres
           créateurs d'une room. Zone vide/masquée = repliée, sauf pendant
@@ -5228,9 +5466,11 @@ export function App() {
         </span>
         <button type="button" className="hover:text-white hidden sm:inline" onClick={() => setHelpOpen(true)}>Aide / raccourcis</button>
       </div>
+      </>
+      )}
 
-      {/* Menu contextuel Hierarchy */}
-      {contextMenu && (
+      {/* Menu contextuel Hierarchy (tablette/PC uniquement) */}
+      {!isPhone && contextMenu && (
         <div
           className="fixed z-[60] bg-[var(--surface)] border border-[var(--border)] shadow-xl rounded-sm"
           style={{ left: Math.min(contextMenu.x, window.innerWidth - 260), top: Math.min(contextMenu.y, window.innerHeight - 420) }}
@@ -5246,8 +5486,8 @@ export function App() {
           <div className="relative bg-[var(--surface)] border border-[var(--border)] rounded-md shadow-2xl w-full max-w-[440px] p-5">
             <button
               type="button"
-              aria-label="Fermer et éditer en solo"
-              title="Fermer et éditer en solo (Échap)"
+              aria-label={isPhone ? "Fermer et regarder en solo" : "Fermer et éditer en solo"}
+              title={isPhone ? "Fermer et regarder en solo (spectateur)" : "Fermer et éditer en solo (Échap)"}
               className="absolute top-2.5 right-2.5 flex items-center justify-center w-9 h-9 rounded text-[var(--dim)] hover:text-white hover:bg-[var(--surface2)] cursor-pointer"
               onClick={closeWelcome}
             >
@@ -5255,8 +5495,9 @@ export function App() {
             </button>
             <h1 className="text-lg font-semibold pr-10">Éditeur de map Unity WebXR</h1>
             <p className="text-[13px] text-[var(--dim)] mt-1">
-              Construis des maps compatibles VRChat, seul ou à plusieurs dans une room protégée par code.
-              Ton avatar : une boule avec 2 yeux, ton pseudo en nametag au-dessus de la tête.
+              {isPhone
+                ? "Mode téléphone spectateur : vue 3D seule, aucun panneau, édition désactivée. Rejoins une room avec son code pour voir l'édition des autres en direct, ou regarde ton projet solo — Play reste tactile. Pour éditer, ouvre l'éditeur sur tablette ou PC."
+                : "Construis des maps compatibles VRChat, seul ou à plusieurs dans une room protégée par code. Ton avatar : une boule avec 2 yeux, ton pseudo en nametag au-dessus de la tête."}
             </p>
             <div className="flex flex-col gap-1 text-xs text-[var(--dim)] mt-4">
               <span>Pseudo (affiché au-dessus de ta tête)</span>
@@ -5283,10 +5524,12 @@ export function App() {
                 />
               ))}
             </div>
-            {createRoomChoice}
-            <button type="button" className="btn btn-accent w-full justify-center mt-4 !py-2.5" disabled={joining || !pseudo.trim()} onClick={() => void enterRoom("create")}>
-              <Users size={15} /> Créer une room (code généré)
-            </button>
+            {!isPhone && createRoomChoice}
+            {!isPhone && (
+              <button type="button" className="btn btn-accent w-full justify-center mt-4 !py-2.5" disabled={joining || !pseudo.trim()} onClick={() => void enterRoom("create")}>
+                <Users size={15} /> Créer une room (code généré)
+              </button>
+            )}
             <div className="flex gap-2 mt-2">
               <input
                 aria-label="Code de la room"
@@ -5304,13 +5547,15 @@ export function App() {
               className="w-full text-center text-[12.5px] text-[var(--dim)] hover:text-white mt-3 py-1"
               onClick={closeWelcome}
             >
-              Éditer en solo (sans room)
+              {isPhone ? "Regarder en solo (spectateur, sans room)" : "Éditer en solo (sans room)"}
             </button>
             <p className="text-[11px] text-[var(--dim)] mt-2">
               1 projet par room : rejoindre une room charge son projet propre ; ton projet solo
               « {scene.name} » n'est jamais écrasé et sera restauré tel quel quand tu la quitteras.
               Multi P2P WebRTC (données + vocal client-à-client), max ~8 joueurs en mesh.
-              Signalisation intégrée par défaut ; relais WebSocket public configurable dans Edit &gt; Preferences.
+              {isPhone
+                ? " Sur téléphone, tu es spectateur en édition : aucune modification n'est envoyée à la room."
+                : " Signalisation intégrée par défaut ; relais WebSocket public configurable dans Edit > Preferences."}
             </p>
           </div>
         </div>
@@ -5588,14 +5833,37 @@ export function App() {
           Désactivé = démonté, aucun appel, aucun onglet. */}
       {aiEnabled && aiHost && createPortal(
         <AiPanel
-          tools={webMcpTools.map((t) => wrapTool(t, () => setEntered(true)))}
+          tools={webMcpTools.map((t) => wrapTool(t, () => setEntered(true), phoneToolGuard))}
           sceneSummary={`${scene.name} (${roomCode ? `room ${roomCode}` : "solo"}), ${scene.objects.length} GameObjects : ${scene.objects.slice(0, 40).map((o) => `${o.name} [${o.kind}]`).join(", ")}${scene.objects.length > 40 ? ", …" : ""}. Sélection : ${selected ? selected.name : "aucune"}. Scripts : ${(scene.scripts ?? []).map((sc) => sc.name).join(", ") || "aucun"}.`}
           onClose={closeAiPanel}
         />,
         aiHost,
       )}
 
-      {helpOpen && (
+      {helpOpen && isPhone && (
+        <div className="fixed inset-0 z-[70] bg-black/55 flex items-end justify-center" role="dialog" aria-modal="true" aria-label="Help">
+          <div className="bg-[var(--surface)] border-t border-[var(--border)] rounded-t-xl shadow-2xl w-full max-w-[560px] p-5 pb-safe text-[13px]">
+            <div className="flex items-center justify-between">
+              <h2 className="font-semibold">Help — mode téléphone</h2>
+              <button type="button" aria-label="Fermer" className="tool-btn !w-9 !h-9" onClick={() => setHelpOpen(false)}><X size={18} /></button>
+            </div>
+            <ul className="list-disc pl-5 text-[var(--dim)] space-y-1.5 mt-3">
+              <li><strong className="text-[var(--text)]">Édition = spectateur</strong> : vue 3D seule, aucun panneau, aucune modification possible. Tu vois l'édition des autres créateurs de la room en direct (avatars, vocal si actif).</li>
+              <li><strong className="text-[var(--text)]">Play tactile</strong> : touche un objet interactif pour déclencher sa fonction, glisse pour regarder, joystick pour marcher, bouton Saut.</li>
+              <li>Caméra édition : glisse pour orbiter, pince ou boutons +/− pour zoomer.</li>
+              <li>Pour éditer (Hierarchy, Inspector, menus), ouvre l'éditeur sur <strong className="text-[var(--text)]">tablette ou PC</strong> : mêmes droits et même interface que sur PC dès 768 px de large.</li>
+            </ul>
+            <button
+              type="button"
+              className="btn btn-accent w-full justify-center mt-4 !py-2.5"
+              onClick={() => { openDocumentation(); setHelpOpen(false); }}
+            >
+              Documentation utilisateur (/docs)
+            </button>
+          </div>
+        </div>
+      )}
+      {helpOpen && !isPhone && (
         <div className="fixed inset-0 z-[70] bg-black/55 flex items-center justify-center p-4" role="dialog" aria-label="Aide">
           <div className="bg-[var(--surface)] border border-[var(--border)] rounded-md shadow-2xl w-full max-w-[560px] p-5 max-h-[90dvh] overflow-y-auto text-[13px]">
             <div className="flex items-center justify-between">
@@ -5632,6 +5900,7 @@ export function App() {
                 ["Bord focalisé + flèches", "Redimensionner au clavier (Maj = pas plus grand, Origine = taille par défaut)"],
                 ["Glisser un onglet", "Déplacer Hierarchy/Scene/Game/Inspector/IA/Project/Console/VRChat SDK/Room/Scripts dans une autre zone (gauche/centre/droite/bas) ou réordonner dans la zone — souris ou tactile"],
                 ["Onglet focalisé + Alt+flèches", "Alt+←/→ réordonner dans la zone, Alt+↑/↓ déplacer vers la zone précédente/suivante"],
+                ["Téléphone (< 768 px)", "Vue 3D plein écran seule, aucun panneau ni menu d'édition : spectateur en édition (tu vois l'édition des autres en direct, aucune modification envoyée), Play tactile (toucher un objet interactif, joystick, glisser pour regarder), bouton Help avec lien documentation. Tablette (≥ 768 px) et PC : éditeur complet, mêmes droits"],
                 ["Menu IA", "Activer/désactiver l'agent IA (état local ; désactivé = aucun appel, aucun onglet) et toggle « Afficher le panneau IA » : aucun onglet IA par défaut, il ne se place en zone de droite que si l'agent est activé et le toggle coché, déplaçable ensuite comme les autres ; IA locale de Chrome en priorité, sinon Gemini via le serveur"],
               ].map(([k, v]) => (
                 <div key={k} className="contents">
@@ -5651,8 +5920,11 @@ export function App() {
               pour son contenu horizontal, il passe en mode vertical (empilé) au lieu de
               déborder — Project et Scripts mettent leur arbre/liste au-dessus, VRChat SDK
               passe de 3 colonnes à 1, l'Inspector empile libellés et champs, Room et le chat
-              IA passent leurs contrôles en pleine largeur. Sur mobile, glisse le bord
-              supérieur du panneau ouvert.
+              IA passent leurs contrôles en pleine largeur. Sur téléphone
+              (largeur &lt; 768 px, ou tactile en paysage bas), il n'y a aucun
+              panneau : vue 3D plein écran, spectateur en édition, Play
+              tactile, Help minimal avec lien vers la documentation ;
+              tablette et PC gardent l'éditeur complet.
             </p>
             <h3 className="font-semibold mt-4">Contrôles VR (manettes Quest)</h3>
             <div className="grid grid-cols-[150px_1fr] gap-y-1.5 mt-2">

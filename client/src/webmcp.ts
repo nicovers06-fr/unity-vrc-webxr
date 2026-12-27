@@ -74,11 +74,16 @@ export function toolError(message: string): WebMcpToolResult {
 export function wrapTool(
   tool: WebMcpTool,
   onMutate: () => void,
+  // Garde optionnelle (mode téléphone spectateur) : renvoie un message
+  // d'erreur français si l'outil est refusé dans le contexte courant.
+  guard?: (tool: WebMcpTool) => string | null,
 ): WebMcpTool {
   return {
     ...tool,
     execute: async (args) => {
       try {
+        const blocked = guard?.(tool);
+        if (blocked) return toolError(blocked);
         if (!tool.annotations?.readOnly) onMutate();
         return await tool.execute(args ?? {});
       } catch (err) {

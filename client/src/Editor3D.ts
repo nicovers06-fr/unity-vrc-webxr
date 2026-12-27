@@ -457,6 +457,13 @@ export class Editor3D {
   tool: ToolMode = "translate";
   snap = 0;
   playMode = false;
+  // Mode téléphone spectateur (phoneMode.ts) : en édition, aucune
+  // sélection, aucun gizmo, aucune saisie — la caméra tactile (orbite,
+  // pincement, pan) reste active pour regarder l'édition des autres.
+  // En Play, l'interaction tactile reste possible.
+  spectator = false;
+  // Joystick tactile Play (mobile) : strafe/avance dans [-1, 1].
+  private touchMove = { x: 0, z: 0 };
   playerPos = new THREE.Vector3(0, 1.6, -2);
   playerYaw = 0;
   playerPitch = 0;
@@ -791,6 +798,8 @@ export class Editor3D {
     if (e.button !== 0) return;
     if (e.altKey) { start("orbit"); return; }
     if (this.tool === "hand") { start("pan"); return; }
+    // Spectateur (téléphone) : glisser = orbiter, jamais sélectionner.
+    if (this.spectator) { start("orbit"); return; }
     this.pickAt(e.clientX, e.clientY);
   };
 
@@ -846,7 +855,7 @@ export class Editor3D {
     if (e.button === 2) this.rightHeld = false;
     const drag = this.drag;
     if (drag && drag.pointerId === e.pointerId) {
-      if (drag.touchSelect && !drag.moved && !this.playMode) this.pickAt(e.clientX, e.clientY);
+      if (drag.touchSelect && !drag.moved && !this.playMode && !this.spectator) this.pickAt(e.clientX, e.clientY);
       this.drag = null;
     }
   };
@@ -911,6 +920,7 @@ export class Editor3D {
   };
 
   private emitTransform(commit: boolean) {
+    if (this.spectator) return;
     const obj = this.gizmo.object;
     if (!obj?.userData.goId) return;
     const e = obj.rotation;
@@ -928,9 +938,37 @@ export class Editor3D {
     this.tool = tool;
     if (tool !== "hand") this.gizmo.setMode(tool);
     // En VR, la sélection/saisie passe par les manettes : pas de gizmo bureau
-    // dans le casque.
-    this.gizmo.enabled = tool !== "hand" && !this.playMode && !this.vrSessionActive;
-    if (tool === "hand" || this.vrSessionActive) this.gizmo.detach();
+    // dans le casque. En spectateur téléphone : pas de gizmo du tout.
+    this.gizmo.enabled = tool !== "hand" && !this.playMode && !this.vrSessionActive && !this.spectator;
+    if (tool === "hand" || this.vrSessionActive || this.spectator) this.gizmo.detach();
+  }
+
+  // Bascule spectateur téléphone (voir phoneMode.ts) : coupe gizmo et
+  // contour de sélection immédiatement, les restaure au retour
+  // tablette/PC. Ne touche ni à la scène ni à la caméra.
+  setSpectator(spectator: boolean) {
+    if (this.spectator === spectator) return;
+    this.spectator = spectator;
+    if (spectator) {
+      this.gizmo.detach();
+      this.gizmo.enabled = false;
+      this.gizmo.getHelper().visible = false;
+      this.refreshSelectionBox();
+      if (this.vrGrab) this.finishVrGrab(false);
+    } else {
+      if (!this.playMode) this.gizmo.getHelper().visible = true;
+      this.setTool(this.tool);
+      if (this.lastScene) this.sync(this.lastScene, this.lastSelectedId);
+    }
+  }
+
+  // Joystick tactile Play : x = strafe droite, z = avance, dans [-1, 1].
+  setTouchMove(x: number, z: number) {
+    this.touchMove.x = Math.max(-1, Math.min(1, x));
+    this.touchMove.z = Math.max(-1, Math.min(1, z));
+  }
+  touchJump() {
+    if (this.playMode && !this.paused && this.playerPos.y <= 1.61) this.velY = 4.2;
   }
   setSnap(increment: number) {
     this.snap = increment;
@@ -972,15 +1010,21 @@ export class Editor3D {
     for (const [id, group] of this.objects) {
       if (!seen.has(id)) { group.parent?.remove(group); this.objects.delete(id); }
     }
-    // gizmo + selection outline (outline seule en VR, gizmo bureau masqué)
+    // gizmo + selection outline (outline seule en VR, gizmo bureau masqué ;
+    // rien en spectateur téléphone)
     const selected = selectedId ? this.objects.get(selectedId) : undefined;
-    if (selected && this.tool !== "hand" && !this.playMode && !this.vrSessionActive) {
+    if (selected && this.tool !== "hand" && !this.playMode && !this.vrSessionActive && !this.spectator) {
       if (this.gizmo.object !== selected) this.gizmo.attach(selected);
     } else if (this.gizmo.object) this.gizmo.detach();
     this.refreshSelectionBox(selected);
   }
 
   private refreshSelectionBox(selected?: THREE.Group) {
+    if (this.spectator) {
+      if (this.selectionBox) { this.scene.remove(this.selectionBox); this.selectionBox.dispose(); this.selectionBox = null; }
+      this.selectionBoxTarget = null;
+      return;
+    }
     const target = selected ?? (this.gizmo.object as THREE.Group | undefined)
       ?? (this.lastSelectedId ? this.objects.get(this.lastSelectedId) : undefined);
     if (target && target.visible) {
@@ -1471,6 +1515,10 @@ export class Editor3D {
         return;
       }
     }
+    if (this.spectator) {
+      this.showVrToast("Spectateur : édition désactivée sur téléphone", 1800);
+      return;
+    }
     this.cb.onSelect(hit?.id ?? null);
     this.showVrToast(hit ? "Objet sélectionné — grip pour le saisir" : "Sélection effacée", 1800);
   }
@@ -1489,7 +1537,7 @@ export class Editor3D {
   }
 
   private onVrGrabStart(state: VrControllerState) {
-    if (!this.vrSessionActive || this.vrGrab) return;
+    if (!this.vrSessionActive || this.vrGrab || this.spectator) return;
     if (this.vrRayHitsHelp(state)) return;
     const hit = this.vrRaycast(state);
     if (!hit) {
@@ -1643,7 +1691,7 @@ export class Editor3D {
       const hand: VrHand = state.handedness !== "none" ? state.handedness : state.index === 0 ? "left" : "right";
 
       // A / X (bouton 4) : dupliquer la sélection ou créer un cube devant soi.
-      if (pressed(4) && !was(4)) {
+      if (pressed(4) && !was(4) && !this.spectator) {
         if (this.vrGrab) {
           this.showVrToast("Relâche le grip avant de créer / dupliquer");
         } else {
@@ -1659,7 +1707,7 @@ export class Editor3D {
         }
       }
       // B / Y (bouton 5) : supprimer la sélection (undo : clic stick gauche).
-      if (pressed(5) && !was(5)) {
+      if (pressed(5) && !was(5) && !this.spectator) {
         if (this.vrGrab) {
           this.showVrToast("Relâche le grip avant de supprimer");
         } else if (this.lastSelectedId) {
@@ -1672,7 +1720,9 @@ export class Editor3D {
       // Clic stick (bouton 3) : gauche = undo, droite = aide.
       if (pressed(3) && !was(3)) {
         if (hand === "left") {
-          if (this.vrGrab) {
+          if (this.spectator) {
+            // Spectateur : pas d'undo.
+          } else if (this.vrGrab) {
             this.showVrToast("Relâche le grip avant l'undo");
           } else {
             this.cb.onVrUndo();
@@ -1802,7 +1852,11 @@ export class Editor3D {
     if (this.keys.has("KeyS") || this.keys.has("ArrowDown")) move.add(new THREE.Vector3(sin, 0, cos));
     if (this.keys.has("KeyA") || this.keys.has("KeyQ") || this.keys.has("ArrowLeft")) move.add(new THREE.Vector3(-cos, 0, sin));
     if (this.keys.has("KeyD") || this.keys.has("ArrowRight")) move.add(new THREE.Vector3(cos, 0, -sin));
-    if (move.lengthSq() > 0) this.playerPos.add(move.normalize().multiplyScalar(speed));
+    // Joystick tactile (Play mobile) : avance/strafe analogiques.
+    if (this.touchMove.z !== 0) move.add(new THREE.Vector3(-sin, 0, -cos).multiplyScalar(this.touchMove.z));
+    if (this.touchMove.x !== 0) move.add(new THREE.Vector3(cos, 0, -sin).multiplyScalar(this.touchMove.x));
+    if (move.lengthSq() > 1) move.normalize();
+    if (move.lengthSq() > 0) this.playerPos.add(move.multiplyScalar(speed));
     if (this.keys.has("ArrowLeft")) this.playerYaw += dt * 1.8;
     if (this.keys.has("ArrowRight")) this.playerYaw -= dt * 1.8;
     // gravité simple jusqu'au sol (yeux à 1,6 m)

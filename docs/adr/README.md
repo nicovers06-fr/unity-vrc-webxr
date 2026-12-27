@@ -25,3 +25,4 @@ Format : contexte, décision, structure de données (diagrammes Mermaid `erDiagr
 | [0017](0017-logo-metadonnees-open-graph.md) | Logo officiel (variante 2 : cube low-poly, casque VR, trois avatars en orbite), méta-données et Open Graph complets, assets publics à URL stable | Accepté |
 | [0018](0018-definitions-csharp-udonsharp-generees.md) | Définitions de types Udon# pour le C# direct générées depuis `udon.d.ts` (stubs, catalogue, providers clone + onglet Scripts) | Accepté |
 | [0019](0019-simulation-play-interaction-parametrable.md) | Simulation Play des scripts (interpréteur honnête) et interaction paramétrable par objet (méthode, fonction, texte, distance, touche) | Accepté |
+| [0020](0020-mode-telephone-spectateur-tablette-pc.md) | Mode téléphone spectateur (vue 3D seule, aucun panneau, édition refusée, Play tactile, Help → documentation) ; tablette (≥ 768 px) = PC | Accepté |

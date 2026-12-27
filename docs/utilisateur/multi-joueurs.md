@@ -26,6 +26,10 @@ C'est le fonctionnement confirmé de l'éditeur :
 
 Erreurs possibles, affichées en clair : pseudo manquant, code manquant, **room introuvable** (vérifie le code), **room pleine** (8 joueurs déjà présents).
 
+## Sur téléphone : spectateur de la room
+
+Sur **téléphone** (largeur inférieure à 768 px, ou téléphone en paysage), tu peux **rejoindre** une room avec son code, mais tu es **spectateur en édition** : vue 3D plein écran seule, aucun panneau, aucune modification possible ni envoyée à la room — tu vois en direct l'édition des autres créateurs, leurs avatars et le vocal. En **Play**, l'interaction tactile reste possible (toucher un objet interactif, joystick, glisser pour regarder). La **création** de room se fait depuis une tablette ou un PC ; sur **tablette** (768 px et plus) et sur PC, tu as exactement la même interface et les mêmes droits d'édition. Le bouton **Help (?)** du téléphone ouvre l'aide minimale avec le lien vers cette documentation.
+
 ## Ce qui est synchronisé
 
 - **Le projet de la room, en quasi temps réel** : chaque modification (créer, déplacer, renommer, scripts, Blueprint ID, prefabs…) est diffusée aux autres participants en **changements incrémentaux** (seuls les objets modifiés voyagent, environ 20 envois par seconde pendant un drag) via le DataChannel P2P : les autres voient le mouvement en continu, sans rechargement de scène. Le projet complet de la room est aussi enregistré côté serveur (snapshot débouncé) pour les arrivants tardifs, la resynchronisation et la persistance. Dernier arrivé, dernière version : si deux joueurs modifient le même objet en même temps, la version la plus récente gagne — coordonnez-vous au vocal !
