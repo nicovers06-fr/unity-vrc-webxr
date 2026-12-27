@@ -4,7 +4,7 @@ L'éditeur reprend la disposition par défaut d'Unity. De haut en bas, de gauche
 
 - **Barre de menus** : File, Edit, Assets, GameObject, Component, Window, IA, Help.
 - **Barre d'outils** : outils Main / Déplacer / Rotation / Échelle (Q / W / E / R), Undo, Redo, Save, Snap to Grid, puis **Play / Pause / Step** centrés comme dans Unity, et à droite **Entrer en VR**, le micro et **Builder pour VRChat**.
-- **Hierarchy** à gauche, **Scene / Game** au centre, **Inspector** et onglet **IA** à droite (le panneau de l'agent IA vit en onglet de la zone de droite par défaut ; voir [Agent IA](ia.md)).
+- **Hierarchy** à gauche, **Scene / Game** au centre, **Inspector** à droite. **Aucun onglet IA par défaut** : il ne se place en zone de droite que si l'agent est activé **et** le toggle **IA > Afficher le panneau IA** coché (voir [Agent IA](ia.md)).
 - **Panneau du bas** : onglets Project, Console, VRChat SDK, Room & Vocal, Scripts.
 - **Barre de statut** en bas : sélection courante, nombre de GameObjects, version de référence Unity / SDK, état multi, et le lien **Aide / raccourcis**.
 
@@ -22,11 +22,11 @@ La disposition est **strictement locale** : tes tailles sont conservées dans to
 
 ## Onglets déplaçables de zone en zone (docking)
 
-Comme dans Unity, **tous les onglets se déplacent en drag & drop** : Hierarchy, Scene, Game, Inspector, IA, Project, Console, VRChat SDK, Room & Vocal, Scripts. Par défaut, l'onglet **IA** est dans la zone de droite avec l'Inspector ; le menu **IA** active/désactive l'agent et amène son onglet au premier plan, et **Window > Réinitialiser la disposition (locale)** le remet à droite. Glisse un onglet (souris ou tactile, sans molette ni clic milieu) sur une autre zone — gauche, centre, droite ou bas — : un indicateur orange montre où il s'insérera, et tu peux aussi **réordonner** les onglets dans une même zone. Une zone dont tu retires tous les onglets se replie proprement ; pendant un glisser, elle réapparaît en bande « Déposer ici » pour pouvoir y redéposer un onglet.
+Comme dans Unity, **tous les onglets affichés se déplacent en drag & drop** : Hierarchy, Scene, Game, Inspector, Project, Console, VRChat SDK, Room & Vocal, Scripts — et l'onglet **IA** quand il est affiché. Par défaut, il n'y a **aucun onglet IA** : le menu **IA** distingue activer/désactiver l'agent et le toggle **Afficher le panneau IA** (coché = onglet placé en zone de droite, décoché = onglet retiré) ; **Window > Réinitialiser la disposition (locale)** retire aussi l'onglet IA. Glisse un onglet (souris ou tactile, sans molette ni clic milieu) sur une autre zone — gauche, centre, droite ou bas — : un indicateur orange montre où il s'insérera, et tu peux aussi **réordonner** les onglets dans une même zone. Une zone dont tu retires tous les onglets se replie proprement ; pendant un glisser, elle réapparaît en bande « Déposer ici » pour pouvoir y redéposer un onglet.
 
 - **Clavier** : focalise un onglet, puis **Alt+←/→** pour le réordonner dans sa zone, **Alt+↑/↓** pour le déplacer vers la zone précédente/suivante.
 - **Scene et Game** partagent la même vue 3D : si tu les sépares dans deux zones, le canvas s'affiche dans le dernier des deux activé, l'autre propose un bouton pour y ramener la vue.
-- **Window > Réinitialiser la disposition (locale)** remet tailles **et** onglets à la disposition Unity par défaut.
+- **Window > Réinitialiser la disposition (locale)** remet tailles **et** onglets à la disposition Unity par défaut, sans onglet IA.
 - Même règle que les tailles : le docking est **strictement local** à ton navigateur, retrouvé au rechargement, jamais synchronisé avec les autres créateurs d'une room.
 
 ## Contenus d'onglets responsive (mode vertical)

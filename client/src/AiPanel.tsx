@@ -1,6 +1,7 @@
-// Panneau de chat de l'agent IA intégré (menu IA de la topbar), affiché
-// en onglet de docking — zone de droite par défaut, avec l'Inspector,
-// déplaçable de zone en zone. Responsive selon la largeur de sa zone
+// Panneau de chat de l'agent IA intégré (menu IA de la topbar) : aucun
+// onglet par défaut, il ne se place en zone de droite que si l'agent est
+// activé et le toggle « Afficher le panneau IA » coché, déplaçable
+// ensuite de zone en zone. Responsive selon la largeur de sa zone
 // (container queries dans theme.css : en-tête et zone de saisie passent
 // en vertical quand c'est trop étroit).
 //
@@ -242,7 +243,7 @@ export function AiPanel(props: {
         <button
           type="button"
           aria-label="Fermer le panneau IA"
-          title="Fermer le panneau IA (revenir à un autre onglet de la zone ; l'agent reste activé)"
+          title="Masquer le panneau IA (retire son onglet ; l'agent reste activé)"
           className="tool-btn"
           onClick={props.onClose}
         >

@@ -127,23 +127,37 @@ export const DOCK_TAB_LABELS: Record<DockTabId, string> = {
 export interface DockLayout {
   zones: Record<DockZoneId, DockTabId[]>;
   active: Record<DockZoneId, DockTabId | null>;
+  /** Vrai uniquement après sélection explicite du panneau IA dans le
+   *  menu IA de la topbar (agent activé). Absent/false dans les
+   *  anciennes dispositions : leur onglet IA est retiré à la migration. */
+  aiPanelSelected: boolean;
 }
 
 // Disposition par défaut : Hierarchy à gauche, Scene/Game au centre,
-// Inspector ET onglet IA à droite (l'IA vit en onglet de la zone de
-// droite, déplaçable ensuite comme les autres), Project/Console/
-// VRChat SDK/Room/Scripts en bas. Une disposition sauvegardée avant
-// l'arrivée de l'onglet IA le reçoit donc à droite via la réparation
-// de normalizeDockLayout (onglet manquant remis dans sa zone par défaut).
+// Inspector seul à droite, Project/Console/VRChat SDK/Room/Scripts en
+// bas. AUCUN onglet IA par défaut (ni au premier lancement, ni après
+// reset, ni dans une ancienne disposition migrée) : il n'apparaît que
+// si l'agent est activé ET que le panneau IA est sélectionné dans le
+// menu IA de la topbar — il se place alors en onglet de la zone de
+// droite, déplaçable ensuite comme les autres.
 export const DEFAULT_DOCK_LAYOUT: DockLayout = {
   zones: {
     left: ["hierarchy"],
     center: ["scene", "game"],
-    right: ["inspector", "ai"],
+    right: ["inspector"],
     bottom: ["project", "console", "vrcsdk", "room", "scripts"],
   },
   active: { left: "hierarchy", center: "scene", right: "inspector", bottom: "project" },
+  aiPanelSelected: false,
 };
+
+/** Onglets toujours présents (réparés s'ils manquent) ; "ai" est le
+ *  seul optionnel : jamais réinjecté sans sélection explicite. */
+export const MANDATORY_DOCK_TABS: DockTabId[] = DOCK_TABS.filter((t) => t !== "ai");
+
+export function hasDockTab(layout: DockLayout, tab: DockTabId): boolean {
+  return DOCK_ZONES.some((zone) => layout.zones[zone].includes(tab));
+}
 
 export const DOCK_LAYOUT_STORAGE_KEY = "unity-vrc-editor-dock-v1";
 
@@ -156,8 +170,13 @@ export function dockZoneOf(layout: DockLayout, tab: DockTabId): DockZoneId {
 }
 
 /** Répare toute disposition relue : onglets inconnus/doublons retirés,
- *  onglets manquants remis dans leur zone Unity par défaut, onglet actif
- *  toujours valide (ou null si la zone est vide). */
+ *  onglets obligatoires manquants remis dans leur zone Unity par défaut,
+ *  onglet actif toujours valide (ou null si la zone est vide). L'onglet
+ *  IA n'est conservé que si le panneau a été explicitement sélectionné
+ *  (aiPanelSelected) ; sinon — premier lancement, reset, ancienne
+ *  disposition migrée — il est retiré de toutes les zones. Si le panneau
+ *  est sélectionné mais l'onglet absent (disposition abîmée), il est
+ *  replacé à droite. */
 export function normalizeDockLayout(raw: unknown): DockLayout {
   const record = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
   const rawZones = record.zones && typeof record.zones === "object"
@@ -172,9 +191,16 @@ export function normalizeDockLayout(raw: unknown): DockLayout {
       if (isDockTab(tab) && !seen.has(tab)) { seen.add(tab); zones[zone].push(tab); }
     }
   }
-  for (const tab of DOCK_TABS) {
+  const aiPanelSelected = record.aiPanelSelected === true;
+  if (!aiPanelSelected) {
+    // Migration / défaut / reset : aucun onglet IA, où qu'il ait été.
+    for (const zone of DOCK_ZONES) zones[zone] = zones[zone].filter((t) => t !== "ai");
+    seen.delete("ai");
+  }
+  for (const tab of MANDATORY_DOCK_TABS) {
     if (!seen.has(tab)) zones[dockZoneOf(DEFAULT_DOCK_LAYOUT, tab)].push(tab);
   }
+  if (aiPanelSelected && !seen.has("ai")) zones.right.push("ai");
   const active = {} as Record<DockZoneId, DockTabId | null>;
   for (const zone of DOCK_ZONES) {
     const wanted = rawActive[zone];
@@ -182,7 +208,29 @@ export function normalizeDockLayout(raw: unknown): DockLayout {
       ? wanted
       : (zones[zone][0] ?? null);
   }
-  return { zones, active };
+  return { zones, active, aiPanelSelected };
+}
+
+/** Sélection explicite du panneau IA (menu IA, agent activé) : place
+ *  l'onglet IA en zone de droite s'il est absent, ou l'amène au premier
+ *  plan là où il a été docké s'il est déjà affiché. */
+export function showAiDockTab(layout: DockLayout): DockLayout {
+  const next = normalizeDockLayout({ ...layout, aiPanelSelected: true });
+  next.active[dockZoneOf(next, "ai")] = "ai";
+  return next;
+}
+
+/** Fermeture du panneau / désactivation de l'agent : retire l'onglet IA
+ *  de sa zone (l'Inspector de préférence reprend le premier plan). */
+export function removeAiDockTab(layout: DockLayout): DockLayout {
+  const before = normalizeDockLayout(layout);
+  const zone = hasDockTab(before, "ai") ? dockZoneOf(before, "ai") : null;
+  const wasActive = zone !== null && before.active[zone] === "ai";
+  const next = normalizeDockLayout({ ...before, aiPanelSelected: false });
+  if (zone && wasActive && next.zones[zone].includes("inspector")) {
+    next.active[zone] = "inspector";
+  }
+  return next;
 }
 
 /** Déplace un onglet vers une zone (à l'index de dépôt `targetIndex`,
@@ -197,6 +245,8 @@ export function moveDockTab(
   targetIndex?: number,
 ): DockLayout {
   const next = normalizeDockLayout(layout);
+  // Onglet IA absent (non sélectionné) : aucun déplacement ne le crée.
+  if (!hasDockTab(next, tab)) return next;
   const sourceZone = dockZoneOf(next, tab);
   const sourceIndex = next.zones[sourceZone].indexOf(tab);
   next.zones[sourceZone].splice(sourceIndex, 1);
@@ -213,6 +263,8 @@ export function moveDockTab(
 
 export function activateDockTab(layout: DockLayout, tab: DockTabId): DockLayout {
   const next = normalizeDockLayout(layout);
+  // Onglet IA absent (non sélectionné) : l'activer ne le crée pas.
+  if (!hasDockTab(next, tab)) return next;
   next.active[dockZoneOf(next, tab)] = tab;
   return next;
 }

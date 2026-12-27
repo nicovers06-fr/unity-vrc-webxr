@@ -30,7 +30,7 @@ Les raccourcis suivent ceux d'Unity. Ils sont inactifs pendant que tu écris dan
 | **Onglet focalisé + Alt+←/→** | Réordonner l'onglet dans sa zone |
 | **Onglet focalisé + Alt+↑/↓** | Déplacer l'onglet vers la zone précédente/suivante |
 
-Tailles et docking des onglets sont strictement locaux à ton navigateur : jamais synchronisés avec les autres créateurs d'une room. **Window > Réinitialiser la disposition (locale)** remet toutes les zones et les onglets par défaut (onglet IA en zone de droite, avec l'Inspector). Chaque contenu d'onglet est responsive : trop étroit pour son contenu horizontal, il passe en mode vertical (empilé) selon la largeur de sa zone.
+Tailles et docking des onglets sont strictement locaux à ton navigateur : jamais synchronisés avec les autres créateurs d'une room. **Window > Réinitialiser la disposition (locale)** remet toutes les zones et les onglets par défaut, sans onglet IA (il ne réapparaît que via le toggle **IA > Afficher le panneau IA**, agent activé). Chaque contenu d'onglet est responsive : trop étroit pour son contenu horizontal, il passe en mode vertical (empilé) selon la largeur de sa zone.
 
 ## Projet
 

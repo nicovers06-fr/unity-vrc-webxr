@@ -12,8 +12,9 @@ import { diffProject, type ProjectState } from "./src/projectSync";
 import {
   DEFAULT_DOCK_LAYOUT, DEFAULT_EDITOR_LAYOUT, DOCK_LAYOUT_STORAGE_KEY,
   EDITOR_LAYOUT_LIMITS, EDITOR_LAYOUT_STORAGE_KEY, activateDockTab, dockZoneOf,
-  moveDockTab, normalizeDockLayout, normalizeEditorLayout, readDockLayout,
-  readEditorLayout, writeDockLayout, writeEditorLayout, type LayoutStorage,
+  hasDockTab, moveDockTab, normalizeDockLayout, normalizeEditorLayout,
+  readDockLayout, readEditorLayout, removeAiDockTab, showAiDockTab,
+  writeDockLayout, writeEditorLayout, type LayoutStorage,
 } from "./src/layout";
 
 let failed = false;
@@ -89,17 +90,19 @@ check("second participant toujours sur ses tailles après le resize de A",
 // 5. Docking des onglets : défaut Unity, déplacement de zone en zone,
 //    réordonnancement, zone vide, réparation, persistance locale A/B,
 //    et 0 op en room (la disposition des onglets n'est pas dans le projet).
-check("dock par défaut = disposition Unity + IA à droite",
-  JSON.stringify(readDockLayout(fakeStorage())) === JSON.stringify(DEFAULT_DOCK_LAYOUT));
-check("onglet IA en zone de droite par défaut, avec l'Inspector",
-  DEFAULT_DOCK_LAYOUT.zones.right.join(",") === "inspector,ai"
+check("premier lancement / reset = disposition Unity sans onglet IA",
+  JSON.stringify(readDockLayout(fakeStorage())) === JSON.stringify(DEFAULT_DOCK_LAYOUT)
+  && !hasDockTab(DEFAULT_DOCK_LAYOUT, "ai")
+  && DEFAULT_DOCK_LAYOUT.aiPanelSelected === false);
+check("zone de droite par défaut = Inspector seul, aucun onglet IA nulle part",
+  DEFAULT_DOCK_LAYOUT.zones.right.join(",") === "inspector"
   && DEFAULT_DOCK_LAYOUT.active.right === "inspector"
-  && dockZoneOf(DEFAULT_DOCK_LAYOUT, "ai") === "right");
+  && Object.values(DEFAULT_DOCK_LAYOUT.zones).flat().length === 9);
 {
   // Bas -> droite (Console à côté de l'Inspector), puis retour en bas.
   const moved = moveDockTab(DEFAULT_DOCK_LAYOUT, "console", "right");
   check("onglet du bas déposé dans la zone de droite",
-    moved.zones.right.join(",") === "inspector,ai,console"
+    moved.zones.right.join(",") === "inspector,console"
     && !moved.zones.bottom.includes("console")
     && moved.active.right === "console"
     && dockZoneOf(moved, "console") === "right");
@@ -132,37 +135,82 @@ check("onglet IA en zone de droite par défaut, avec l'Inspector",
     active: { left: "scripts", center: "game", right: "inspector", bottom: "project" },
   });
   const allTabs = Object.values(repaired.zones).flat();
-  check("disposition relue réparée (10 onglets, sans doublon, actifs valides)",
-    allTabs.length === 10 && new Set(allTabs).size === 10
+  check("disposition relue réparée (9 onglets obligatoires, sans IA, actifs valides)",
+    allTabs.length === 9 && new Set(allTabs).size === 9 && !allTabs.includes("ai")
     && repaired.zones.left.join(",") === "console,hierarchy"
-    && repaired.zones.right.includes("ai")
     && repaired.active.left === "console"
     && repaired.active.center === "game");
   const legacy = normalizeDockLayout({
     zones: { left: ["hierarchy"], center: ["scene", "game"], right: ["inspector"], bottom: ["scripts", "project", "console", "vrcsdk", "room"] },
     active: { left: "hierarchy", center: "scene", right: "inspector", bottom: "scripts" },
   });
-  check("ancienne disposition sans IA : onglet IA ajouté à droite, reste inchangé",
-    legacy.zones.right.join(",") === "inspector,ai"
+  check("ancienne disposition sans IA : reste sans IA, reste inchangé",
+    !hasDockTab(legacy, "ai") && legacy.zones.right.join(",") === "inspector"
     && legacy.zones.bottom.join(",") === "scripts,project,console,vrcsdk,room"
     && legacy.active.bottom === "scripts" && legacy.active.right === "inspector");
-  const aiMoved = moveDockTab(DEFAULT_DOCK_LAYOUT, "ai", "bottom");
-  check("onglet IA déplaçable comme les autres (droite -> bas)",
+  // Ancienne disposition AVEC onglet IA automatique (sans sélection
+  // explicite persistée) : migration = onglet IA retiré, reste préservé.
+  const legacyWithAi = normalizeDockLayout({
+    zones: { left: ["hierarchy"], center: ["scene", "game"], right: ["inspector", "ai"], bottom: ["project", "console", "vrcsdk", "room", "scripts"] },
+    active: { left: "hierarchy", center: "scene", right: "ai", bottom: "project" },
+  });
+  check("ancienne disposition avec IA automatique : onglet IA retiré à la migration",
+    !hasDockTab(legacyWithAi, "ai") && legacyWithAi.aiPanelSelected === false
+    && legacyWithAi.zones.right.join(",") === "inspector"
+    && legacyWithAi.active.right === "inspector");
+  const legacyAiBottom = normalizeDockLayout({
+    zones: { left: ["hierarchy"], center: ["scene", "game"], right: ["inspector"], bottom: ["project", "ai", "console", "vrcsdk", "room", "scripts"] },
+    active: { left: "hierarchy", center: "scene", right: "inspector", bottom: "ai" },
+  });
+  check("ancienne IA dockée en bas sans sélection : retirée aussi, actif réparé",
+    !hasDockTab(legacyAiBottom, "ai") && legacyAiBottom.active.bottom === "project");
+  // Activation seule (sans toggle panneau) : la disposition par défaut
+  // ne contient toujours aucun onglet IA, et ni l'activation ni le
+  // déplacement de l'onglet absent ne le créent.
+  check("activation seule sans sélection du panneau = pas d'onglet IA",
+    !hasDockTab(activateDockTab(DEFAULT_DOCK_LAYOUT, "ai"), "ai")
+    && !hasDockTab(moveDockTab(DEFAULT_DOCK_LAYOUT, "ai", "right"), "ai"));
+  // Toggle panneau actif (agent activé) : onglet IA à droite, actif.
+  const aiShown = showAiDockTab(DEFAULT_DOCK_LAYOUT);
+  check("activation + toggle panneau = onglet IA en zone de droite, au premier plan",
+    aiShown.zones.right.join(",") === "inspector,ai" && aiShown.active.right === "ai"
+    && aiShown.aiPanelSelected === true && dockZoneOf(aiShown, "ai") === "right");
+  const aiMoved = moveDockTab(aiShown, "ai", "bottom");
+  check("onglet IA affiché déplaçable comme les autres (droite -> bas)",
     dockZoneOf(aiMoved, "ai") === "bottom" && aiMoved.active.bottom === "ai"
-    && aiMoved.zones.right.join(",") === "inspector");
-  check("dock illisible = défaut Unity + IA à droite",
+    && aiMoved.zones.right.join(",") === "inspector" && aiMoved.aiPanelSelected === true);
+  check("toggle panneau réactivé : premier plan là où l'onglet est docké",
+    showAiDockTab(aiMoved).active.bottom === "ai"
+    && dockZoneOf(showAiDockTab(aiMoved), "ai") === "bottom");
+  // Toggle inactif / désactivation de l'agent : onglet retiré.
+  const aiHidden = removeAiDockTab(aiMoved);
+  check("masquer le panneau / désactiver l'IA = onglet IA retiré",
+    !hasDockTab(aiHidden, "ai") && aiHidden.aiPanelSelected === false
+    && aiHidden.active.bottom === "project");
+  check("réafficher après masquage = onglet IA replacé à droite",
+    showAiDockTab(aiHidden).zones.right.join(",") === "inspector,ai");
+  check("dock illisible = défaut Unity sans onglet IA",
     JSON.stringify(normalizeDockLayout(42)) === JSON.stringify(DEFAULT_DOCK_LAYOUT));
   // Persistance locale : A déplace, B inchangé, rechargement de A fidèle.
   const dockA = fakeStorage(); const dockB = fakeStorage();
   writeDockLayout(moveDockTab(DEFAULT_DOCK_LAYOUT, "scripts", "right", 0), dockA);
   check("participant A retrouve son docking après rechargement",
-    readDockLayout(dockA).zones.right.join(",") === "scripts,inspector,ai");
+    readDockLayout(dockA).zones.right.join(",") === "scripts,inspector");
   check("participant B garde la disposition Unity par défaut",
     JSON.stringify(readDockLayout(dockB)) === JSON.stringify(DEFAULT_DOCK_LAYOUT));
   check("clé dock locale unique, sans projet ni code de room",
     [...dockA.data.keys()].join(",") === DOCK_LAYOUT_STORAGE_KEY
     && !(dockA.data.get(DOCK_LAYOUT_STORAGE_KEY) ?? "").includes("objects")
     && !(dockA.data.get(DOCK_LAYOUT_STORAGE_KEY) ?? "").includes("roomCode"));
+  // Sélection explicite persistée : rechargement = onglet retrouvé là
+  // où il a été docké (disposition locale), toggle toujours coché.
+  const dockAi = fakeStorage();
+  writeDockLayout(moveDockTab(showAiDockTab(DEFAULT_DOCK_LAYOUT), "ai", "bottom"), dockAi);
+  const reloadedAi = readDockLayout(dockAi);
+  check("panneau IA sélectionné retrouvé après rechargement, zone conservée",
+    reloadedAi.aiPanelSelected === true && dockZoneOf(reloadedAi, "ai") === "bottom");
+  check("autre navigateur sans sélection : aucun onglet IA",
+    !hasDockTab(readDockLayout(fakeStorage()), "ai"));
   // En room : déplacer des onglets n'émet aucune op, projet inchangé.
   const beforeDock = structuredClone(roomProject);
   writeDockLayout(moveDockTab(readDockLayout(dockA), "hierarchy", "bottom"), dockA);

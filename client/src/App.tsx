@@ -1,6 +1,7 @@
 // Éditeur de map Unity WebXR / VRChat — disposition, UX, UI et DX calquées sur
 // l'éditeur Unity par défaut : menus File/Edit/Assets/GameObject/Component/
-// Window/IA/Help, Hierarchy à gauche, Scene/Game au centre, Inspector + IA à droite,
+// Window/IA/Help, Hierarchy à gauche, Scene/Game au centre, Inspector à droite
+// (aucun onglet IA par défaut : menu IA > toggle panneau, agent activé),
 // Project + Console (+ Room) en bas, raccourcis Q/W/E/R, Ctrl+D, Ctrl+Z/Y, F…
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
@@ -35,7 +36,8 @@ import { FIELDS } from "./fields";
 import {
   DEFAULT_DOCK_LAYOUT, DEFAULT_EDITOR_LAYOUT, DOCK_TAB_LABELS, DOCK_ZONES,
   DOCK_ZONE_LABELS, EDITOR_LAYOUT_LIMITS, activateDockTab, clampLayoutValue,
-  dockZoneOf, moveDockTab, normalizeEditorLayout, readDockLayout,
+  dockZoneOf, hasDockTab, moveDockTab, normalizeEditorLayout, readDockLayout,
+  removeAiDockTab, showAiDockTab,
   readEditorLayout, writeDockLayout, writeEditorLayout,
   type DockLayout, type DockTabId, type DockZoneId, type EditorLayout,
 } from "./layout";
@@ -187,7 +189,14 @@ export function App() {
   const [playState, setPlayState] = useState<"edit" | "play" | "paused">("edit");
   // Docking des onglets façon Unity : disposition STRICTEMENT LOCALE
   // (layout.ts, localStorage), jamais synchronisée avec la room.
-  const [initialDock] = useState<DockLayout>(() => readDockLayout());
+  const [initialAiEnabled] = useState<boolean>(() => readAiEnabled());
+  const [initialDock] = useState<DockLayout>(() => {
+    const dock = readDockLayout();
+    // Onglet IA uniquement si agent activé ET panneau sélectionné dans
+    // le menu IA : sinon (défaut, ancienne disposition migrée, agent
+    // désactivé) aucun onglet IA, où qu'il ait été docké.
+    return initialAiEnabled && dock.aiPanelSelected ? dock : removeAiDockTab(dock);
+  });
   const [dock, setDock] = useState<DockLayout>(initialDock);
   const dockRef = useRef(dock);
   dockRef.current = dock;
@@ -247,12 +256,18 @@ export function App() {
   const [helpOpen, setHelpOpen] = useState(false);
   // Agent IA (menu IA de la topbar) : activable/désactivable, état
   // STRICTEMENT LOCAL à ce navigateur (aiAgent.ts), jamais synchronisé
-  // avec la room. Désactivé = panneau fermé, aucun appel LanguageModel
-  // ni Gemini, aucun téléchargement de modèle. Le panneau vit en ONGLET
-  // de docking (zone de droite par défaut, avec l'Inspector, déplaçable
-  // comme les autres) ; aiPanelOpen = onglet IA au premier plan.
-  const [aiEnabled, setAiEnabled] = useState<boolean>(() => readAiEnabled());
-  const [aiPanelOpen, setAiPanelOpen] = useState(false);
+  // avec la room. Désactivé = aucun onglet IA, aucun appel LanguageModel
+  // ni Gemini, aucun téléchargement de modèle. Activer ne suffit pas :
+  // l'onglet IA n'apparaît que si le toggle « Afficher le panneau IA »
+  // du menu IA est actif — il se place alors en zone de droite,
+  // déplaçable ensuite comme les autres. aiPanelOpen = toggle actif
+  // (onglet présent), pas seulement au premier plan.
+  const [aiEnabled, setAiEnabled] = useState<boolean>(initialAiEnabled);
+  const aiEnabledRef = useRef(aiEnabled);
+  aiEnabledRef.current = aiEnabled;
+  const [aiPanelOpen, setAiPanelOpen] = useState<boolean>(
+    () => initialAiEnabled && initialDock.aiPanelSelected && hasDockTab(initialDock, "ai"),
+  );
   // Nœud hôte stable du chat IA (même principe que le canvas 3D) : le
   // panneau est rendu en portail dedans et le nœud est déplacé tel quel
   // dans l'onglet IA quand il est au premier plan — changer d'onglet ou
@@ -264,10 +279,24 @@ export function App() {
     node.className = "flex flex-1 min-h-0 min-w-0";
     aiHostRef.current = node;
   }
+  // Migration locale : la disposition nettoyée au premier rendu (ancien
+  // onglet IA retiré sans sélection explicite) est réécrite telle quelle.
+  useEffect(() => { writeDockLayout(dockRef.current); }, []);
   const setAiEnabledPersisted = useCallback((enabled: boolean) => {
+    aiEnabledRef.current = enabled;
     setAiEnabled(enabled);
     writeAiEnabled(enabled);
-    if (!enabled) setAiPanelOpen(false);
+    if (!enabled) {
+      // Désactiver retire l'onglet IA et décoche le toggle panneau.
+      setAiPanelOpen(false);
+      const next = removeAiDockTab(dockRef.current);
+      dockRef.current = next;
+      setDock(next);
+      writeDockLayout(next);
+      return next;
+    }
+    // Activer seul n'affiche aucun onglet : le toggle panneau décide.
+    return dockRef.current;
   }, []);
   const [vrHelpOpen, setVrHelpOpen] = useState(false);
   // Vrai quand la fenêtre intégrée qui héberge l'éditeur n'a pas la
@@ -506,7 +535,7 @@ export function App() {
     setShowInspector(true);
     setShowBottom(true);
     setAiPanelOpen(false);
-    log("Disposition réinitialisée localement (tailles et onglets Unity par défaut). Les autres créateurs de la room ne sont pas affectés.");
+    log("Disposition réinitialisée localement (tailles et onglets Unity par défaut, aucun onglet IA : réaffiche-le via le menu IA si l'agent est activé). Les autres créateurs de la room ne sont pas affectés.");
   }, [log]);
   const setLayoutSizes = useCallback((partial: Partial<EditorLayout>) => {
     const merged = { ...layoutRef.current };
@@ -533,6 +562,11 @@ export function App() {
     else if (zone === "bottom") setShowBottom(true);
   }, []);
   const activateTab = useCallback((tab: DockTabId, opts?: { mobile?: boolean }) => {
+    // Onglet IA absent (agent désactivé ou toggle panneau inactif) :
+    // l'activer ne le crée jamais.
+    if (tab === "ai" && (!aiEnabledRef.current || !hasDockTab(dockRef.current, "ai"))) {
+      return dockRef.current;
+    }
     if (tab === "ai") setAiPanelOpen(true);
     const next = activateDockTab(dockRef.current, tab);
     dockRef.current = next;
@@ -547,6 +581,9 @@ export function App() {
     return next;
   }, [showDockZone, syncTabCompat]);
   const moveTab = useCallback((tab: DockTabId, zone: DockZoneId, index?: number) => {
+    if (tab === "ai" && (!aiEnabledRef.current || !hasDockTab(dockRef.current, "ai"))) {
+      return dockRef.current;
+    }
     if (tab === "ai") setAiPanelOpen(true);
     const next = moveDockTab(dockRef.current, tab, zone, index);
     dockRef.current = next;
@@ -558,24 +595,37 @@ export function App() {
     return next;
   }, [log, showDockZone, syncTabCompat]);
 
-  // Menu IA / WebMCP : ouvrir = amener l'onglet IA au premier plan là
-  // où il est docké (droite par défaut) ; fermer = revenir à un autre
-  // onglet de sa zone (Inspector de préférence), sans désactiver l'agent.
+  // Toggle « Afficher le panneau IA » du menu IA (et WebMCP aiPanel) :
+  // actif + agent activé = onglet IA placé en zone de droite (ou amené
+  // au premier plan là où il a été docké) ; inactif = onglet retiré,
+  // agent toujours activé, conversation conservée.
   const openAiPanel = useCallback((opts?: { mobile?: boolean }) => {
+    if (!aiEnabledRef.current) return dockRef.current;
     setAiPanelOpen(true);
-    return activateTab("ai", opts);
-  }, [activateTab]);
+    const next = showAiDockTab(dockRef.current);
+    dockRef.current = next;
+    setDock(next);
+    writeDockLayout(next);
+    const zone = dockZoneOf(next, "ai");
+    showDockZone(zone);
+    if (opts?.mobile) {
+      setMobilePanel(zone === "center" ? "none" : zone === "left" ? "hierarchy" : zone === "right" ? "inspector" : "bottom");
+    }
+    return next;
+  }, [showDockZone]);
   const closeAiPanel = useCallback(() => {
     setAiPanelOpen(false);
-    const zone = dockZoneOf(dockRef.current, "ai");
-    if (dockRef.current.active[zone] === "ai") {
-      const neighbor = dockRef.current.zones[zone].find((t) => t === "inspector")
-        ?? dockRef.current.zones[zone].find((t) => t !== "ai");
-      if (neighbor) activateTab(neighbor);
-    }
-  }, [activateTab]);
+    const wasForeground = hasDockTab(dockRef.current, "ai")
+      && dockRef.current.active[dockZoneOf(dockRef.current, "ai")] === "ai";
+    const next = removeAiDockTab(dockRef.current);
+    dockRef.current = next;
+    setDock(next);
+    writeDockLayout(next);
+    if (wasForeground) setMobilePanel("none");
+    return next;
+  }, []);
   // L'onglet IA est-il réellement au premier plan (zone visible incluse) ?
-  const aiForeground = aiEnabled && aiPanelOpen
+  const aiForeground = aiEnabled && aiPanelOpen && hasDockTab(dock, "ai")
     && dock.active[dockZoneOf(dock, "ai")] === "ai";
 
   // Drag pointeur (souris + tactile, sans molette ni clic milieu) :
@@ -1944,7 +1994,7 @@ export function App() {
     scene, selectedId, tool, snapOn, snapInc, playState, centerTab, bottomTab,
     showHierarchy, showInspector, showBottom, platform, blueprintId, prefabs,
     layout: effectiveLayout, setLayoutSizes, resetLayout,
-    dock, activateTab, moveTab, aiEnabled, aiPanelOpen: aiForeground, setAiEnabledPersisted, openAiPanel, closeAiPanel,
+    dock, activateTab, moveTab, aiEnabled, aiPanelOpen, aiForeground, setAiEnabledPersisted, openAiPanel, closeAiPanel,
     pseudo, playerColor, relayUrl, standalone, isOwner, roomCode, signalingMode,
     soloProjectName: soloProjectRef.current?.scene.name ?? null,
     players, micOn, voicePeers, logs, turnConfigured: Boolean(turnUrl.trim()),
@@ -2103,7 +2153,7 @@ export function App() {
         panelSizes: { ...a.layout, scope: "local-browser" },
         // Docking des onglets : même règle, strictement local.
         dockLayout: { ...a.dock, scope: "local-browser" },
-        ai: { enabled: a.aiEnabled, panelOpen: a.aiPanelOpen, scope: "local-browser" },
+        ai: { enabled: a.aiEnabled, panelOpen: a.aiPanelOpen, panelForeground: a.aiForeground, tabDocked: Object.values(a.dock.zones).flat().includes("ai"), scope: "local-browser" },
         platform: a.platform, blueprintId: a.blueprintId,
         isOwner: a.isOwner, standalone: a.standalone,
         undoDepth: a.undoDepth, redoDepth: a.redoDepth,
@@ -2119,7 +2169,7 @@ export function App() {
       // ---------- Lecture ----------
       {
         name: "get_editor_state",
-        description: "État complet de l'éditeur : projet/scène et son contexte (context solo = projet solo du workspace, context room = projet propre à la room rejointe, avec soloProjectName = projet solo mis de côté intact), nombre d'objets, sélection, outil actif, snap, Play/Pause, onglets, panneaux, leurs tailles locales (panelSizes) et le docking des onglets par zone (dockLayout left/center/right/bottom + onglet actif par zone ; l\u2019onglet IA est à droite par défaut avec l\u2019Inspector), scope local-browser : jamais synchronisés avec la room, plateforme VRChat, Blueprint ID du projet courant, propriétaire/invité, historique undo/redo, prefabs du projet courant et room (code, joueurs, micro).",
+        description: "État complet de l'éditeur : projet/scène et son contexte (context solo = projet solo du workspace, context room = projet propre à la room rejointe, avec soloProjectName = projet solo mis de côté intact), nombre d'objets, sélection, outil actif, snap, Play/Pause, onglets, panneaux, leurs tailles locales (panelSizes) et le docking des onglets par zone (dockLayout left/center/right/bottom + onglet actif par zone ; aucun onglet IA par défaut : il n\u2019apparaît, en zone de droite, que si l\u2019agent est activé et le toggle panneau du menu IA actif), scope local-browser : jamais synchronisés avec la room, plateforme VRChat, Blueprint ID du projet courant, propriétaire/invité, historique undo/redo, prefabs du projet courant et room (code, joueurs, micro).",
         inputSchema: schema({}),
         annotations: { readOnly: true },
         execute: () => toolOk({ state: editorState() }),
@@ -2909,15 +2959,15 @@ export function App() {
       },
       {
         name: "set_editor_view",
-        description: "Disposition de l'éditeur comme le menu Window et les onglets : vue centrale Scene/Game, onglet du bas (Project, Console, VRChat SDK, Room, Scripts), docking des onglets façon Unity (dockTab + dockZone left/center/right/bottom + dockIndex optionnel : déplace l'onglet dans la zone, comme le drag & drop ; dockTab seul = activer l'onglet là où il est docké), panneaux Hierarchy/Inspector/bas affichés ou masqués, tailles locales des zones (hierarchyWidth/inspectorWidth/bottomHeight/projectTreeWidth/scriptListWidth en px, mobilePanelHeight en % ; bornées, persistées dans ce navigateur uniquement, jamais synchronisées avec les autres créateurs d'une room), resetLayout pour revenir aux tailles et au docking par défaut (IA en onglet de la zone de droite), agent IA (aiEnabled/aiPanel : ouvrir amène l\u2019onglet IA au premier plan là où il est docké, menu IA, état local), plateforme VRChat PC/Quest, dossier Project, recherche Hierarchy, et ouverture d'un dialogue (Aide, Preferences, aide VR, New Project) ou de la documentation utilisateur (Help > Documentation, /docs dans un nouvel onglet).",
+        description: "Disposition de l'éditeur comme le menu Window et les onglets : vue centrale Scene/Game, onglet du bas (Project, Console, VRChat SDK, Room, Scripts), docking des onglets façon Unity (dockTab + dockZone left/center/right/bottom + dockIndex optionnel : déplace l'onglet dans la zone, comme le drag & drop ; dockTab seul = activer l'onglet là où il est docké), panneaux Hierarchy/Inspector/bas affichés ou masqués, tailles locales des zones (hierarchyWidth/inspectorWidth/bottomHeight/projectTreeWidth/scriptListWidth en px, mobilePanelHeight en % ; bornées, persistées dans ce navigateur uniquement, jamais synchronisées avec les autres créateurs d'une room), resetLayout pour revenir aux tailles et au docking par défaut (aucun onglet IA), agent IA (aiEnabled seul n\u2019affiche aucun onglet ; aiPanel=true, agent activé, place l\u2019onglet IA en zone de droite comme le toggle du menu IA, aiPanel=false le retire, état local), plateforme VRChat PC/Quest, dossier Project, recherche Hierarchy, et ouverture d'un dialogue (Aide, Preferences, aide VR, New Project) ou de la documentation utilisateur (Help > Documentation, /docs dans un nouvel onglet).",
         inputSchema: schema({
           centerTab: { type: "string", enum: ["scene", "game"], description: "Onglet central." },
           bottomTab: { type: "string", enum: ["project", "console", "vrcsdk", "room", "scripts"], description: "Onglet du panneau du bas." },
-          dockTab: { type: "string", enum: ["hierarchy", "scene", "game", "inspector", "ai", "project", "console", "vrcsdk", "room", "scripts"], description: "Onglet à activer (seul) ou à déplacer (avec dockZone), docking façon Unity, local à ce navigateur. ai = agent IA, en onglet de la zone de droite par défaut." },
+          dockTab: { type: "string", enum: ["hierarchy", "scene", "game", "inspector", "ai", "project", "console", "vrcsdk", "room", "scripts"], description: "Onglet à activer (seul) ou à déplacer (avec dockZone), docking façon Unity, local à ce navigateur. ai = agent IA, onglet absent par défaut : ne se déplace/s\u2019active que s\u2019il est déjà affiché (agent activé + toggle panneau du menu IA), sinon sans effet." },
           dockZone: { type: "string", enum: ["left", "center", "right", "bottom"], description: "Zone de dépôt de dockTab (gauche/centre/droite/bas)." },
           dockIndex: { type: "number", minimum: 0, maximum: 9, description: "Index d'insertion dans la zone (défaut : fin de zone)." },
-          aiEnabled: { type: "boolean", description: "Agent IA activé (menu IA) : false = panneau fermé, aucun appel LanguageModel ni Gemini. État local à ce navigateur." },
-          aiPanel: { type: "boolean", description: "Ouvrir (true : amène l'onglet IA au premier plan) ou fermer (false : revient à un autre onglet de sa zone) le panneau de chat IA (sans effet si l'agent est désactivé, sauf activation simultanée)." },
+          aiEnabled: { type: "boolean", description: "Agent IA activé (menu IA) : true seul n'affiche aucun onglet ; false = onglet IA retiré, aucun appel LanguageModel ni Gemini. État local à ce navigateur." },
+          aiPanel: { type: "boolean", description: "Toggle panneau IA du menu IA : true (agent activé, ou activation simultanée) place l'onglet IA en zone de droite au premier plan ; false retire l'onglet (agent toujours activé). Sans effet si l'agent est désactivé." },
           showHierarchy: { type: "boolean", description: "Panneau Hierarchy visible." },
           showInspector: { type: "boolean", description: "Panneau Inspector visible." },
           showBottom: { type: "boolean", description: "Panneau du bas visible." },
@@ -2927,7 +2977,7 @@ export function App() {
           projectTreeWidth: { type: "number", minimum: EDITOR_LAYOUT_LIMITS.projectTreeWidth.min, maximum: EDITOR_LAYOUT_LIMITS.projectTreeWidth.max, description: "Largeur locale de l'arbre de dossiers Project (px)." },
           scriptListWidth: { type: "number", minimum: EDITOR_LAYOUT_LIMITS.scriptListWidth.min, maximum: EDITOR_LAYOUT_LIMITS.scriptListWidth.max, description: "Largeur locale de la liste des scripts (px)." },
           mobilePanelHeight: { type: "number", minimum: EDITOR_LAYOUT_LIMITS.mobilePanelHeight.min, maximum: EDITOR_LAYOUT_LIMITS.mobilePanelHeight.max, description: "Hauteur locale du panneau mobile (% de l'écran)." },
-          resetLayout: { type: "boolean", description: "true = réinitialiser tailles locales et docking des onglets aux valeurs Unity par défaut." },
+          resetLayout: { type: "boolean", description: "true = réinitialiser tailles locales et docking des onglets aux valeurs Unity par défaut (aucun onglet IA, toggle panneau décoché)." },
           platform: { type: "string", enum: ["pc", "quest"], description: "Plateforme cible VRChat (onglet SDK)." },
           projectFolder: { type: "string", enum: ["Assets", "Scenes", "Materials", "Prefabs", "Scripts", "Packages", "VRChat SDK - Worlds", "SDK Prefabs"], description: "Dossier affiché dans Project (SDK Prefabs = Packages > VRChat SDK - Worlds > Prefabs, prefabs officiels du SDK)." },
           hierarchySearch: { type: "string", description: "Recherche dans la Hierarchy (chaîne vide pour effacer)." },
@@ -2940,22 +2990,27 @@ export function App() {
           const platform = asEnum(args, "platform", ["pc", "quest"] as const);
           const projectFolder = asEnum(args, "projectFolder", ["Assets", "Scenes", "Materials", "Prefabs", "Scripts", "Packages", "VRChat SDK - Worlds", "SDK Prefabs"] as const);
           const dialog = asEnum(args, "dialog", ["none", "help", "settings", "vrHelp", "newProject", "documentation"] as const);
-          if (centerTab) a.activateTab(centerTab);
-          if (bottomTab) a.activateTab(bottomTab);
           const aiEnabledArg = asBool(args, "aiEnabled");
-          if (aiEnabledArg !== undefined) {
-            a.setAiEnabledPersisted(aiEnabledArg);
-            if (!aiEnabledArg) a.closeAiPanel();
-          }
           const aiPanelArg = asBool(args, "aiPanel");
-          if (aiPanelArg !== undefined) {
-            if (aiPanelArg && (aiEnabledArg ?? a.aiEnabled)) a.openAiPanel();
-            else if (!aiPanelArg) a.closeAiPanel();
-          }
           const dockTab = asEnum(args, "dockTab", ["hierarchy", "scene", "game", "inspector", "ai", "project", "console", "vrcsdk", "room", "scripts"] as const);
           const dockZone = asEnum(args, "dockZone", ["left", "center", "right", "bottom"] as const);
           const dockIndex = asNum(args, "dockIndex");
           let dockLayout = a.dock;
+          let panelSizes = a.layout;
+          // Reset d'abord (aucun onglet IA), puis activation/toggle panneau,
+          // puis docking : chaque étape voit l'état de la précédente.
+          if (asBool(args, "resetLayout")) {
+            a.resetLayout();
+            panelSizes = { ...DEFAULT_EDITOR_LAYOUT };
+            dockLayout = structuredClone(DEFAULT_DOCK_LAYOUT);
+          }
+          if (centerTab) dockLayout = a.activateTab(centerTab);
+          if (bottomTab) dockLayout = a.activateTab(bottomTab);
+          if (aiEnabledArg !== undefined) dockLayout = a.setAiEnabledPersisted(aiEnabledArg);
+          if (aiPanelArg !== undefined) {
+            if (aiPanelArg && (aiEnabledArg ?? a.aiEnabled)) dockLayout = a.openAiPanel();
+            else if (!aiPanelArg) dockLayout = a.closeAiPanel();
+          }
           if (dockTab && dockZone) dockLayout = a.moveTab(dockTab, dockZone, dockIndex);
           else if (dockTab) dockLayout = a.activateTab(dockTab);
           if (platform) a.setPlatform(platform);
@@ -2973,12 +3028,6 @@ export function App() {
               const value = asNum(args, key);
               if (value !== undefined) layoutPartial[key] = value;
             });
-          let panelSizes = a.layout;
-          if (asBool(args, "resetLayout")) {
-            a.resetLayout();
-            panelSizes = { ...DEFAULT_EDITOR_LAYOUT };
-            dockLayout = structuredClone(DEFAULT_DOCK_LAYOUT);
-          }
           if (Object.keys(layoutPartial).length) panelSizes = a.setLayoutSizes(layoutPartial);
           const hierarchySearch = asString(args, "hierarchySearch");
           if (hierarchySearch !== undefined) a.setHierSearch(hierarchySearch);
@@ -2996,7 +3045,8 @@ export function App() {
               dockLayout: { ...dockLayout, scope: "local-browser" },
               ai: {
                 enabled: aiEnabledArg ?? a.aiEnabled,
-                panelOpen: aiPanelArg !== undefined ? aiPanelArg && (aiEnabledArg ?? a.aiEnabled) : a.aiPanelOpen,
+                panelOpen: (aiEnabledArg ?? a.aiEnabled)
+                  && Object.values(dockLayout.zones).flat().includes("ai"),
                 scope: "local-browser",
               },
             },
@@ -3492,35 +3542,39 @@ export function App() {
       { label: "Room & Vocal", action: () => activateTab("room", { mobile: true }) },
       { label: "Popup de démarrage (créer / rejoindre une room)", disabled: Boolean(roomCode), action: () => reopenWelcome() },
       { label: "Console", action: () => activateTab("console", { mobile: true }) },
-      { label: "Agent IA (onglet)", action: () => activateTab("ai", { mobile: true }) },
       { label: "Ouvrir dans VSCode (scripts du projet)", action: () => { openVsCode(); } },
       { label: "Entrer en VR (WebXR)", action: () => void enterVR() },
     ],
     IA: [
       {
-        label: aiEnabled ? "Agent IA activé" : "Activer l'agent IA",
+        label: aiEnabled ? "Désactiver l'agent IA" : "Activer l'agent IA",
         checked: aiEnabled,
         action: () => {
           if (aiEnabled) {
             setAiEnabledPersisted(false);
-            closeAiPanel();
-            log("Agent IA désactivé : onglet IA fermé, aucun appel LanguageModel ni Gemini, aucun téléchargement de modèle.");
+            log("Agent IA désactivé : onglet IA retiré, aucun appel LanguageModel ni Gemini, aucun téléchargement de modèle.");
           } else {
             setAiEnabledPersisted(true);
-            openAiPanel({ mobile: true });
-            log("Agent IA activé : onglet IA au premier plan (zone de droite par défaut). IA locale de Chrome (LanguageModel) en priorité, repli Gemini via le serveur si elle est indisponible.");
+            log("Agent IA activé, sans onglet affiché : coche « Afficher le panneau IA » dans ce menu pour le placer en zone de droite. IA locale de Chrome (LanguageModel) en priorité, repli Gemini via le serveur si elle est indisponible.");
           }
         },
       },
+      { sep: true, label: "" },
       {
-        label: "Ouvrir l'onglet IA",
+        // UN seul toggle afficher/masquer, coché quand le panneau est
+        // affiché ; grisé tant que l'agent est désactivé.
+        label: "Afficher le panneau IA",
+        checked: aiPanelOpen,
         disabled: !aiEnabled,
-        action: () => openAiPanel({ mobile: true }),
-      },
-      {
-        label: "Fermer l'onglet IA",
-        disabled: !aiForeground,
-        action: () => closeAiPanel(),
+        action: () => {
+          if (aiPanelOpen) {
+            closeAiPanel();
+            log("Panneau IA masqué : onglet IA retiré (l'agent reste activé, conversation conservée).");
+          } else {
+            openAiPanel({ mobile: true });
+            log("Panneau IA affiché : onglet IA en zone de droite, déplaçable de zone en zone.");
+          }
+        },
       },
     ],
     Help: [
@@ -4288,36 +4342,9 @@ export function App() {
                     );
                   })(
       );
-      case "ai": return !aiEnabled ? (
-        <div key="ai-off" className="flex-1 min-h-0 overflow-y-auto p-4 flex flex-col items-start gap-3">
-          <p className="text-[12.5px] text-[var(--dim)] leading-relaxed">
-            L'agent IA est <strong className="text-[var(--text)]">désactivé</strong> : aucun appel
-            à l'IA locale de Chrome ni à Gemini, aucun téléchargement de modèle.
-            Son panneau vit ici, en onglet de la zone de droite par défaut
-            (avec l'Inspector) — déplaçable ensuite de zone en zone comme les autres onglets.
-          </p>
-          <button
-            type="button"
-            className="btn btn-accent"
-            onClick={() => { setAiEnabledPersisted(true); openAiPanel(); }}
-          >
-            Activer l'agent IA
-          </button>
-          <p className="text-[11.5px] text-[var(--dim)]">
-            Activable et désactivable à tout moment depuis le menu IA de la barre de menus.
-            État strictement local à ton navigateur, jamais synchronisé avec la room.
-          </p>
-        </div>
-      ) : !aiPanelOpen ? (
-        <div key="ai-closed" className="flex-1 min-h-0 overflow-y-auto p-4 flex flex-col items-start gap-3">
-          <p className="text-[12.5px] text-[var(--dim)] leading-relaxed">
-            Le panneau IA est fermé (l'agent reste activé, ta conversation est conservée).
-          </p>
-          <button type="button" className="btn btn-accent" onClick={() => openAiPanel()}>
-            Ouvrir le panneau IA
-          </button>
-        </div>
-      ) : (
+      case "ai": return (
+        // Cet onglet n'existe que si l'agent est activé ET le toggle
+        // « Afficher le panneau IA » du menu IA est actif.
         <div key="ai-host" ref={attachAiHost} className="flex flex-1 min-h-0 min-w-0" />
       );
       case "room": return (
@@ -5063,10 +5090,10 @@ export function App() {
       )}
 
       {/* Agent IA : rendu en portail dans son hôte stable, affiché dans
-          l'onglet IA (zone de droite par défaut) quand il est au premier
-          plan ; monté tant que l'agent est activé, même onglet masqué,
-          pour conserver conversation et streaming. Désactivé = démonté,
-          aucun appel. */}
+          l'onglet IA quand le toggle du menu IA est actif (placé alors
+          en zone de droite) ; monté tant que l'agent est activé, même
+          panneau masqué, pour conserver conversation et streaming.
+          Désactivé = démonté, aucun appel, aucun onglet. */}
       {aiEnabled && aiHost && createPortal(
         <AiPanel
           tools={webMcpTools.map((t) => wrapTool(t, () => setEntered(true)))}
@@ -5113,7 +5140,7 @@ export function App() {
                 ["Bord focalisé + flèches", "Redimensionner au clavier (Maj = pas plus grand, Origine = taille par défaut)"],
                 ["Glisser un onglet", "Déplacer Hierarchy/Scene/Game/Inspector/IA/Project/Console/VRChat SDK/Room/Scripts dans une autre zone (gauche/centre/droite/bas) ou réordonner dans la zone — souris ou tactile"],
                 ["Onglet focalisé + Alt+flèches", "Alt+←/→ réordonner dans la zone, Alt+↑/↓ déplacer vers la zone précédente/suivante"],
-                ["Menu IA", "Activer/désactiver l'agent IA (état local à ton navigateur ; désactivé = aucun appel) : son panneau est un onglet, en zone de droite par défaut avec l'Inspector, déplaçable comme les autres ; IA locale de Chrome en priorité, sinon Gemini via le serveur, actions sur l'éditeur avec confirmation pour les actions sensibles"],
+                ["Menu IA", "Activer/désactiver l'agent IA (état local ; désactivé = aucun appel, aucun onglet) et toggle « Afficher le panneau IA » : aucun onglet IA par défaut, il ne se place en zone de droite que si l'agent est activé et le toggle coché, déplaçable ensuite comme les autres ; IA locale de Chrome en priorité, sinon Gemini via le serveur"],
               ].map(([k, v]) => (
                 <div key={k} className="contents">
                   <span className="mono text-[var(--cyan)]">{k}</span>
@@ -5127,7 +5154,7 @@ export function App() {
               En room, redimensionner ou déplacer tes onglets ne change jamais l'écran des autres
               créateurs — la disposition ne fait partie ni du projet de la room ni de la
               synchronisation multi. Window &gt; Réinitialiser la disposition (locale) remet tout
-              par défaut (l'onglet IA revient alors en zone de droite, avec l'Inspector).
+              par défaut, sans onglet IA (réaffiche-le via le toggle du menu IA si l'agent est activé).
               Chaque contenu d'onglet est responsive : si la largeur de sa zone ne suffit plus
               pour son contenu horizontal, il passe en mode vertical (empilé) au lieu de
               déborder — Project et Scripts mettent leur arbre/liste au-dessus, VRChat SDK

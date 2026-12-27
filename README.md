@@ -59,7 +59,9 @@ Version de référence, celle supportée par VRChat via le Creator Companion
   (docking façon Unity, drag & drop souris/tactile ou Alt+flèches au
   clavier), même règle strictement locale.
 - **Agent IA intégré** (menu **IA** de la topbar, activable/désactivable,
-  état local à chaque navigateur ; désactivé = aucun appel) : priorité à
+  état local à chaque navigateur ; désactivé = aucun appel ; **aucun
+  onglet IA par défaut** : l'activation seule n'affiche rien, le toggle
+  « Afficher le panneau IA » le place alors en zone de droite) : priorité à
   l'API `LanguageModel` de Chrome (modèle local téléchargé au premier
   appel, progression affichée), sinon repli **Gemini** en streaming via
   la route serveur `POST /ai/chat` (modèles `gemini-4-hydrogen`, puis

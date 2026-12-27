@@ -4,9 +4,10 @@ L'éditeur embarque un **agent IA** que tu actives ou désactives depuis le menu
 
 ## Activer, désactiver
 
-- **IA > Activer l'agent IA** : le panneau de chat s'ouvre dans son **onglet IA, en zone de droite par défaut** (avec l'Inspector). Cet onglet se déplace ensuite de zone en zone en drag & drop comme les autres ; **Window > Réinitialiser la disposition (locale)** le remet à droite. Changer d'onglet ne perd ni la conversation ni une réponse en cours.
-- **IA > Ouvrir / Fermer l'onglet IA** : amène l'onglet IA au premier plan là où il est docké, ou revient à un autre onglet de sa zone (l'agent reste activé).
-- **IA > Agent IA activé** (recliquer) : l'agent est **désactivé** — onglet fermé, **aucun appel** à l'IA locale ni à Gemini, **aucun téléchargement** de modèle. Réactivation immédiate depuis le même menu.
+- **Aucun onglet IA par défaut** : ni au premier lancement, ni après **Window > Réinitialiser la disposition (locale)**, ni dans une ancienne disposition retrouvée au rechargement.
+- **IA > Activer l'agent IA** : active l'agent, **sans afficher aucun onglet**. L'activation seule ne place pas le panneau.
+- **IA > Afficher le panneau IA** (un seul toggle, coché quand le panneau est affiché ; grisé tant que l'agent est désactivé) : coché, le panneau se place en **onglet de la zone de droite** (avec l'Inspector), déplaçable ensuite de zone en zone en drag & drop comme les autres ; décoché, l'onglet est **retiré** (l'agent reste activé, la conversation est conservée). Changer d'onglet ne perd ni la conversation ni une réponse en cours.
+- **IA > Désactiver l'agent IA** : l'agent est **désactivé** — onglet IA retiré, toggle panneau décoché, **aucun appel** à l'IA locale ni à Gemini, **aucun téléchargement** de modèle. Réactivation immédiate depuis le même menu (puis recoche le toggle panneau pour réafficher l'onglet, replacé à droite).
 - L'état activé/désactivé est **strictement local** à ton navigateur : il n'est jamais synchronisé avec les autres créateurs d'une room, et chacun décide pour soi.
 - Pendant une réponse, le bouton **Stop** arrête le streaming.
 
