@@ -98,7 +98,7 @@ La compilation Udon finale se valide dans Unity : lis l'erreur du SDK, corrige l
 ## WebMCP
 
 **« WebMCP indisponible dans ce navigateur… »**
-Ton navigateur n'expose pas l'API WebMCP (expérimentale). L'édition manuelle fonctionne normalement ; la liste des 65 outils reste visible dans **Help > Outils WebMCP**. Pour piloter l'éditeur par un agent, utilise un navigateur compatible WebMCP (par exemple Chrome avec le flag WebMCP).
+Ton navigateur n'expose pas l'API WebMCP (expérimentale). L'édition manuelle fonctionne normalement ; la liste des 66 outils reste visible dans **Help > Outils WebMCP**. Pour piloter l'éditeur par un agent, utilise un navigateur compatible WebMCP (par exemple Chrome avec le flag WebMCP).
 
 **Un outil consequential est refusé par mon client.**
 C'est la protection prévue : suppression, nouveau projet, export, room, micro, VR demandent une confirmation explicite côté client/agent. Confirme l'appel si c'est bien ce que tu veux.

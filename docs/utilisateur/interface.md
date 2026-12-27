@@ -8,7 +8,7 @@ L'éditeur reprend la disposition par défaut d'Unity. De haut en bas, de gauche
 - **Panneau du bas** : onglets Project, Console, VRChat SDK, Room & Vocal, Scripts.
 - **Barre de statut** en bas : sélection courante, nombre de GameObjects, version de référence Unity / SDK, état multi, et le lien **Aide / raccourcis**.
 
-Sur mobile, les panneaux Hierarchy, Inspector et Project s'ouvrent en feuilles par-dessus la vue 3D, depuis les boutons de la barre de statut. Le menu **Window** permet d'afficher ou masquer chaque panneau, et d'ouvrir directement le panneau VRChat SDK, Room & Vocal ou la Console.
+Sur mobile, les panneaux Hierarchy, Inspector et Project s'ouvrent en feuilles par-dessus la vue 3D, depuis les boutons de la barre de statut. Le menu **Window** permet d'afficher ou masquer chaque panneau, d'ouvrir directement le panneau VRChat SDK, Room & Vocal ou la Console, et d'**ouvrir le clone de VS Code** avec les scripts du projet (auto-hébergé ; voir [Scripts](scripts.md)).
 
 ## Les menus
 
@@ -100,7 +100,7 @@ Les champs numériques acceptent la virgule décimale (`1,5`) et se valident ave
 - **Console** : les messages de l'éditeur (log, warning, error), filtrables par type, avec bouton Clear. C'est là que les erreurs détaillées s'affichent, en français.
 - **VRChat SDK** : le Control Panel façon SDK — plateforme cible PC / Quest, Build & Test, Build & Publish (guidé), Blueprint ID, validations VRChat et budgets de performance. Voir [Exporter vers VRChat](export-vrchat.md).
 - **Room & Vocal** : créer une room (choix du projet de la room : copie du solo ou nouveau projet) / rejoindre une room (charge son projet, solo restauré à la sortie — 1 projet par room), code à partager, joueurs présents, micro, réglages relais / TURN. Le contexte courant (Projet · Solo / Room CODE) est affiché dans la barre de menus et la barre de statut.
-- **Scripts** : créer, éditer, attacher et compiler tes scripts TypeScript et Udon#. Voir [Scripts](scripts.md).
+- **Scripts** : créer, éditer (coloration syntaxique TypeScript et Udon#), attacher et compiler tes scripts, ou les ouvrir dans le clone de VS Code (Monaco) avec retour automatique des modifications. Voir [Scripts](scripts.md).
 
 ## Play, Pause, Step
 

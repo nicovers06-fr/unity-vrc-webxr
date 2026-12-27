@@ -14,6 +14,15 @@
 //                       propriétaire local
 //   WS   /relay         le relais WebSocket de signalisation WebRTC
 //                       (même logique partagée que server/websocket-relay/)
+//   GET  /vscode        clone de VS Code (vscode/index.html, exporté de
+//                       l'espace Muse « Clone de VS Code » : Monaco +
+//                       IndexedDB), même origine que l'éditeur. Le
+//                       bouton « Ouvrir dans VSCode » l'ouvre avec les
+//                       scripts du projet courant (session localStorage
+//                       référencée par un id opaque, jamais les scripts
+//                       dans l'URL) et les modifications reviennent dans
+//                       l'éditeur. /vscode redirige vers /vscode/ en
+//                       conservant la query (?session=…).
 //   GET  /docs          documentation utilisateur (docs/utilisateur/*.md,
 //                       rendue en HTML, navigation incluse ; /docs/<page>
 //                       pour chaque page, /docs/<page>.md pour le Markdown
@@ -98,6 +107,8 @@ const DIST_DIR = path.join(rootDir, 'client', 'dist');
 // Documentation utilisateur publique uniquement. docs/specs et docs/adr
 // (repo seulement) ne sont référencés nulle part dans ce serveur.
 const DOCS_DIR = path.join(rootDir, 'docs', 'utilisateur');
+// Clone de VS Code (Monaco) : fichier unique exporté, servi sur /vscode.
+const VSCODE_INDEX = path.join(rootDir, 'vscode', 'index.html');
 const startedAt = Date.now();
 
 const PEER_TTL_MS = 20_000;
@@ -480,6 +491,7 @@ const server = http.createServer((req, res) => {
       ok: true, service: 'unity-vrc-webxr-standalone', front: frontBuilt(),
       database: dbStatus, ...(dbStatus === 'ok' ? {} : { databaseError: dbError }),
       docs: docsAvailable(DOCS_DIR),
+      vscode: fs.existsSync(VSCODE_INDEX),
       relay: relay.stats(), uptimeSec: Math.floor((Date.now() - startedAt) / 1000),
     }));
   }
@@ -522,6 +534,25 @@ const server = http.createServer((req, res) => {
     return;
   }
 
+  // Clone de VS Code : /vscode -> /vscode/ (query ?session=… conservée),
+  // puis le fichier unique du clone. Aucun autre fichier de vscode/
+  // n'est servi (le README du dossier reste dans le repo).
+  if (pathname === '/vscode' && (req.method === 'GET' || req.method === 'HEAD')) {
+    res.writeHead(302, { location: `/vscode/${url.search}` });
+    return res.end();
+  }
+  if ((pathname === '/vscode/' || pathname === '/vscode/index.html')
+    && (req.method === 'GET' || req.method === 'HEAD')) {
+    if (!fs.existsSync(VSCODE_INDEX)) {
+      res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
+      return res.end(req.method === 'HEAD' ? undefined
+        : 'Clone VS Code absent de ce déploiement (vscode/index.html manquant).\n');
+    }
+    res.writeHead(200, { 'content-type': MIME['.html'], 'cache-control': 'no-cache' });
+    if (req.method === 'HEAD') return res.end();
+    return fs.createReadStream(VSCODE_INDEX).pipe(res);
+  }
+
   // Documentation utilisateur publique : /docs + pages en liste blanche.
   if (serveDocs(req, res, pathname, DOCS_DIR)) return;
 
@@ -557,6 +588,7 @@ server.listen(PORT, HOST, () => {
   console.log('[standalone]   back   : POST /actions (rooms, signalisation intégrée, workspace local) — PostgreSQL via DATABASE_URL');
   console.log(`[standalone]   relais : ws://${HOST}:${PORT}/relay (signalisation WebRTC, même port)`);
   console.log(`[standalone]   docs   : http://${HOST}:${PORT}/docs (documentation utilisateur${docsAvailable(DOCS_DIR) ? '' : ' — docs/utilisateur absent, /docs répondra 404'} ; specs/ADR du repo jamais servis)`);
+  console.log(`[standalone]   vscode : http://${HOST}:${PORT}/vscode/ (clone de VS Code Monaco, scripts du projet via le bouton « Ouvrir dans VSCode »${fs.existsSync(VSCODE_INDEX) ? '' : ' — vscode/index.html absent, /vscode répondra 404'})`);
   console.log(`[standalone]   santé  : http://${HOST}:${PORT}/health`);
   console.log('[standalone]   propriétaire = accès loopback direct (sans reverse-proxy) ; tout visiteur distant est invité, sans accès aux préférences/TURN.');
 });

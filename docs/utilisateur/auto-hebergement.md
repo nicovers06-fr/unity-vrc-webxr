@@ -49,7 +49,7 @@ node server/standalone.mjs
 # équivalent : npm start / bun run start
 ```
 
-Puis ouvre `http://127.0.0.1:18765/` (éditeur) et `http://127.0.0.1:18765/docs` (documentation). Au démarrage, les migrations PostgreSQL en attente sont appliquées automatiquement ; `node server/migrate.mjs` les applique seules (utile en CI avant un déploiement), et `--dry-run` valide la configuration sans se connecter.
+Puis ouvre `http://127.0.0.1:18765/` (éditeur), `http://127.0.0.1:18765/docs` (documentation) et `http://127.0.0.1:18765/vscode/` (clone de VS Code Monaco, ouvert avec les scripts du projet depuis le bouton « Ouvrir dans VSCode » de l'onglet Scripts). Au démarrage, les migrations PostgreSQL en attente sont appliquées automatiquement ; `node server/migrate.mjs` les applique seules (utile en CI avant un déploiement), et `--dry-run` valide la configuration sans se connecter.
 
 Sur une plateforme d'hébergement qui impose l'IP et le port d'écoute par l'environnement (par exemple alwaysdata avec un site Node.js), ces valeurs ont priorité sur celles du `.env` : la commande de démarrage reste `node server/standalone.mjs`, dans le dossier du bundle déployé.
 

@@ -12,12 +12,25 @@ Les scripts vivent dans la scène : ils sont sauvegardés avec le projet, annula
 1. Ouvre l'onglet **Scripts** en bas de l'éditeur.
 2. Clique sur **+ TypeScript** ou **+ Udon#** : un script est créé depuis un template `Interact` fonctionnel (compteur d'interactions, objet activé/désactivé en alternance).
 3. Renomme-le dans le champ en haut de l'éditeur de script (le nom de la classe dans la source suit automatiquement). Le nom ne garde que lettres, chiffres et `_` ; un nom commençant par un chiffre est préfixé `Script`.
-4. Écris ton code dans la zone d'édition (numéros de ligne à gauche, Tabulation insère deux espaces).
+4. Écris ton code dans la zone d'édition : **coloration syntaxique** adaptée au langage du script (`.ts` ou `.cs` — mots-clés, types Unity/VRChat, méthodes, chaînes, nombres, commentaires, `@UdonSynced` / `[UdonSynced]` en orange), numéros de ligne à gauche (en rouge sur les lignes en erreur), ligne courante surlignée. Tabulation insère deux espaces ou indente les lignes sélectionnées, Maj+Tabulation désindente, et Entrée conserve l'indentation (avec un niveau de plus après `{`). L'aperçu **Voir le C# généré** est coloré lui aussi, en grammaire Udon#.
 5. **Attache le script à un objet** : menu « Attacher à » en haut du panneau, ou depuis l'Inspector de l'objet (section Udon Behaviour). L'attachement active automatiquement le composant Udon Behaviour de l'objet. Un même script peut être attaché à plusieurs objets ; **Détacher** le retire partout.
 6. Vérifie les erreurs : elles s'affichent en français, avec le numéro de ligne, au-dessus du code, et aussi dans les validations de l'onglet VRChat SDK. Le bouton **Voir le C# généré** (TypeScript) montre exactement le `.cs` qui partira dans le zip ; pour l'Udon# direct, le bouton **Validation** montre le résultat des contrôles.
 7. À l'export, chaque script valide devient `Assets/Scripts/<Nom>.cs` (+ son `.meta`), et l'Udon Behaviour des objets attachés référence ce programme.
 
 > Un script en erreur n'est **jamais** exporté en C# faux : le zip contient alors sa source (`.source.txt`) et un rapport `ERREURS.txt` expliquant quoi corriger. Corrige dans l'éditeur, puis réexporte.
+
+## Ouvrir dans VSCode (Monaco)
+
+Le bouton **Ouvrir dans VSCode** (onglet Scripts, ou menu Window) ouvre le **clone de VS Code** de l'éditeur — Monaco, le moteur de VS Code — dans un nouvel onglet, avec **tous les scripts du projet courant** (projet solo ou projet de la room, selon le contexte) dans le dossier `Assets/Scripts/` de son arborescence : coloration et IntelliSense TypeScript, coloration C# pour l'Udon#.
+
+L'aller-retour est automatique : toute modification dans `Assets/Scripts/` du clone revient dans l'éditeur — édition de la source (même sans enregistrer dans le clone), création d'un fichier (nouveau script), renommage (script et classe renommés, attachements aux objets conservés), suppression (script retiré et détaché, annulable par Ctrl+Z). Si l'éditeur est fermé ou dans un autre contexte pendant que tu édites dans le clone, les modifications sont conservées et appliquées au retour dans le bon contexte : rien n'est perdu, et un script n'est jamais appliqué au mauvais projet. Si tu édites le même script des deux côtés en même temps, le dernier écrivain gagne ; garde un seul onglet clone par projet.
+
+Deux conditions, dites honnêtement :
+
+- Le clone est servi sur `/vscode` par le **serveur auto-hébergé** (production ou ton instance), même origine que l'éditeur. Dans l'espace Muse hébergé, cette route n'existe pas : le bouton affiche l'explication au lieu d'ouvrir un lien mort, et l'onglet Scripts reste ton éditeur (avec coloration syntaxique).
+- Monaco est chargé depuis le CDN jsDelivr, comme dans l'espace « Clone de VS Code » d'origine : il faut un accès internet pour l'éditeur du clone.
+
+Les noms de fichiers dans le clone suivent la règle des scripts (lettres, chiffres, `_`) et seuls les fichiers directs de `Assets/Scripts/` en `.ts` / `.cs` sont synchronisés.
 
 ## TypeScript : le sous-ensemble converti
 

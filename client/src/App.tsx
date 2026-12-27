@@ -6,7 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import {
   Box, Camera, Check, ChevronDown, ChevronRight, Circle, Copy, Download, Eye, EyeOff,
   File, Flag, Folder, Hand, Headset, Lightbulb, Magnet, Mic, MicOff, MoreVertical, Move,
-  Minus, Pause, Play, Plus, RotateCw, Save, Scale, Search, Settings, StepForward, Trash2,
+  Minus, Pause, Play, Plus, RotateCw, Save, Scale, Search, Settings, SquareCode, StepForward, Trash2,
   Undo2, Redo2, Upload, Users, Volume2, X,
 } from "lucide-react";
 import { Editor3D, VR_CONTROL_LINES, xrBlockedByPermissionsPolicy, type Presence, type ToolMode } from "./Editor3D";
@@ -24,6 +24,11 @@ import { RoomNetwork, type DataMessage, type PeerInfo } from "./network";
 import { applyProjectOps, diffProject } from "./projectSync";
 import { registerWebMcpTools, toolOk, wrapTool, type WebMcpStatus, type WebMcpTool } from "./webmcp";
 import { CS_TEMPLATE, TS_TEMPLATE, cleanScriptName, compileScript, type ScriptAsset, type ScriptLanguage } from "./udon";
+import { HighlightedCode, ScriptEditor } from "./ScriptEditor";
+import {
+  VSCODE_CHANNEL, readVsCodeSessions, reconcileVsCodeScripts, scriptToVsCodeFile,
+  vscodeContextKey, writeVsCodeSession, type VsCodeSession,
+} from "./vscodeSync";
 import { api } from "./api";
 import { FIELDS } from "./fields";
 
@@ -292,6 +297,12 @@ export function App() {
   // projet solo n'est synchronisé avec personne.
   const lastSyncedProjectRef = useRef<ProjectSnapshot | null>(null);
   const fetchingProjectRef = useRef(false);
+  // Clone VS Code (/vscode) : dernière session ouverte depuis cet onglet,
+  // cadence des entrées undo de synchronisation, et sessions d'un autre
+  // contexte déjà signalées (évite de répéter l'avertissement).
+  const lastVsCodeSessionRef = useRef<string | null>(null);
+  const vscodeUndoAtRef = useRef(0);
+  const vscodeMismatchNoticeRef = useRef<Set<string>>(new Set());
 
   sceneRef.current = scene;
   selectedRef.current = selectedId;
@@ -1444,6 +1455,167 @@ export function App() {
     return true;
   }, [updateObject, log]);
 
+  // ---- Clone VS Code (/vscode) : scripts du projet dans Monaco ----
+  // Le clone exporté (vscode/index.html) est servi par le standalone sur
+  // /vscode, même origine. « Ouvrir dans VSCode » y envoie tous les
+  // scripts du projet courant (solo ou room) via une session
+  // localStorage référencée par un id opaque dans l'URL (jamais les
+  // scripts ni le code de room dans l'URL) ; le clone renvoie ses
+  // modifications par la même session + BroadcastChannel, réconciliées
+  // ici. Dans l'espace Muse hébergé, pas de /vscode même origine :
+  // message clair, aucun lien mort. Protocole : client/src/vscodeSync.ts.
+  const applyVsCodeSession = useCallback((session: VsCodeSession) => {
+    const currentKey = vscodeContextKey(roomCodeRef.current, sceneRef.current.name);
+    if (session.contextKey !== currentKey) return null;
+    const current = sceneRef.current.scripts ?? [];
+    const result = reconcileVsCodeScripts(current, session.scripts);
+    const removedIds = new Set(
+      current.filter((sc) => !result.scripts.some((next) => next.id === sc.id)).map((sc) => sc.id),
+    );
+    const touched = result.changed.length + result.added.length + result.removed.length;
+    if (touched > 0) {
+      const now = Date.now();
+      const structural = result.added.length > 0 || result.removed.length > 0;
+      // Une entrée undo par rafale de frappe dans le clone, pas par scan.
+      const undo = structural || now - vscodeUndoAtRef.current > 15_000;
+      if (undo) vscodeUndoAtRef.current = now;
+      mutate((sc) => ({
+        ...sc,
+        scripts: result.scripts,
+        objects: removedIds.size
+          ? sc.objects.map((o) => (o.scriptId && removedIds.has(o.scriptId) ? { ...o, scriptId: null } : o))
+          : sc.objects,
+      }), undo);
+      if (structural || undo) {
+        const parts = [
+          result.changed.length ? `modifié(s) : ${result.changed.join(", ")}` : "",
+          result.added.length ? `créé(s) : ${result.added.join(", ")}` : "",
+          result.removed.length ? `supprimé(s) : ${result.removed.join(", ")}` : "",
+        ].filter(Boolean).join(" · ");
+        setNotice(`Scripts synchronisés depuis VSCode — ${parts}.`);
+        log(`Scripts synchronisés depuis le clone VS Code (${session.contextLabel}) — ${parts}.`);
+      }
+    }
+    // Session marquée appliquée (scripts normalisés) : le clone ne la
+    // renverra pas, et une réouverture ne la réappliquera pas.
+    writeVsCodeSession({
+      ...session,
+      scripts: result.scripts.map(scriptToVsCodeFile),
+      dirty: false,
+      updatedAt: Date.now(),
+    });
+    return result;
+  }, [mutate, log]);
+
+  const openVsCode = useCallback(() => {
+    const code = roomCodeRef.current;
+    const projectName = sceneRef.current.name;
+    const contextKey = vscodeContextKey(code, projectName);
+    const contextLabel = code ? `Room ${code}` : "Projet solo";
+    const context = code ? "room" as const : "solo" as const;
+    if (!standalone) {
+      const message = "« Ouvrir dans VSCode » est disponible sur le serveur auto-hébergé (production unity-multi-vrc.nicovers06.fr ou ton instance), où le clone Monaco est servi sur /vscode, même origine que l'éditeur. Ici, dans l'espace Muse hébergé, cette route n'existe pas : tes scripts restent éditables dans l'onglet Scripts, avec coloration syntaxique TypeScript / Udon#.";
+      setNotice(message);
+      log(message, "warning");
+      setShowBottom(true);
+      setBottomTab("scripts");
+      return { ok: false, url: null as string | null, context, roomCode: code, projectName, scripts: [] as string[], error: message as string | null };
+    }
+    // Modifications du clone en attente pour ce contexte : appliquées
+    // d'abord, pour ouvrir le clone sur l'état le plus récent.
+    let scripts = sceneRef.current.scripts ?? [];
+    for (const pending of readVsCodeSessions()) {
+      if (pending.dirty && pending.contextKey === contextKey) {
+        const applied = applyVsCodeSession(pending);
+        if (applied) scripts = applied.scripts;
+      }
+    }
+    const sessionId = typeof crypto !== "undefined" && "randomUUID" in crypto
+      ? crypto.randomUUID()
+      : `vs-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
+    const session: VsCodeSession = {
+      version: 1,
+      sessionId,
+      contextKey,
+      contextLabel,
+      projectName,
+      scripts: scripts.map(scriptToVsCodeFile),
+      updatedBy: "editor",
+      dirty: false,
+      updatedAt: Date.now(),
+    };
+    if (!writeVsCodeSession(session)) {
+      const message = "Impossible de préparer la session VSCode : le stockage local du navigateur (localStorage) est bloqué ou plein. Autorise-le pour ce site puis réessaie ; tes scripts restent éditables dans l'onglet Scripts.";
+      setNotice(message);
+      log(message, "error");
+      return { ok: false, url: null as string | null, context, roomCode: code, projectName, scripts: [] as string[], error: message as string | null };
+    }
+    lastVsCodeSessionRef.current = sessionId;
+    const url = new URL(`vscode/?session=${encodeURIComponent(sessionId)}`, window.location.href).toString();
+    const win = window.open(url, "_blank", "noopener");
+    setShowBottom(true);
+    setBottomTab("scripts");
+    if (!win) {
+      setNotice(`Clone VS Code prêt avec les ${scripts.length} script(s) du projet « ${projectName} », mais l'onglet a été bloqué par le navigateur : ouvre ${url} manuellement.`);
+    } else {
+      setNotice(`Clone VS Code ouvert : ${scripts.length} script(s) du projet « ${projectName} » (${contextLabel}) dans Assets/Scripts. Tes modifications dans le clone reviennent automatiquement ici.`);
+    }
+    log(`Clone VS Code ouvert (${contextLabel}, projet « ${projectName} ») : ${scripts.length} script(s) dans Assets/Scripts, synchronisation aller-retour active.`);
+    return {
+      ok: true, url: url as string | null, context, roomCode: code, projectName,
+      scripts: session.scripts.map((s) => s.path), error: null as string | null,
+    };
+  }, [standalone, applyVsCodeSession, log]);
+
+  // Retour du clone : BroadcastChannel (immédiat) + événement storage
+  // (filet de sécurité). Une session dirty d'un autre contexte n'est
+  // jamais appliquée au mauvais projet : elle attend le retour dans son
+  // contexte, avec un avertissement unique si c'est notre session.
+  useEffect(() => {
+    if (!standalone) return;
+    const handle = (sessionId: string | null) => {
+      for (const session of readVsCodeSessions()) {
+        if (!session.dirty) continue;
+        if (sessionId && session.sessionId !== sessionId) continue;
+        const applied = applyVsCodeSession(session);
+        if (!applied && session.sessionId === lastVsCodeSessionRef.current
+          && !vscodeMismatchNoticeRef.current.has(session.sessionId)) {
+          vscodeMismatchNoticeRef.current.add(session.sessionId);
+          const message = `Modifications VSCode en attente pour « ${session.projectName} » (${session.contextLabel}) : elles ne sont pas appliquées au projet courant, pour ne pas mélanger les projets. Reviens dans ce contexte puis rouvre VSCode pour les récupérer — rien n'est perdu.`;
+          setNotice(message);
+          log(message, "warning");
+        }
+      }
+    };
+    let channel: BroadcastChannel | null = null;
+    try {
+      channel = new BroadcastChannel(VSCODE_CHANNEL);
+      channel.onmessage = (event: MessageEvent) => {
+        const data = event.data as { type?: string; sessionId?: string } | null;
+        if (data?.type === "vscode-scripts-updated") handle(data.sessionId ?? null);
+      };
+    } catch { /* BroadcastChannel indisponible : storage suffit */ }
+    const onStorage = () => handle(null);
+    window.addEventListener("storage", onStorage);
+    return () => {
+      channel?.close();
+      window.removeEventListener("storage", onStorage);
+    };
+  }, [standalone, applyVsCodeSession, log]);
+
+  // Récupération : session dirty du contexte courant (éditeur fermé ou
+  // autre contexte pendant l'édition dans le clone) appliquée dès que
+  // le projet est chargé / le contexte rejoint. Jamais avant
+  // l'hydratation : la scène par défaut ne doit pas absorber les
+  // modifications avant le chargement du projet solo sauvegardé.
+  useEffect(() => {
+    if (!standalone || !hydratedRef.current) return;
+    const currentKey = vscodeContextKey(roomCode, scene.name);
+    for (const session of readVsCodeSessions()) {
+      if (session.dirty && session.contextKey === currentKey) applyVsCodeSession(session);
+    }
+  }, [standalone, roomCode, scene.name, isOwner, applyVsCodeSession]);
+
   // ---- Outils WebMCP : tout ce qui se fait à la main, en outils structurés ----
   // Chaque outil appelle les mêmes fonctions que l'UI (menus, Hierarchy,
   // Inspector, Play, rooms, prefabs, export) : undo, diffusion multi,
@@ -1468,7 +1640,7 @@ export function App() {
     setPseudo, setPlayerColor, setRelayUrl, setBlueprintId, setPlatform,
     setCenterTab, setBottomTab, setShowHierarchy, setShowInspector, setShowBottom,
     setProjectFolder, setHierSearch, setLogs, setHelpOpen, setSettingsOpen,
-    setVrHelpOpen, openNewProject, openDocumentation, log,
+    setVrHelpOpen, openNewProject, openDocumentation, openVsCode, log,
     editor: () => editorRef.current,
     selfPeerId: () => networkRef.current?.peerId ?? null,
   };
@@ -2794,6 +2966,13 @@ export function App() {
           return toolOk({ allOk: results.every((r) => r.ok), results });
         },
       },
+      {
+        name: "open_vscode",
+        description: "Ouvre le clone de VS Code (Monaco, /vscode) dans un nouvel onglet avec tous les scripts du projet courant (solo ou room selon le contexte) dans Assets/Scripts ; les modifications faites dans le clone (édition, création, renommage, suppression) reviennent automatiquement dans l'éditeur. Serveur auto-hébergé uniquement (même origine) : dans l'espace Muse hébergé, renvoie l'explication sans ouvrir de lien mort. Si le navigateur bloque l'onglet, l'URL de la session est renvoyée.",
+        inputSchema: schema({}),
+        annotations: { consequential: true },
+        execute: () => toolOk(A().openVsCode()),
+      },
     ];
     return tools;
     // Les outils lisent l'état courant via wmRef : définis une seule fois.
@@ -2938,6 +3117,7 @@ export function App() {
       { label: "Room & Vocal", action: () => { setShowBottom(true); setBottomTab("room"); setMobilePanel("bottom"); } },
       { label: "Popup de démarrage (créer / rejoindre une room)", disabled: Boolean(roomCode), action: () => reopenWelcome() },
       { label: "Console", action: () => { setShowBottom(true); setBottomTab("console"); setMobilePanel("bottom"); } },
+      { label: "Ouvrir dans VSCode (scripts du projet)", action: () => { openVsCode(); } },
       { label: "Entrer en VR (WebXR)", action: () => void enterVR() },
     ],
     Help: [
@@ -3713,6 +3893,18 @@ export function App() {
                         <Plus size={12} /> Udon#
                       </button>
                     </div>
+                    <div className="px-1.5 pb-1.5 border-b border-[var(--border)]">
+                      <button
+                        type="button"
+                        className="btn btn-accent w-full justify-center text-[11.5px]"
+                        onClick={() => openVsCode()}
+                        title={standalone
+                          ? "Ouvre le clone de VS Code (Monaco) dans un nouvel onglet, avec tous les scripts du projet courant dans Assets/Scripts. Les modifications reviennent automatiquement ici."
+                          : "Disponible sur le serveur auto-hébergé (production), où le clone VS Code est servi sur /vscode, même origine. Clique pour l'explication."}
+                      >
+                        <SquareCode size={13} /> Ouvrir dans VSCode
+                      </button>
+                    </div>
                     <div className="flex-1 overflow-y-auto py-1">
                       {scripts.map((sc) => {
                         const ok = compileScript(sc).ok;
@@ -3738,8 +3930,8 @@ export function App() {
                       )}
                     </div>
                     <p className="px-2.5 py-1.5 text-[10.5px] text-[var(--dim)] border-t border-[var(--border)]">
-                      .ts → converti en .cs UdonSharp dans Assets/Scripts/ du zip.
-                      .cs → exporté tel quel. Compilation Udon finale dans Unity.
+                      .ts → .cs UdonSharp à l'export · .cs tel quel.
+                      Compilation Udon finale dans Unity.
                     </p>
                   </div>
                   {current && compiled ? (
@@ -3796,35 +3988,24 @@ export function App() {
                         </ul>
                       )}
                       {showCompiled ? (
-                        <pre className="flex-1 overflow-auto mono text-[12px] leading-relaxed p-3 select-text whitespace-pre" aria-label="C# généré">
-                          {compiled.csharp ?? "Aucun C# généré : corrige les erreurs ci-dessus (jamais de C# silencieusement faux)."}
+                        <pre
+                          className="script-editor-text flex-1 overflow-auto bg-[#1c1f24] p-3 select-text whitespace-pre"
+                          aria-label="C# généré"
+                          data-syntax-highlight="udonsharp"
+                        >
+                          {compiled.csharp
+                            ? <HighlightedCode source={compiled.csharp} language="udonsharp" />
+                            : "Aucun C# généré : corrige les erreurs ci-dessus (jamais de C# silencieusement faux)."}
                         </pre>
                       ) : (
-                        <div className="flex flex-1 min-h-0">
-                          <pre
-                            aria-hidden="true"
-                            className="mono text-[12px] leading-relaxed text-right text-zinc-500 bg-[var(--header)] px-2 py-2 overflow-hidden select-none flex-none"
-                          >
-                            {current.source.split("\n").map((_, i) => i + 1).join("\n")}
-                          </pre>
-                          <textarea
-                            aria-label={`Source du script ${current.name}`}
-                            className="flex-1 min-w-0 mono text-[12px] leading-relaxed bg-[#1c1f24] text-[var(--text)] p-2 outline-none resize-none select-text"
-                            spellCheck={false}
-                            value={current.source}
-                            onChange={(e) => updateScriptSource(current.id, e.target.value)}
-                            onKeyDown={(e) => {
-                              if (e.key === "Tab") {
-                                e.preventDefault();
-                                const el = e.target as HTMLTextAreaElement;
-                                const start = el.selectionStart;
-                                const next = `${current.source.slice(0, start)}  ${current.source.slice(el.selectionEnd)}`;
-                                updateScriptSource(current.id, next);
-                                requestAnimationFrame(() => { el.selectionStart = el.selectionEnd = start + 2; });
-                              }
-                            }}
-                          />
-                        </div>
+                        <ScriptEditor
+                          key={current.id}
+                          value={current.source}
+                          language={current.language}
+                          ariaLabel={`Source du script ${current.name}`}
+                          errorLines={new Set(compiled.issues.filter((issue) => issue.line > 0).map((issue) => issue.line))}
+                          onChange={(next) => updateScriptSource(current.id, next)}
+                        />
                       )}
                     </div>
                   ) : (
@@ -4306,6 +4487,7 @@ export function App() {
               <li>TypeScript supporté (sous-ensemble honnête) : une classe exportée, champs publics typés (number/int/float, string, boolean, Vector3, GameObject, Transform, AudioSource, Color…), méthodes Start/Update/Interact et méthodes propres, if/else, for/while, opérateurs, appels courants (Debug.Log, transform.position, gameObject.SetActive, Networking.LocalPlayer). Toute construction hors sous-ensemble (imports, async, fonctions fléchées, map/filter…) est signalée en français avec le numéro de ligne, jamais convertie en C# faux en silence.</li>
               <li>Udon# direct : validation de base seulement (classe : UdonSharpBehaviour, using attendus, accolades) — le navigateur ne compile pas le C#. La compilation Udon finale reste validée dans Unity avec le SDK Worlds, pour les deux langages.</li>
               <li>Quand choisir : TypeScript pour écrire vite avec les types de l'éditeur ; Udon# direct pour tout ce que le sous-ensemble ne couvre pas (API SDK avancées, attributs UdonSynced fins…).</li>
+              <li>Coloration syntaxique TypeScript et Udon# dans l'éditeur de scripts (mots-clés, types, méthodes, chaînes, commentaires, @UdonSynced / [UdonSynced]), et bouton <strong>Ouvrir dans VSCode</strong> (onglet Scripts, menu Window) : sur le serveur auto-hébergé, le clone de VS Code (Monaco) s'ouvre dans un nouvel onglet avec tous les scripts du projet courant dans Assets/Scripts, et les modifications reviennent automatiquement ici. Dans l'espace Muse hébergé, le bouton explique la limite au lieu d'ouvrir un lien mort.</li>
             </ul>
             <h3 className="font-semibold mt-4">Limites honnêtes</h3>
             <ul className="list-disc pl-5 text-[var(--dim)] space-y-1 mt-1">

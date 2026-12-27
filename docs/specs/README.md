@@ -15,7 +15,7 @@ Ces specs décrivent le comportement **réel** du code source, pas un idéal : c
 | 03 | Multi-joueurs P2P / WebRTC (rooms, signalisation, vocal) | [03-multi-p2p-webrtc.md](03-multi-p2p-webrtc.md) |
 | 04 | VR WebXR (session, manettes Quest, présence) | [04-vr-webxr.md](04-vr-webxr.md) |
 | 05 | Scripts TypeScript → Udon# et Udon# direct | [05-scripts-ts-udon.md](05-scripts-ts-udon.md) |
-| 06 | WebMCP (65 outils, annotations, parité UI) | [06-webmcp.md](06-webmcp.md) |
+| 06 | WebMCP (66 outils, annotations, parité UI) | [06-webmcp.md](06-webmcp.md) |
 | 07 | Standalone, PostgreSQL/SQLite, modèle de données, documentation /docs | [07-standalone-postgresql.md](07-standalone-postgresql.md) |
 | 08 | CI/CD alwaysdata (tests, bundle, SCP, restart API) | [08-ci-cd-alwaysdata.md](08-ci-cd-alwaysdata.md) |
 
@@ -38,7 +38,7 @@ flowchart TB
     B1 --> FRONT
     B1 --> DOCS
     B2 --> FRONT
-    AG -. "65 outils" .-> B1
+    AG -. "66 outils" .-> B1
     B1 <--> API
     B2 <--> API
     B1 <--> RELAY

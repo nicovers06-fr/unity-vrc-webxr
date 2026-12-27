@@ -2,7 +2,7 @@
 
 Documents internes, inaccessibles depuis le web (voir [README](README.md)).
 
-Implémentation : `client/src/udon.ts` (templates, convertisseur, validation), onglet Scripts dans `client/src/App.tsx`, intégration export dans `client/src/model.ts`. Décision : ADR-0010.
+Implémentation : `client/src/udon.ts` (templates, convertisseur, validation), onglet Scripts dans `client/src/App.tsx`, coloration syntaxique dans `client/src/highlight.ts` (tokenizer maison sans dépendance, grammaires TypeScript et Udon#) + `client/src/ScriptEditor.tsx` (textarea transparent sur couche colorée alignée), clone VS Code dans `vscode/index.html` (export de l'espace « Clone de VS Code » + section d'intégration) avec protocole d'aller-retour dans `client/src/vscodeSync.ts`, intégration export dans `client/src/model.ts`. Décisions : ADR-0010, ADR-0014.
 
 ## 1. Modèle
 
@@ -50,10 +50,11 @@ Aucune compilation C# navigateur. Contrôles : classe présente et `: UdonSharpB
 
 ## 4. Intégration
 
-- Onglet Scripts : liste avec état d'erreur, création depuis templates (`TS_TEMPLATE` / `CS_TEMPLATE`, nom substitué), édition textarea avec numéros de ligne et Tab = 2 espaces, erreurs affichées au-dessus du code, aperçu C# généré / validation, attachement par menu déroulant, détachement, suppression.
+- Onglet Scripts : liste avec état d'erreur, création depuis templates (`TS_TEMPLATE` / `CS_TEMPLATE`, nom substitué), édition avec **coloration syntaxique** TypeScript et Udon# (`tokenizeScriptSyntax` : mots-clés, contrôle, types primitifs/Unity/VRChat, namespaces `using`, classes, méthodes, propriétés, chaînes dont interpolées/verbatim/brutes C# et template literals TS, regex TS, nombres, commentaires, décorateurs `@UdonSynced`, attributs `[UdonSynced]`, constantes, préprocesseur C# ; invariant testé par `client/test-highlight.ts` : concaténation des jetons = source exacte, condition de l'alignement), numéros de ligne synchronisés au scroll (rouges sur les lignes en erreur), ligne courante surlignée, Tab = 2 espaces / indentation multi-lignes, Maj+Tab = désindentation, Entrée = indentation conservée (+1 niveau après `{[(`, accolade fermante repoussée), erreurs affichées au-dessus du code, aperçu C# généré coloré en grammaire Udon# / validation, attachement par menu déroulant, détachement, suppression. Bascule `.ts` ↔ `.cs` = grammaire du langage du script sélectionné. Aucune dépendance ajoutée.
 - Validations VRChat : issues de chaque script intégrées (fichier + ligne) ; script attaché introuvable = erreur ; Udon Behaviour sans script = avertissement.
 - Export : voir spec 02 §4. GUID script `guidFrom("script:<Classe>")` partagé entre `.meta` et référence scène.
-- WebMCP : `list_scripts`, `get_script`, `create_script`, `update_script`, `delete_script`, `attach_script`, `compile_script` (readOnly).
+- WebMCP : `list_scripts`, `get_script`, `create_script`, `update_script`, `delete_script`, `attach_script`, `compile_script` (readOnly), `open_vscode` (consequential).
+- **Clone VS Code** (`vscode/index.html`, servi par le standalone sur `/vscode`, inclus au bundle, `deploy.yml` inchangé) : bouton « Ouvrir dans VSCode » (onglet Scripts + menu Window + WebMCP) ouvrant un nouvel onglet avec tous les scripts du projet courant (solo ou room) importés en `Assets/Scripts/*.ts|*.cs` dans l'IndexedDB du clone (Monaco TypeScript/C#). Transport même origine sans scripts ni code de room dans l'URL : session `localStorage` (`unity-vrc-webxr:vscode-sessions`) référencée par id opaque `?session=`, retour par scan de l'arborescence du clone (700 ms + beforeunload) + `BroadcastChannel`/`storage`, réconciliation éditeur (modifié/créé/renommé avec classe renommée et id conservé/supprimé détaché, undo par rafale). Session dirty d'un autre contexte jamais appliquée au mauvais projet, appliquée au retour dans son contexte ; dernier écrivain gagne en édition simultanée. Hors standalone (espace Muse hébergé) : message explicatif, aucun lien mort. Monaco chargé depuis le CDN jsDelivr comme l'espace d'origine. Tests : `client/test-vscode-sync.ts`, `server/test-standalone.mjs` (`/vscode`, redirection session, README non servi).
 
 ## 5. Limites connues
 

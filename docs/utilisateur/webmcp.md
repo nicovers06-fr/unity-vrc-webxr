@@ -1,6 +1,6 @@
 # Piloter l'éditeur avec WebMCP
 
-**WebMCP** permet à un agent compatible de découvrir et d'appeler des outils structurés exposés par une page web. Cet éditeur expose **65 outils** qui couvrent **tout ce qui se fait à la main** : objets, Transform, matériaux, composants VRChat, scripts, projet, Play, rooms, prefabs, export.
+**WebMCP** permet à un agent compatible de découvrir et d'appeler des outils structurés exposés par une page web. Cet éditeur expose **66 outils** qui couvrent **tout ce qui se fait à la main** : objets, Transform, matériaux, composants VRChat, scripts, projet, Play, rooms, prefabs, export.
 
 Chaque outil appelle exactement les mêmes fonctions que l'interface manuelle : Undo/Redo, diffusion multi-joueurs, sauvegarde du projet et validations VRChat s'appliquent à l'identique. Tu vois le résultat dans l'éditeur, en direct.
 
@@ -13,12 +13,12 @@ Sans l'API, rien ne casse : l'éditeur fonctionne exactement comme avant, un mes
 ## Annotations : readOnly et consequential
 
 - **`readOnly`** (13 outils) : lecture seule, aucun effet de bord. Un agent peut les appeler librement pour comprendre l'état de ta map.
-- **`consequential`** (15 outils) : action destructrice ou externe — suppression, nouveau projet, sauvegarde, export, import, room, micro, VR. Un client WebMCP sérieux demande ton accord avant de les appeler (par exemple un flag de confirmation côté CLI).
+- **`consequential`** (16 outils) : action destructrice ou externe — suppression, nouveau projet, sauvegarde, export, import, room, micro, VR, ouverture du clone VS Code. Un client WebMCP sérieux demande ton accord avant de les appeler (par exemple un flag de confirmation côté CLI).
 - Les autres outils modifient l'éditeur de façon réversible (Undo) sans conséquence externe.
 
 Les identifiants et le mot de passe **TURN ne transitent jamais par WebMCP**, ni en lecture ni en écriture. Les préférences exposées sont limitées au pseudo, à la couleur, à l'URL du relais et à l'état propriétaire/standalone.
 
-## Les 65 outils
+## Les 66 outils
 
 ### Lecture (readOnly)
 
@@ -128,6 +128,7 @@ Les identifiants et le mot de passe **TURN ne transitent jamais par WebMCP**, ni
 | `update_script` | Remplacer la source, renommer |
 | `delete_script` | Supprimer et détacher — **consequential** |
 | `attach_script` | Attacher / détacher via l'Udon Behaviour |
+| `open_vscode` | Ouvrir le clone VS Code (Monaco) avec les scripts du projet, retour automatique des modifications — **consequential** (auto-hébergé uniquement, explication sinon) |
 
 ## Exemples d'enchaînements pour un agent
 

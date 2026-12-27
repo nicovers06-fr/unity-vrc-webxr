@@ -9,6 +9,9 @@
 //   server/standalone.mjs        front + back, un seul port
 //   server/docs.mjs              rendu de la documentation utilisateur /docs
 //   docs/utilisateur/            documentation utilisateur publique (/docs)
+//   vscode/index.html            clone de VS Code (Monaco), servi sur
+//                                /vscode par le standalone ; son README
+//                                reste dans le repo, non servi
 //   server/migrate.mjs           migration PostgreSQL dédiée
 //   server/postgres/migrations/  migrations PostgreSQL
 //   server/websocket-relay/      relais WebSocket (logique partagée)
@@ -53,6 +56,7 @@ const requiredFiles = [
   'server/standalone.mjs',
   'server/docs.mjs',
   'docs/utilisateur/index.md',
+  'vscode/index.html',
   'server/migrate.mjs',
   'server/websocket-relay/relay.mjs',
   'server/websocket-relay/server.mjs',
@@ -91,6 +95,8 @@ copy('server/docs.mjs', 'server/docs.mjs');
 // Documentation utilisateur publique uniquement (servie sur /docs).
 // docs/specs et docs/adr ne sont volontairement PAS copiés.
 copy('docs/utilisateur', 'docs/utilisateur');
+// Clone de VS Code : seul le fichier de l'éditeur Monaco est déployé.
+copy('vscode/index.html', 'vscode/index.html');
 copy('server/migrate.mjs', 'server/migrate.mjs');
 copy('server/postgres/migrations', 'server/postgres/migrations');
 copy('server/websocket-relay/relay.mjs', 'server/websocket-relay/relay.mjs');
@@ -136,5 +142,5 @@ const bundleEnv = path.join(outDir, '.env');
 fs.copyFileSync(envFile, bundleEnv);
 fs.chmodSync(bundleEnv, 0o600);
 
-console.log(`[bundle] bundle autonome assemblé dans ${path.relative(rootDir, outDir)}/ : front buildé, serveur unique, documentation utilisateur /docs (${bundledDocs.length} pages Markdown, specs/ADR exclus et vérifiés absents), ${migrations.length} migration(s) PostgreSQL, relais, package.json (pg ${bundlePackage.dependencies.pg}), .env inclus (permissions 600).`);
+console.log(`[bundle] bundle autonome assemblé dans ${path.relative(rootDir, outDir)}/ : front buildé, serveur unique, documentation utilisateur /docs (${bundledDocs.length} pages Markdown, specs/ADR exclus et vérifiés absents), clone VS Code /vscode, ${migrations.length} migration(s) PostgreSQL, relais, package.json (pg ${bundlePackage.dependencies.pg}), .env inclus (permissions 600).`);
 console.log('[bundle] étape suivante : npm --prefix bundle install --omit=dev --ignore-scripts --no-bin-links');

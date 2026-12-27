@@ -135,6 +135,27 @@ async function checkDocs(health) {
       `HTTP ${res.status}`);
   }
 }
+// Clone de VS Code : servi sur /vscode (même origine que l'éditeur),
+// redirection /vscode -> /vscode/ avec query de session conservée, et
+// aucun autre fichier du dossier vscode/ exposé.
+async function checkVsCode(health) {
+  check('/health vscode: true (clone VS Code présent)', health.vscode === true,
+    JSON.stringify(health));
+  const redirect = await fetch(`${BASE}/vscode?session=test-session`, { redirect: 'manual' });
+  check('GET /vscode redirige vers /vscode/ (session conservée)',
+    redirect.status === 302 && redirect.headers.get('location') === '/vscode/?session=test-session',
+    `HTTP ${redirect.status} -> ${redirect.headers.get('location')}`);
+  const page = await fetch(`${BASE}/vscode/`);
+  const html = await page.text();
+  check('GET /vscode/ sert le clone Monaco (200 + intégration éditeur)',
+    page.status === 200 && html.includes('Clone de VS Code')
+      && html.includes('monaco-editor') && html.includes('unity-vrc-webxr:vscode-sessions')
+      && html.includes('vscode-scripts-updated'),
+    `HTTP ${page.status}, ${html.length} caractères`);
+  const readme = await fetch(`${BASE}/vscode/README.md`);
+  check('GET /vscode/README.md = 404 (README repo uniquement)',
+    readme.status === 404, `HTTP ${readme.status}`);
+}
 async function checkRelay(code) {
   const a = wsClient(), b = wsClient();
   await Promise.all([a.open(), b.open()]);
@@ -200,6 +221,7 @@ try {
     JSON.stringify(health));
   await checkFront(health);
   await checkDocs(health);
+  await checkVsCode(health);
   const wsGuest = await action('loadWorkspace', {});
   check('sans base : loadWorkspace invité standalone (éditeur ouvrable en solo)',
     wsGuest.isOwner === false && wsGuest.standalone === true);
