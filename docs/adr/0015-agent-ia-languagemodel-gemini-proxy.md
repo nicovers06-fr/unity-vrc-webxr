@@ -104,3 +104,22 @@ passer au backup.
 - Les noms de modèles sont ceux demandés par le propriétaire ; s'ils ne
   sont pas accessibles avec sa clé, la cascade le dit explicitement
   (détail des échecs) au lieu de simuler une réponse.
+
+## Addendum 2026-12-27 — flux sans texte (bug production)
+
+Signalé en production : seul l'événement `{"type":"model",...}`
+arrivait, puis plus rien. Durcissement du streaming, aligné sur le
+guide officiel (https://aistudio.google.com/docs/streaming.md) :
+parseur SSE par blocs d'événement (data multi-lignes recollées, JSON
+après un `data:` vide rattaché, CRLF, découpage réseau arbitraire),
+format complet `interaction.created` → `step.delta` texte →
+`interaction.completed` → `[DONE]`, repli sur le texte complet de
+`interaction.completed`/réponse JSON si aucun delta, et surtout :
+un flux terminé **sans aucun texte** est un échec explicite —
+bascule sur le backup, puis erreur française avec le brut
+(événements vus, début du flux) — jamais un `done` vide silencieux.
+Côté serveur : en-têtes anti-buffering (`x-accel-buffering: no`,
+`cache-control: no-cache, no-transform`), `flushHeaders`, socket
+sans délai, heartbeat SSE en commentaire. Côté client : même
+parseur par blocs, heartbeats ignorés, flux sans texte = erreur
+explicite dans le panneau.

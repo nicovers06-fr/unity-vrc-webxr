@@ -173,6 +173,41 @@ check("raison : navigateur sans LanguageModel",
   }
   check("proxy 404 (espace hébergé) expliqué simplement",
     /espace Muse hébergé/.test(message) && /IA locale de Chrome/.test(message));
+
+  // Bug production 2026-12-27 : seul l'événement model arrive, puis le
+  // flux se ferme -> erreur explicite, pas une réponse vide silencieuse.
+  message = "";
+  try {
+    await streamGeminiProxy({
+      url: "http://local/ai/chat",
+      messages: [{ role: "user", content: "salut" }],
+      fetchFn: async () => new Response(
+        'data: {"type":"model","model":"gemini-4-helium"}\n\n',
+        { status: 200, headers: { "content-type": "text/event-stream" } },
+      ),
+      onEvent: () => undefined,
+    });
+  } catch (err) {
+    message = err instanceof Error ? err.message : String(err);
+  }
+  check("proxy flux sans texte : erreur explicite, pas de silence",
+    /aucun texte/.test(message));
+
+  // Heartbeats (commentaires SSE) et data: multi-lignes tolérés.
+  const heartbeatText = await streamGeminiProxy({
+    url: "http://local/ai/chat",
+    messages: [{ role: "user", content: "salut" }],
+    fetchFn: async () => new Response(
+      ': heartbeat\n\n'
+      + 'data: {"type":"model","model":"gemini-4-helium"}\n\n'
+      + 'data: {"type":"delta",\n'
+      + 'data: "text":"Salut"}\n\n'
+      + 'data: {"type":"done","model":"gemini-4-helium"}\n\n',
+      { status: 200, headers: { "content-type": "text/event-stream" } },
+    ),
+    onEvent: () => undefined,
+  });
+  check("proxy heartbeat + data multi-lignes parsés", heartbeatText === "Salut");
 }
 
 console.log(failed ? "TEST IA : ÉCHEC" : "TEST IA : OK (local d'abord, Gemini en repli, état local)");

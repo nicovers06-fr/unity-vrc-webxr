@@ -23,19 +23,35 @@ const check = (name, cond, extra = '') => {
 };
 const wait = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 
-// Flux SSE au format Interactions : interaction.created, step.start,
-// step.delta {delta:{type:"text",text}}, interaction.completed.
+// Flux SSE au format officiel du guide streaming Interactions
+// (https://aistudio.google.com/docs/streaming.md, consulté 2026-12-27) :
+// interaction.created, interaction.status_update, step.start thought,
+// step.delta thought_signature, step.stop, step.start model_output,
+// step.delta {delta:{text,type:"text"}}, step.stop,
+// interaction.completed (JSON après un « data: » vide, comme dans
+// l'exemple officiel), event done / data: [DONE].
 const sseText = (chunks) => 'event: interaction.created\n'
-  + `data: ${JSON.stringify({ interaction: { id: 'v1_test', status: 'in_progress' }, event_type: 'interaction.created' })}\n\n`
+  + `data: ${JSON.stringify({ interaction: { id: 'v1_test', status: 'in_progress', object: 'interaction', model: 'gemini-4-helium' }, event_type: 'interaction.created' })}\n\n`
+  + 'event: interaction.status_update\n'
+  + `data: ${JSON.stringify({ interaction_id: 'v1_test', status: 'in_progress', event_type: 'interaction.status_update' })}\n\n`
   + 'event: step.start\n'
   + `data: ${JSON.stringify({ index: 0, step: { type: 'thought' }, event_type: 'step.start' })}\n\n`
   + 'event: step.delta\n'
   + `data: ${JSON.stringify({ index: 0, delta: { signature: 'abc', type: 'thought_signature' }, event_type: 'step.delta' })}\n\n`
+  + 'event: step.stop\n'
+  + `data: ${JSON.stringify({ index: 0, event_type: 'step.stop' })}\n\n`
+  + 'event: step.start\n'
+  + `data: ${JSON.stringify({ index: 1, step: { type: 'model_output' }, event_type: 'step.start' })}\n\n`
   + chunks.map((text) => 'event: step.delta\n' + `data: ${JSON.stringify({
     index: 1, delta: { text, type: 'text' }, event_type: 'step.delta',
   })}\n\n`).join('')
+  + 'event: step.stop\n'
+  + `data: ${JSON.stringify({ index: 1, event_type: 'step.stop' })}\n\n`
   + 'event: interaction.completed\n'
-  + `data: ${JSON.stringify({ interaction: { id: 'v1_test', status: 'completed' }, event_type: 'interaction.completed' })}\n\n`;
+  + 'data: \n'
+  + `${JSON.stringify({ interaction: { id: 'v1_test', status: 'completed', usage: { total_tokens: 346, total_input_tokens: 11, total_output_tokens: 90 }, object: 'interaction', model: 'gemini-4-helium' }, event_type: 'interaction.completed' })}\n\n`
+  + 'event: done\n'
+  + 'data: [DONE]\n\n';
 const sseResponse = (chunks) => new Response(sseText(chunks), {
   status: 200, headers: { 'content-type': 'text/event-stream' },
 });
@@ -385,5 +401,131 @@ check('messages invalides rejetés',
     !('system_instruction' in bare) && bare.input.length === 1);
 }
 
-console.log(failed ? 'TEST PROXY IA : ÉCHEC' : 'TEST PROXY IA : OK (Interactions {model,system_instruction,input:[étapes],store:false,stream}, cascade helium -> flash-lite, timeout premier morceau 10 s avec abort + backup, clé serveur uniquement)');
+// 12. Format officiel complet, livré octet par octet (découpage réseau
+//     arbitraire, CRLF compris) : le texte arrive en plusieurs morceaux.
+{
+  const events = [];
+  const wire = sseText(['1, 2, 3, ', '4, 5, 6, ', '7, 8, 9.']).replaceAll('\n', '\r\n');
+  const bytes = new TextEncoder().encode(wire);
+  const chat = createGeminiChat({
+    apiKey: 'cle-de-test-fictive',
+    fetchFn: async () => new Response(new ReadableStream({
+      start(controller) {
+        for (const byte of bytes) controller.enqueue(new Uint8Array([byte]));
+        controller.close();
+      },
+    }), { status: 200, headers: { 'content-type': 'text/event-stream' } }),
+  });
+  const result = await chat(messages, (e) => events.push(e));
+  const deltas = events.filter((e) => e.type === 'delta');
+  check('format officiel octet par octet : texte entier en plusieurs morceaux',
+    result.ok && deltas.length === 3
+    && deltas.map((e) => e.text).join('') === '1, 2, 3, 4, 5, 6, 7, 8, 9.');
+}
+
+// 13. Flux terminé sans texte (bug production : seul model arrivait) :
+//     bascule backup, pas de done vide silencieux.
+{
+  const tried = [];
+  const events = [];
+  const chat = createGeminiChat({
+    apiKey: 'cle-de-test-fictive',
+    fetchFn: async (url, opts) => {
+      const { model } = JSON.parse(opts.body);
+      tried.push(model);
+      if (model === 'gemini-4-helium') return sseResponse([]);
+      return sseResponse(['Réponse du backup.']);
+    },
+  });
+  const result = await chat(messages, (e) => events.push(e));
+  check('flux sans texte : backup essayé, texte du backup seul',
+    result.ok && result.model === 'gemini-3.5-flash-lite'
+    && tried.join(',') === 'gemini-4-helium,gemini-3.5-flash-lite'
+    && events.filter((e) => e.type === 'delta').map((e) => e.text).join('')
+      === 'Réponse du backup.');
+}
+
+// 14. Les deux modèles rendent un flux sans texte : erreur française
+//     avec le brut (événements vus) en détail, jamais de silence.
+{
+  const events = [];
+  const chat = createGeminiChat({
+    apiKey: 'cle-de-test-fictive',
+    fetchFn: async () => sseResponse([]),
+  });
+  const result = await chat(messages, (e) => events.push(e));
+  const error = events.find((e) => e.type === 'error');
+  check('flux sans texte partout : erreur + brut des événements',
+    !result.ok && error?.code === 'all_models_failed'
+    && /sans aucun morceau de texte/.test(error.detail)
+    && error.detail.includes('interaction.created')
+    && !events.some((e) => e.type === 'done'));
+}
+
+// 15. Aucun delta mais texte complet dans interaction.completed
+//     (steps model_output) : relayé au lieu d'une réponse vide.
+{
+  const events = [];
+  const completed = 'event: interaction.completed\n'
+    + `data: ${JSON.stringify({
+      interaction: {
+        id: 'v1_test', status: 'completed',
+        steps: [{ type: 'model_output', content: [{ type: 'text', text: 'Texte complet de fin.' }] }],
+      },
+      event_type: 'interaction.completed',
+    })}\n\n`
+    + 'event: done\ndata: [DONE]\n\n';
+  const chat = createGeminiChat({
+    apiKey: 'cle-de-test-fictive',
+    fetchFn: async () => new Response(completed, {
+      status: 200, headers: { 'content-type': 'text/event-stream' },
+    }),
+  });
+  const result = await chat(messages, (e) => events.push(e));
+  check('texte complet en interaction.completed relayé sans delta',
+    result.ok && events.filter((e) => e.type === 'delta').map((e) => e.text).join('')
+      === 'Texte complet de fin.');
+}
+
+// 16. Réponse JSON non streamée (interaction nue avec steps) : relayée.
+{
+  const events = [];
+  const chat = createGeminiChat({
+    apiKey: 'cle-de-test-fictive',
+    fetchFn: async () => new Response(JSON.stringify({
+      id: 'v1_test', status: 'completed', object: 'interaction',
+      steps: [
+        { type: 'thought', content: [] },
+        { type: 'model_output', content: [{ type: 'text', text: 'Réponse JSON.' }] },
+      ],
+    }), { status: 200, headers: { 'content-type': 'application/json' } }),
+  });
+  const result = await chat(messages, (e) => events.push(e));
+  check('réponse JSON non streamée relayée',
+    result.ok && events.filter((e) => e.type === 'delta').map((e) => e.text).join('')
+      === 'Réponse JSON.');
+}
+
+// 17. Erreur officielle en cours de flux après du texte : message
+//     français + brut, texte conservé, pas de rejeu.
+{
+  const events = [];
+  const chat = createGeminiChat({
+    apiKey: 'cle-de-test-fictive',
+    fetchFn: async () => new Response(
+      deltaEvent('Début ')
+      + 'event: error\n'
+      + `data: ${JSON.stringify({ error: { message: 'Deadline expired before operation could complete.', code: 'gateway_timeout' }, event_type: 'error' })}\n\n`,
+      { status: 200, headers: { 'content-type': 'text/event-stream' } },
+    ),
+  });
+  const result = await chat(messages, (e) => events.push(e));
+  const error = events.find((e) => e.type === 'error');
+  check('erreur en cours de flux : français + brut gateway_timeout',
+    !result.ok && result.code === 'mid_stream'
+    && /interrompue en cours de route/.test(error.message)
+    && error.detail.includes('gateway_timeout'));
+}
+
+console.log(failed ? 'TEST PROXY IA : ÉCHEC' : 'TEST PROXY IA : OK (Interactions {model,system_instruction,input:[étapes],store:false,stream}, format SSE officiel complet, cascade helium -> flash-lite, timeout premier morceau 10 s avec abort + backup, flux sans texte = bascule/erreur avec brut, clé serveur uniquement)');
 process.exit(failed ? 1 : 0);

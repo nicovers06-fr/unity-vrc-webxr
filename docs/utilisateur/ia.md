@@ -20,7 +20,7 @@ Le badge en haut du panneau indique en permanence quelle IA répond.
 
 ## La clé Gemini reste côté serveur
 
-Le repli Gemini passe par une route du serveur auto-hébergé (`POST /ai/chat`, streaming), qui appelle l'API Interactions de Gemini (`model` + `system_instruction` pour le contexte de la scène + `input` en étapes de conversation, `store: false` : rien n'est stocké côté Google) : la clé **GEMINI_API_KEY** est lue dans les **variables d'environnement du serveur** (voir `.env.example`), jamais dans le navigateur, jamais dans le code livré au client, jamais affichée ni journalisée. Si la clé n'est pas configurée sur le serveur, le panneau le dit clairement au lieu d'échouer en silence.
+Le repli Gemini passe par une route du serveur auto-hébergé (`POST /ai/chat`, streaming), qui appelle l'API Interactions de Gemini (`model` + `system_instruction` pour le contexte de la scène + `input` en étapes de conversation, `store: false` : rien n'est stocké côté Google) : la clé **GEMINI_API_KEY** est lue dans les **variables d'environnement du serveur** (voir `.env.example`), jamais dans le navigateur, jamais dans le code livré au client, jamais affichée ni journalisée. Si la clé n'est pas configurée sur le serveur, le panneau le dit clairement au lieu d'échouer en silence. Même principe si un modèle termine sans renvoyer le moindre texte : le serveur bascule sur le backup, et si les deux échouent le panneau affiche l'erreur avec le détail brut au lieu de rester muet.
 
 Deux limites honnêtes :
 

@@ -6,11 +6,16 @@
 // suit l'API Interactions officielle — body de base
 // {"model": "...", "input": ..., "stream": true}, SANS champ "messages" —
 // avec les mécanismes officiels pour le prompt système et la
-// conversation en contexte (doc consultée le 2026-12-27 :
+// conversation en contexte (docs consultées le 2026-12-27 :
 // https://aistudio.google.com/docs/text-generation.md, sections
-// « System instructions » et « Stateless conversations », et
+// « System instructions » et « Stateless conversations »,
 // https://aistudio.google.com/docs/get-started?codelanguage=rest&hl=id
-// pour le streaming SSE step.delta) :
+// pour le streaming SSE, et le guide dédié
+// https://aistudio.google.com/docs/streaming.md pour le format exact
+// des événements streamés : interaction.created,
+// interaction.status_update, step.start / step.delta (delta
+// {type:"text", text}) / step.stop, interaction.completed, event
+// error {error:{message,code}}, puis event done / data: [DONE]) :
 //   - prompt système (contexte scène + protocole d'outils WebMCP) :
 //     champ racine "system_instruction" (chaîne), renvoyé à chaque tour
 //     car il est propre à chaque interaction ;
@@ -97,6 +102,28 @@ function formatTimeout(timeoutMs) {
   return timeoutMs % 1000 === 0 ? `${timeoutMs / 1000} s` : `${timeoutMs} ms`;
 }
 
+// Texte d'une interaction complète (réponse non streamée, ou événement
+// interaction.completed qui porterait steps/output_text) : sert de
+// repli quand aucun delta texte n'a été émis, pour ne jamais rendre
+// une réponse vide en silence.
+export function extractInteractionText(interaction) {
+  if (!interaction || typeof interaction !== 'object') return '';
+  if (typeof interaction.output_text === 'string' && interaction.output_text) {
+    return interaction.output_text;
+  }
+  if (!Array.isArray(interaction.steps)) return '';
+  const parts = [];
+  for (const step of interaction.steps) {
+    if (!step || step.type !== 'model_output') continue;
+    const content = Array.isArray(step.content) ? step.content : [];
+    for (const block of content) {
+      if (block?.type === 'text' && typeof block.text === 'string') parts.push(block.text);
+    }
+    if (typeof step.text === 'string') parts.push(step.text);
+  }
+  return parts.join('');
+}
+
 async function streamOneModel({
   model, apiKey, messages, fetchFn, signal, emit,
   firstChunkTimeoutMs = GEMINI_FIRST_CHUNK_TIMEOUT_MS,
@@ -155,6 +182,7 @@ async function streamOneModel({
       method: 'POST',
       headers: {
         'content-type': 'application/json',
+        accept: 'text/event-stream',
         // Clé en en-tête uniquement : jamais dans l'URL, jamais loggée.
         'x-goog-api-key': apiKey,
         'Api-Revision': GEMINI_API_REVISION,
@@ -177,20 +205,35 @@ async function streamOneModel({
     reader = res.body.getReader();
     const decoder = new TextDecoder();
     let buffer = '';
-    const handleLine = (line) => {
-      const trimmed = line.trim();
-      if (!trimmed.startsWith('data:')) return;
-      const payload = trimmed.slice(5).trim();
-      if (!payload || payload === '[DONE]') return;
+    // Diagnostic brut (types d'événements vus, début du flux) : joint au
+    // détail d'erreur si le flux se termine sans le moindre texte, pour
+    // ne plus jamais laisser un silence inexpliqué (bug 2026-12-27 :
+    // seul l'événement model arrivait côté client).
+    const seenEventTypes = [];
+    let rawSample = '';
+    let completedText = '';
+    const emitText = (text) => {
+      if (!text) return;
+      if (emitted === 0) clearTimer();
+      emitted += text.length;
+      emit({ type: 'delta', text });
+    };
+    const handlePayload = (payload) => {
+      const trimmed = payload.trim();
+      if (!trimmed || trimmed === '[DONE]') return;
       let parsed;
-      try { parsed = JSON.parse(payload); } catch { return; }
-      // Format Interactions : événements typés (event_type). Le texte arrive
-      // en step.delta avec delta {type:"text", text:"..."} ; les deltas de
-      // pensée (thought_signature…) et les autres événements sont ignorés.
-      // Seul un delta texte compte comme premier morceau de réponse : les
-      // événements techniques ou de pensée ne désarment pas le timeout.
+      try { parsed = JSON.parse(trimmed); } catch { return; }
+      // Format Interactions officiel (guide streaming) : événements typés
+      // (event_type). Le texte arrive en step.delta avec delta
+      // {type:"text", text:"..."} ; les deltas de pensée
+      // (thought_signature, thought_summary) et les événements
+      // techniques (interaction.created/status_update, step.start/stop)
+      // sont ignorés. Seul un delta texte compte comme premier morceau
+      // de réponse : ils ne désarment pas le timeout premier morceau.
+      const eventType = typeof parsed?.event_type === 'string' ? parsed.event_type : '';
+      if (eventType && seenEventTypes.length < 40) seenEventTypes.push(eventType);
       const errorPayload = parsed?.error
-        ?? (parsed?.event_type === 'error' ? parsed : null)
+        ?? (eventType === 'error' ? parsed : null)
         ?? (parsed?.interaction?.status === 'failed' ? parsed.interaction : null);
       if (errorPayload) {
         const err = new Error(`Gemini ${model} : ${errorPayload.message ?? 'erreur du modèle'}`);
@@ -198,19 +241,48 @@ async function streamOneModel({
         err.emitted = emitted;
         throw err;
       }
-      if (parsed?.event_type === 'step.delta'
-        && parsed.delta?.type === 'text'
-        && typeof parsed.delta.text === 'string' && parsed.delta.text) {
-        if (emitted === 0) clearTimer();
-        emitted += parsed.delta.text.length;
-        emit({ type: 'delta', text: parsed.delta.text });
+      if (eventType === 'step.delta'
+        && (parsed.delta?.type === 'text' || parsed.delta?.type === undefined)
+        && typeof parsed.delta?.text === 'string') {
+        emitText(parsed.delta.text);
+        return;
       }
+      // Repli : interaction.completed (ou objet interaction nu) portant
+      // le texte complet, utilisé seulement si aucun delta n'est venu.
+      const whole = extractInteractionText(parsed?.interaction ?? parsed);
+      if (whole) completedText = whole;
+    };
+    // Parseur SSE par blocs d'événement (ligne vide = fin d'événement),
+    // pas ligne à ligne : les data: multi-lignes sont recollées, et le
+    // JSON que l'exemple officiel met après un « data: » vide, sur la
+    // ligne suivante sans préfixe, est rattaché à l'événement courant.
+    let dataLines = [];
+    const flushEvent = () => {
+      if (dataLines.length === 0) return;
+      const payload = dataLines.join('\n');
+      dataLines = [];
+      handlePayload(payload);
+    };
+    const handleLine = (line) => {
+      const clean = line.replace(/\r$/, '');
+      if (clean === '') { flushEvent(); return; }
+      if (clean.startsWith(':')) return; // commentaire SSE (heartbeat)
+      if (clean.startsWith('data:')) {
+        dataLines.push(clean.slice(5).replace(/^ /, ''));
+        return;
+      }
+      if (clean.startsWith('event:') || clean.startsWith('id:')
+        || clean.startsWith('retry:')) return;
+      // Ligne nue (continuation JSON sans préfixe data:) : rattachée.
+      dataLines.push(clean);
     };
     for (;;) {
       const { done, value } = await awaitFirstChunk(reader.read());
       if (timedOut && emitted === 0) throw timeoutError();
       if (done) break;
-      buffer += decoder.decode(value, { stream: true });
+      const chunkText = decoder.decode(value, { stream: true });
+      if (rawSample.length < 600) rawSample += chunkText.slice(0, 600 - rawSample.length);
+      buffer += chunkText;
       let nl = buffer.indexOf('\n');
       while (nl >= 0) {
         handleLine(buffer.slice(0, nl));
@@ -218,8 +290,27 @@ async function streamOneModel({
         nl = buffer.indexOf('\n');
       }
     }
-    if (buffer.trim()) handleLine(buffer);
+    buffer += decoder.decode();
+    if (buffer) handleLine(buffer);
+    flushEvent();
     if (timedOut && emitted === 0) throw timeoutError();
+    // Aucun delta mais un texte complet dans l'événement de fin (ou une
+    // réponse JSON non streamée) : on le relaie plutôt que du vide.
+    if (emitted === 0 && completedText) emitText(completedText);
+    if (emitted === 0) {
+      // Flux terminé sans le moindre texte : échec explicite (cascade
+      // vers le backup, puis erreur française + brut), jamais un
+      // « done » vide silencieux après le seul événement model.
+      const err = new Error(
+        `Gemini ${model} : flux terminé sans aucun morceau de texte `
+        + `(événements reçus : ${seenEventTypes.join(', ') || 'aucun'})`,
+      );
+      err.code = 'empty_stream';
+      err.detail = `événements: ${seenEventTypes.join(', ') || 'aucun'}\n`
+        + `début du flux brut: ${rawSample.slice(0, 500) || '(vide)'}`;
+      err.emitted = 0;
+      throw err;
+    }
     return emitted;
   } catch (err) {
     // Timeout premier morceau (et pas un abandon de l'utilisateur) :
@@ -284,7 +375,8 @@ export function createGeminiChat({
         if (signal?.aborted || err?.name === 'AbortError') {
           return { ok: false, code: 'aborted' };
         }
-        failures.push(`${model} : ${err instanceof Error ? err.message : String(err)}`);
+        failures.push(`${model} : ${err instanceof Error ? err.message : String(err)}`
+          + (err?.detail ? `\n  brut : ${err.detail}` : ''));
         if (emitted > 0) {
           // Échec en plein flux : pas de rejeu sur un autre modèle.
           emit({

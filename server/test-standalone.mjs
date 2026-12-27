@@ -266,6 +266,10 @@ try {
     aiChat.status === 200 && /text\/event-stream/.test(aiChat.headers.get('content-type') ?? '')
     && aiBody.includes('no_api_key') && aiBody.includes('GEMINI_API_KEY'),
     aiBody.slice(0, 200));
+  check('IA : /ai/chat SSE anti-buffering (x-accel-buffering no, no-transform)',
+    aiChat.headers.get('x-accel-buffering') === 'no'
+    && /no-transform/.test(aiChat.headers.get('cache-control') ?? ''),
+    JSON.stringify(Object.fromEntries(aiChat.headers)));
   const aiBad = await fetch(`${BASE}/ai/chat`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },

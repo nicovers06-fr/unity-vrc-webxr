@@ -619,17 +619,33 @@ const server = http.createServer((req, res) => {
         res.writeHead(400, { 'content-type': 'application/json' });
         return res.end(JSON.stringify({ error: 'messages invalides (liste de {role, content} attendue)' }));
       }
+      // Streaming SSE sans buffering : en-têtes anti-buffering pour le
+      // reverse-proxy (alwaysdata/nginx), en-têtes envoyés tout de
+      // suite, socket sans délai, et heartbeat en commentaire SSE pour
+      // garder le flux ouvert pendant que le modèle réfléchit. Chaque
+      // morceau est écrit dès son arrivée (res.write immédiat).
       res.writeHead(200, {
         'content-type': 'text/event-stream; charset=utf-8',
-        'cache-control': 'no-cache',
+        'cache-control': 'no-cache, no-transform',
         connection: 'keep-alive',
+        'x-accel-buffering': 'no',
       });
+      res.flushHeaders();
+      req.socket.setNoDelay(true);
       const abort = new AbortController();
       req.on('close', () => abort.abort());
       const emit = (event) => {
         if (!res.writableEnded) res.write(`data: ${JSON.stringify(event)}\n\n`);
       };
-      await geminiChat(messages, emit, abort.signal);
+      const heartbeat = setInterval(() => {
+        if (!res.writableEnded) res.write(': heartbeat\n\n');
+      }, 10_000);
+      heartbeat.unref?.();
+      try {
+        await geminiChat(messages, emit, abort.signal);
+      } finally {
+        clearInterval(heartbeat);
+      }
       if (!res.writableEnded) res.end();
     });
     return;

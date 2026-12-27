@@ -350,10 +350,14 @@ export async function streamGeminiProxy(opts: {
   let buffer = "";
   let full = "";
   let sawError: AiProxyError | null = null;
-  const handleLine = (line: string) => {
-    const trimmed = line.trim();
-    if (!trimmed.startsWith("data:")) return;
-    const payload = trimmed.slice(5).trim();
+  let sawDone = false;
+  // Parseur SSE par blocs d'événement : data: multi-lignes recollées,
+  // commentaires heartbeat ignorés, morceaux affichés dès l'arrivée.
+  let dataLines: string[] = [];
+  const flushEvent = () => {
+    if (dataLines.length === 0) return;
+    const payload = dataLines.join("\n").trim();
+    dataLines = [];
     if (!payload || payload === "[DONE]") return;
     let event: GeminiProxyEvent;
     try {
@@ -363,9 +367,22 @@ export async function streamGeminiProxy(opts: {
     }
     opts.onEvent(event);
     if (event.type === "delta") full += event.text;
+    if (event.type === "done") sawDone = true;
     if (event.type === "error") {
       sawError = new AiProxyError(event.message, event.detail ?? "", event.code ?? "");
     }
+  };
+  const handleLine = (line: string) => {
+    const clean = line.replace(/\r$/, "");
+    if (clean === "") { flushEvent(); return; }
+    if (clean.startsWith(":")) return;
+    if (clean.startsWith("data:")) {
+      dataLines.push(clean.slice(5).replace(/^ /, ""));
+      return;
+    }
+    if (clean.startsWith("event:") || clean.startsWith("id:")
+      || clean.startsWith("retry:")) return;
+    dataLines.push(clean);
   };
   for (;;) {
     const { done, value } = await reader.read();
@@ -378,7 +395,20 @@ export async function streamGeminiProxy(opts: {
       nl = buffer.indexOf("\n");
     }
   }
-  if (buffer.trim()) handleLine(buffer);
+  buffer += decoder.decode();
+  if (buffer) handleLine(buffer);
+  flushEvent();
   if (sawError) throw sawError;
+  if (!full) {
+    // Flux fermé sans le moindre texte (ex. seul l'événement model est
+    // arrivé) : erreur explicite, jamais une réponse vide silencieuse.
+    throw new AiProxyError(
+      "Gemini n'a renvoyé aucun texte : le flux s'est fermé sans réponse. "
+      + "Réessaie ; si ça persiste, le détail brut ci-dessous aidera à diagnostiquer.",
+      sawDone ? "événement done reçu sans aucun delta texte"
+        : "flux SSE fermé sans delta ni done",
+      "empty_stream",
+    );
+  }
   return full;
 }
