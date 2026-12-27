@@ -1,0 +1,185 @@
+# AGENTS.md — Éditeur de map Unity WebXR VRChat
+
+Source unique d'instructions pour **tous les orchestrateurs d'agents**
+(Claude Code, Codex, OpenClaw, Copilot, Cursor, Gemini, Windsurf, Cline,
+Aider, Continue, OpenCode, Zed, Muse…). Les fichiers spécifiques à chaque
+outil (`CLAUDE.md`, `GEMINI.md`, `.github/muse-instructions.md`,
+`.cursor/rules/`, …) sont des **shims générés** qui pointent ici : ne les
+édite jamais à la main. Les skills métier vivent dans `agents/skills/`
+(source unique) et sont miroitées par `node scripts/agent-sync.mjs` vers
+`.agents/skills/`, `.claude/skills/` et `skills/` (OpenClaw). Voir
+[agents/README.md](agents/README.md) et `agent-manifest.json`.
+
+## Produit
+
+Éditeur de map **VRChat-first** dans le navigateur, UX/UI/DX calquées sur
+Unity : Hierarchy / Scene / Inspector / Project / Console, gizmos, Play,
+scripts TypeScript → Udon# (ou Udon# direct), multi-joueurs P2P en rooms
+protégées par code avec vocal, WebXR (Quest), export zip Unity.
+Référence figée : **Unity 2022.3.22f1 · VRChat SDK Worlds 3.10.7**
+(`UNITY_REFERENCE_VERSION` / `VRC_SDK_WORLDS_VERSION` dans
+`client/src/model.ts`). Pas Unity 6 : VRChat ne le supporte pas.
+Production : https://unity-multi-vrc.nicovers06.fr/ — doc utilisateur
+publique sur `/docs`, specs/ADR **jamais** servis sur le web.
+
+Compteurs qui font foi (vérifiés par `scripts/agent-verify.mjs`) :
+**70 outils WebMCP · 42 objets prêts à poser · 42 composants · 9 prefabs
+officiels du SDK**. Si ton changement les modifie, mets à jour code, spec,
+doc utilisateur, README et ce fichier dans le même changement, puis relance
+`node scripts/agent-sync.mjs` (le manifeste et `llms.txt` portent les
+compteurs).
+
+## Architecture
+
+| Zone | Rôle |
+| --- | --- |
+| `client/src/App.tsx` | Éditeur React complet + registre des 70 outils WebMCP (mêmes fonctions que l'UI) |
+| `client/src/model.ts` | Modèle de scène, catalogues (42 prêts à poser, 42 composants, 9 prefabs SDK), validations/budgets VRChat, export `.unity` YAML |
+| `client/src/Editor3D.ts` | Rendu Three.js, gizmos, WebXR, avatars |
+| `client/src/udon.ts`, `udonAssist.ts`, `highlight.ts`, `ScriptEditor.tsx` | Sous-ensemble TS → UdonSharp, aide à l'écriture, coloration syntaxique |
+| `client/src/playSim.ts` | Simulation Play des scripts + interaction paramétrable par objet |
+| `client/src/projectZip.ts` | Import/export zip projet Unity (round-trip exact de notre export) |
+| `client/src/network.ts`, `projectSync.ts`, `roomLink.ts`, `pseudoStorage.ts` | Mesh WebRTC P2P, ops de sync, lien `?room=CODE`, pseudo local |
+| `client/src/aiAgent.ts`, `AiPanel.tsx` | Agent IA intégré : LanguageModel Chrome d'abord, proxy Gemini ensuite |
+| `client/src/webmcp.ts` | Enregistrement WebMCP (`document.modelContext`) |
+| `client/src/layout.ts`, `LayoutSeparator.tsx`, `phoneMode.ts` | Docking/panneaux **locaux**, mode téléphone spectateur |
+| `server/src/actions.ts` + `schema.ts` | Actions de l'espace hébergé (SQLite, Drizzle) : rooms, signaux, workspace solo |
+| `server/standalone.mjs` | Serveur auto-hébergé Node, **un seul port** : front, `POST /actions`, `WS /relay`, `/docs`, `/vscode`, `/ai/*`, `/health`, `/llms.txt`, `/agent-manifest.json` |
+| `server/docs.mjs` | Rendu `/docs` depuis `docs/utilisateur/*.md` (liste blanche `DOC_PAGES`) |
+| `server/ai-proxy.mjs` | Proxy Gemini streaming SSE, clé côté serveur uniquement |
+| `server/websocket-relay/` | Relais de signalisation WebRTC (logique partagée) |
+| `vscode/` | Clone VS Code (Monaco) servi sur `/vscode`, `udon.d.ts` + `UdonSharp.cs` générés |
+| `agents/` | Source unique agentification : skills, sous-agents Claude, bootstrap OpenClaw, serveur MCP local |
+| `docs/utilisateur/` | Doc publique `/docs` · `docs/specs/`, `docs/adr/` internes repo uniquement |
+
+Deux runtimes, **un seul contrat** : espace hébergé (SQLite, `drizzle/*.sql`)
+et standalone (PostgreSQL, `server/postgres/migrations/*.sql`).
+`client/src/api.ts` reflète le contrat des deux serveurs : toute évolution
+d'action se répercute dans `server/src/actions.ts`, `server/standalone.mjs`
+**et** `client/src/api.ts`.
+
+## Commandes réelles
+
+```bash
+bun install                      # dépendances (paquets publics dans le repo)
+bun run typecheck                # client + serveur, strict
+bun run build:client             # front -> client/dist (Bun + Tailwind)
+node server/standalone.mjs       # front + back + relais + docs, un port (voir .env.example)
+node server/websocket-relay/test.mjs
+node server/test-standalone.mjs  # bout en bout standalone (faux upstream IA inclus)
+node server/test-ai-proxy.mjs
+bun client/test-catalog.ts       # + les autres client/test-*.ts (un par domaine)
+node scripts/agent-sync.mjs      # régénère miroirs skills + shims orchestrateurs
+node scripts/agent-verify.mjs    # cohérence agentification (miroirs, liens, secrets, compteurs, MCP)
+node scripts/agent-setup.mjs     # vérifie l'environnement + instructions par orchestrateur
+node agents/mcp/server.mjs       # serveur MCP local stdio (lecture + vérifications sûres)
+node scripts/bundle.mjs --env-file .env --out bundle   # bundle déployable alwaysdata
+```
+
+Dans l'espace Muse hébergé, le build/publication passe par les outils
+web-artifact du builder (pas `bun run build` à la main) et `app.db` ne se
+manipule jamais en sqlite direct. Dans le repo public, les commandes
+ci-dessus font foi.
+
+## Invariants — ne jamais casser
+
+1. **1 projet par room, solo jamais synchronisé** (ADR-0013) : chaque room
+   stocke son projet complet ; le projet solo du workspace n'est ni lu ni
+   écrit par une room, ni écrasé en rejoignant/quittant. Sync remote par
+   ops incrémentales P2P (~50 ms), sauvegarde serveur pour les arrivants
+   tardifs.
+2. **Pseudo strictement local** (ADR-0021/0022) : `localStorage` du
+   navigateur uniquement (auto-saisie), envoyé au serveur seulement pour
+   reconnaître le créateur synchronisé en session, **jamais persisté comme
+   préférence, jamais renvoyé à un client** (les autres s'affichent
+   « Créateur » + couleur), jamais dans l'URL (le lien de room ne porte
+   que `?room=MAP-XXXX-XXXX`, jonction au clic Rejoindre, pas automatique).
+3. **Téléphone spectateur** (ADR-0020) : < 768 px (ou tactile paysage bas)
+   = vue 3D seule, aucun panneau, édition refusée UI **et** WebMCP
+   (`phoneWebMcpBlocked`) ; tablette ≥ 768 px et PC = éditeur complet.
+4. **Disposition strictement locale** (ADR-0023) : tailles de zones,
+   docking d'onglets, panneaux fermés/ouverts (boutons détachés swipe
+   desktop/tablette) vivent en `localStorage`, jamais synchronisés avec
+   les créateurs d'une room.
+5. **IA intégrée** (ADR-0015) : LanguageModel Chrome (Gemini Nano) en
+   priorité si `availability()` le dit, sinon proxy Gemini serveur en
+   streaming ; clé `GEMINI_API_KEY` côté serveur uniquement, jamais dans
+   le bundle client, une URL ou un log. Agent désactivé par défaut, état
+   local, confirmation utilisateur pour les outils `consequential`.
+6. **WebMCP = parité complète** (ADR-0009, spec 06) : tout ce qui se fait
+   à la main passe par un outil appelant les mêmes fonctions que l'UI
+   (undo, diffusion multi, persistance, validations identiques).
+   Annotations honnêtes `readOnly`/`consequential`, descriptions et
+   erreurs en français exploitables, énumérations dérivées des catalogues
+   (jamais codées en dur). Jamais exposés : identifiants TURN, copie
+   presse-papiers (l'outil renvoie le lien), conversation IA elle-même.
+7. **Migrations parallèles** (ADR-0002) : tout changement de schéma =
+   `server/src/schema.ts` + nouvelle migration `drizzle/NNNN_*.sql` +
+   même numéro `server/postgres/migrations/NNNN_*.sql`, jamais un seul
+   des deux, jamais réécrire une migration appliquée.
+8. **Images en base64 texte** (ADR-0017) : logo/favicon/OG dans
+   `client/public-assets/*.png.b64`, décodés au build ; aucun PNG binaire
+   dans le repo (push GitHub UTF-8 uniquement).
+9. **`package.json` public jamais écrasé** par celui de l'espace hébergé
+   (dépendances `file:` locales) ; n'y ajouter que des scripts publics
+   valides (`node scripts/…`, `bun …`).
+10. **Specs/ADR jamais sur le web** (ADR-0012) : pas dans le bundle
+    (`scripts/bundle.mjs` refuse), aucune route standalone, aucun lien
+    depuis l'app, `/docs` ou `llms.txt`. Doc utilisateur = `docs/utilisateur/`
+    + entrée dans `DOC_PAGES` (`server/docs.mjs`).
+11. **Erreurs en français + détail brut** : message utilisateur français
+    exploitable, et quand un amont échoue (Gemini, DB), statut + corps brut
+    dans l'erreur affichée/loggée — jamais d'échec silencieux, jamais de
+    secret dans le message.
+12. **Export VRChat honnête** (ADR-0011) : composants VRChat/Dynamics/UI en
+    placeholders documentés à brancher dans Unity, réglages reportés ;
+    Build & Publish obligatoirement dans Unity. Ne jamais promettre un
+    build prêt à publier.
+13. **Sans molette ni clic milieu** : zoom boutons +/− et touches, pan outil
+    Main (Q), clavier complet — sans retirer molette/clic milieu.
+14. **Jamais de cartes imbriquées** dans l'UI ; paddings de blocs égaux ;
+    asymétrie bienvenue quand elle sert la lisibilité Unity.
+
+## Workflow de changement
+
+1. Lis la spec du domaine (`docs/specs/`) et les ADR liés avant de coder ;
+   en cas de divergence, le code fait foi et la spec se corrige dans le
+   même changement.
+2. Choisis le skill métier dans `agents/skills/` (composant VRChat,
+   script Udon, outil WebMCP, migration double, multi/room, doc/spec/ADR,
+   release, debug production, import/export zip) et suis sa checklist.
+3. Toute fonction manuelle nouvelle ajoute/étend un outil WebMCP dans le
+   même changement ; toute page doc nouvelle entre dans `DOC_PAGES` ;
+   toute décision structurante donne un ADR (nouveau numéro, jamais
+   réécrire un ADR accepté).
+4. Tests : le `client/test-*.ts` du domaine + typecheck + tests serveur
+   concernés ; nouveau comportement = nouveau test ou extension.
+5. `node scripts/agent-sync.mjs && node scripts/agent-verify.mjs` si tu as
+   touché `agents/`, les compteurs, la doc ou les shims.
+6. Avant push : **grep du code exporté** pour la nouveauté (elle doit
+   exister dans ce qui part), vérifier le diff du commit sur GitHub après
+   push — un commit vide a déjà été livré et repéré. Ne jamais annoncer
+   « terminé » sans cette preuve.
+7. `.github/workflows/` n'est **jamais** poussé par un agent (permission
+   `workflows` absente) : le propriétaire copie le workflow lui-même.
+
+## Déploiement et secrets
+
+CI/CD alwaysdata (spec 08, ADR-0006/0007/0008) : build front, bundle
+(`scripts/bundle.mjs`, specs/ADR exclus et vérifiés absents), SCP par mot
+de passe, restart via API alwaysdata, `/health` en preuve. Secrets
+uniquement en variables d'environnement / `.env` non commité (voir
+`.env.example` pour les **noms** : `PORT`, `HOST`, `DATABASE_URL`,
+`GEMINI_API_KEY`, `POSTGRES_*`) : jamais de valeur dans le code, la doc,
+un shim agent, un log ou un commit. Le serveur MCP local et les hooks
+Claude ne lisent aucun secret.
+
+## Limites honnêtes
+
+Pas tout Unity (pas de terrain sculpté, meshes importés, textures,
+éditeur Animator/Canvas dédié) ; mesh P2P 8 joueurs max, NAT strict sans
+TURN peut bloquer le vocal ; WebXR exige casque/navigateur compatibles en
+pleine page ; WebMCP est une API navigateur expérimentale (les outils
+vivent dans la page ouverte, aucun repli serveur) ; le MCP local lit le
+repo et lance des vérifications sûres, il ne pilote pas l'éditeur ouvert
+(c'est WebMCP) et ne déploie rien.

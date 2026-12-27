@@ -1932,8 +1932,9 @@ export function App() {
   // documentation publique de production, dans un nouvel onglet dans les
   // deux cas. Aucun lien vers les documents internes du repo (specs/ADR),
   // qui ne sont pas servis sur le web.
-  const openDocumentation = useCallback(() => {
-    const url = standalone ? "/docs" : "https://unity-multi-vrc.nicovers06.fr/docs";
+  const openDocumentation = useCallback((slug?: string) => {
+    const base = standalone ? "/docs" : "https://unity-multi-vrc.nicovers06.fr/docs";
+    const url = slug ? `${base}/${slug}` : base;
     const win = window.open(url, "_blank", "noopener");
     if (!win) {
       setNotice(`Documentation : ${url} — si l'onglet a été bloqué par le navigateur, ouvre ce lien manuellement.`);
@@ -2707,6 +2708,16 @@ export function App() {
         sdkPrefabCount: SDK_PREFABS.length,
         sdkPrefabInstances: a.scene.objects.filter((o) => o.sdkPrefabId).length,
         room: roomState(),
+        // Surfaces agent (agentification tous orchestrateurs) : WebMCP
+        // pilote cet éditeur ouvert ; le MCP local du repo lit/vérifie le
+        // code ; llms.txt/manifeste sont servis par le standalone.
+        agents: {
+          webmcpTools: 70,
+          orchestrators: ["Claude Code", "Codex", "OpenClaw", "Copilot", "Cursor", "Gemini", "Windsurf", "Cline", "Continue", "Aider", "OpenCode", "Zed"],
+          skills: 9, specialists: 6,
+          mcpLocal: "node agents/mcp/server.mjs",
+          documentation: "/docs/agents",
+        },
         unityReference: UNITY_REFERENCE_LABEL,
       };
     };
@@ -3634,7 +3645,7 @@ export function App() {
           platform: { type: "string", enum: ["pc", "quest"], description: "Plateforme cible VRChat (onglet SDK)." },
           projectFolder: { type: "string", enum: ["Assets", "Scenes", "Materials", "Prefabs", "Scripts", "Packages", "VRChat SDK - Worlds", "SDK Prefabs"], description: "Dossier affiché dans Project (SDK Prefabs = Packages > VRChat SDK - Worlds > Prefabs, prefabs officiels du SDK)." },
           hierarchySearch: { type: "string", description: "Recherche dans la Hierarchy (chaîne vide pour effacer)." },
-          dialog: { type: "string", enum: ["none", "help", "settings", "vrHelp", "newProject", "documentation", "startup"], description: "Dialogue à ouvrir (none = fermer Aide/Preferences/aide VR ; documentation = Help > Documentation, ouvre /docs dans un nouvel onglet ; startup = Window > Popup de démarrage, créer/rejoindre une room, hors room uniquement comme le menu)." },
+          dialog: { type: "string", enum: ["none", "help", "settings", "vrHelp", "newProject", "documentation", "startup", "agents"], description: "Dialogue à ouvrir (none = fermer Aide/Preferences/aide VR ; documentation = Help > Documentation, ouvre /docs dans un nouvel onglet ; startup = Window > Popup de démarrage, créer/rejoindre une room, hors room uniquement comme le menu ; agents = Help > Agents & orchestrateurs, ouvre l’aide agents/WebMCP/MCP local)." },
         }),
         execute: (args) => {
           const a = A();
@@ -3642,7 +3653,7 @@ export function App() {
           const bottomTab = asEnum(args, "bottomTab", ["project", "console", "vrcsdk", "room", "scripts"] as const);
           const platform = asEnum(args, "platform", ["pc", "quest"] as const);
           const projectFolder = asEnum(args, "projectFolder", ["Assets", "Scenes", "Materials", "Prefabs", "Scripts", "Packages", "VRChat SDK - Worlds", "SDK Prefabs"] as const);
-          const dialog = asEnum(args, "dialog", ["none", "help", "settings", "vrHelp", "newProject", "documentation", "startup"] as const);
+          const dialog = asEnum(args, "dialog", ["none", "help", "settings", "vrHelp", "newProject", "documentation", "startup", "agents"] as const);
           const aiEnabledArg = asBool(args, "aiEnabled");
           const aiPanelArg = asBool(args, "aiPanel");
           const dockTab = asEnum(args, "dockTab", ["hierarchy", "scene", "game", "inspector", "ai", "project", "console", "vrcsdk", "room", "scripts"] as const);
@@ -3689,6 +3700,7 @@ export function App() {
           else if (dialog === "vrHelp") a.setVrHelpOpen(true);
           else if (dialog === "newProject") a.openNewProject();
           else if (dialog === "documentation") a.openDocumentation();
+          else if (dialog === "agents") a.setHelpOpen(true);
           else if (dialog === "startup") {
             if (a.roomCode) throw new Error("Popup de démarrage indisponible en room (comme Window > Popup de démarrage, grisé) : quitte la room d'abord avec leave_room.");
             a.reopenWelcome();
@@ -4281,6 +4293,7 @@ export function App() {
       { sep: true, label: "" },
       { label: "Raccourcis Unity", action: () => setHelpOpen(true) },
       { label: "Outils WebMCP", action: () => setHelpOpen(true) },
+      { label: "Agents & orchestrateurs", action: () => setHelpOpen(true) },
       { label: "Scripts TypeScript / Udon#", action: () => activateTab("scripts", { mobile: true }) },
       { label: "Limites VRChat / multi", action: () => setHelpOpen(true) },
     ],
@@ -6301,6 +6314,23 @@ export function App() {
               ))}
               {webMcp === null && <p className="px-2.5 py-2 text-[var(--dim)]">Chargement de la liste…</p>}
             </div>
+            <h3 className="font-semibold mt-4">Agents &amp; orchestrateurs (Claude, Codex, OpenClaw…)</h3>
+            <p className="text-[var(--dim)] mt-1">
+              Le projet est <strong className="text-[var(--text)]">agentifié pour tous les orchestrateurs</strong> :
+              source unique <span className="mono">AGENTS.md</span> + <span className="mono">agents/</span> (9 skills métier,
+              6 agents spécialistes qui utilisent ces skills), miroirs et shims générés pour Claude Code
+              (<span className="mono">CLAUDE.md</span>, <span className="mono">.claude/</span>), Codex
+              (<span className="mono">.agents/skills</span>, <span className="mono">.codex/</span>), OpenClaw
+              (<span className="mono">skills/</span>, bootstrap workspace), Copilot, Cursor, Gemini, Windsurf,
+              Cline, Continue, Aider, OpenCode et Zed. Un <strong className="text-[var(--text)]">serveur MCP local</strong>
+              (<span className="mono">node agents/mcp/server.mjs</span>, zéro secret) lit le repo et lance des
+              vérifications sûres ; pour piloter cet éditeur ouvert, c’est WebMCP ci-dessus. Découverte :
+              <span className="mono"> /llms.txt</span> et <span className="mono">/agent-manifest.json</span> sur le
+              serveur auto-hébergé. Guide pas à pas :{" "}
+              <button type="button" className="text-[var(--cyan)] underline" onClick={() => { openDocumentation("agents"); }}>
+                documentation Agents &amp; orchestrateurs (/docs/agents)
+              </button>.
+            </p>
             <h3 className="font-semibold mt-4">Scripts TypeScript → Udon# et Udon# direct</h3>
             <ul className="list-disc pl-5 text-[var(--dim)] space-y-1 mt-1">
               <li>Onglet <strong>Scripts</strong> (panneau du bas) : crée des scripts <span className="mono">.ts</span> convertis en UdonSharp <span className="mono">.cs</span> à l'export, ou des scripts <span className="mono">.cs</span> Udon# directs exportés tels quels dans <span className="mono">Assets/Scripts/</span>. Attache un script à l'objet sélectionné : son Udon Behaviour référence le programme généré.</li>

@@ -40,7 +40,8 @@ audits/
 # OS / éditeurs
 .DS_Store
 .idea/
-.vscode/
+.vscode/*
+!.vscode/mcp.json
 
 # Bundle de déploiement généré par la CI (contient le .env de production)
 bundle/

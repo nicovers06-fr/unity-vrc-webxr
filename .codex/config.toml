@@ -1,0 +1,5 @@
+# Fichier généré par scripts/agent-sync.mjs — ne pas éditer. Source unique : AGENTS.md + agents/ (voir agents/README.md).
+# Codex lit AGENTS.md + .agents/skills ; spécialistes dans .codex/agents/.
+[mcp_servers.unity-vrc-editor]
+command = "node"
+args = ["agents/mcp/server.mjs"]

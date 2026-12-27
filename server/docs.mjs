@@ -30,6 +30,7 @@ export const DOC_PAGES = [
   'vr-quest',
   'export-vrchat',
   'webmcp',
+  'agents',
   'ia',
   'raccourcis',
   'auto-hebergement',

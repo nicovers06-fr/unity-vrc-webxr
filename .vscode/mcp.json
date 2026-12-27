@@ -1,0 +1,11 @@
+{
+  "servers": {
+    "unity-vrc-editor": {
+      "type": "stdio",
+      "command": "node",
+      "args": [
+        "agents/mcp/server.mjs"
+      ]
+    }
+  }
+}

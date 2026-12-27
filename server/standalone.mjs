@@ -501,6 +501,7 @@ const MIME = {
   '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg',
   '.webp': 'image/webp', '.ico': 'image/x-icon', '.woff2': 'font/woff2',
   '.webmanifest': 'application/manifest+json',
+  '.txt': 'text/plain; charset=utf-8',
   '.wasm': 'application/wasm', '.map': 'application/json',
 };
 function serveFront(req, res, pathname) {
@@ -550,6 +551,11 @@ const server = http.createServer((req, res) => {
       ok: true, service: 'unity-vrc-webxr-standalone', front: frontBuilt(),
       database: dbStatus, ...(dbStatus === 'ok' ? {} : { databaseError: dbError }),
       docs: docsAvailable(DOCS_DIR),
+      agents: {
+        llms: fs.existsSync(path.join(DIST_DIR, 'llms.txt')),
+        manifest: fs.existsSync(path.join(DIST_DIR, 'agent-manifest.json')),
+        webmcpTools: 70, mcpLocal: 'node agents/mcp/server.mjs (repo, stdio)',
+      },
       vscode: fs.existsSync(VSCODE_INDEX),
       ai: {
         geminiConfigured: Boolean(GEMINI_API_KEY), models: GEMINI_MODELS,

@@ -78,14 +78,14 @@ Authentification dans le **premier message**, jamais dans l'URL :
 
 ```json
 → {"type":"join","room":"MAP-XXXX-XXXX","code":"MAP-XXXX-XXXX","pseudo":"Nico","peerId":"peer-…","color":"#ff7a1a"}
-← {"type":"welcome","peerId":"…","peers":[{"peerId":"…","pseudo":"Ruby"}]}
-← {"type":"peers","peers":[{"id":"…","pseudo":"Ruby","color":"#2dd4ee","pos":[0,1.6,4],"yaw":0,"mic":false}]}
-← {"type":"peer-joined","peerId":"…","pseudo":"…"}
-← {"type":"peer-left","peerId":"…","pseudo":"…"}
+← {"type":"welcome","peerId":"…","peers":[{"peerId":"…"}]}
+← {"type":"peers","peers":[{"id":"…","color":"#2dd4ee","pos":[0,1.6,4],"yaw":0,"mic":false}]}
+← {"type":"peer-joined","peerId":"…"}
+← {"type":"peer-left","peerId":"…"}
 → {"type":"signal","to":"<peerId>","payload":{"kind":"sdp|ice",…}}
-← {"type":"signal","from":"<peerId>","pseudo":"…","payload":{…}}
+← {"type":"signal","from":"<peerId>","payload":{…}}
 → {"type":"broadcast","payload":{…}}   (secours présence si le P2P échoue)
-← {"type":"broadcast","from":"<peerId>","pseudo":"…","payload":{…}}
+← {"type":"broadcast","from":"<peerId>","payload":{…}}
 → {"type":"ping","t":123}
 ← {"type":"pong","t":123}
 ```
@@ -94,7 +94,7 @@ Authentification dans le **premier message**, jamais dans l'URL :
 (identité stable, déjà connue des actions serveur), sinon le relais génère
 un `peerId`. L'ancien champ `data` reste accepté à la place de `payload`,
 et les messages relayés portent les deux. La liste `peers` au format
-éditeur (`id/pseudo/color/pos/yaw/mic`) est diffusée à chaque arrivée et
+éditeur (`id/color/pos/yaw/mic`, jamais de pseudo : le pseudo du `join` ne sert qu'à reconnaître le créateur côté relais) est diffusée à chaque arrivée et
 départ ; `pos/yaw/mic` y sont des valeurs par défaut, la présence fine
 vient du DataChannel P2P et du heartbeat des actions serveur.
 

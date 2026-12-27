@@ -144,3 +144,5 @@ Les identifiants et le mot de passe **TURN ne transitent jamais par WebMCP**, ni
 Sur **téléphone** (mode spectateur), les outils d'édition sont refusés avec un message explicite, comme l'interface tactile : seules les lectures et les actions non éditantes (caméra, Play, interaction, rejoindre/quitter une room, micro, lien d'invitation) restent autorisées. Exceptions assumées : tes identifiants TURN ne transitent jamais par WebMCP, et `get_room_link` renvoie le lien sans toucher à ton presse-papiers.
 
 Les erreurs d'outils sont renvoyées en français, de façon exploitable par l'agent (objet introuvable, nom ambigu avec les id candidats, paramètre invalide avec les valeurs possibles…), jamais en exception brute illisible.
+
+WebMCP pilote l'éditeur **ouvert**. Pour faire évoluer le projet lui-même avec Claude Code, Codex, OpenClaw ou un autre orchestrateur (skills, agents spécialistes, MCP local), voir [Agents et orchestrateurs](agents.md).

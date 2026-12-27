@@ -158,6 +158,32 @@ async function checkDocs(health) {
     raw.status === 200 && (raw.headers.get('content-type') ?? '').includes('text/markdown')
       && rawText.startsWith('#'),
     `HTTP ${raw.status} ${raw.headers.get('content-type')}`);
+  // Agentification : page doc agents + découverte llms/manifeste.
+  const agentsPage = await fetch(`${BASE}/docs/agents`);
+  const agentsHtml = await agentsPage.text();
+  check('GET /docs/agents page orchestrateurs rendue (200, Claude/Codex/OpenClaw)',
+    agentsPage.status === 200 && agentsHtml.includes('OpenClaw')
+      && agentsHtml.includes('Claude Code') && agentsHtml.includes('Codex'),
+    `HTTP ${agentsPage.status}`);
+  if (health.front) {
+    const llms = await fetch(`${BASE}/llms.txt`);
+    const llmsText = await llms.text();
+    check('GET /llms.txt découverte agents (200, sans specs/ADR)',
+      llms.status === 200 && llmsText.includes('WebMCP')
+        && !llmsText.includes('docs/specs') && !llmsText.includes('docs/adr'),
+      `HTTP ${llms.status}`);
+    const manifestRes = await fetch(`${BASE}/agent-manifest.json`);
+    const manifest = await manifestRes.json().catch(() => null);
+    check('GET /agent-manifest.json compteurs 70/42/42/9',
+      manifestRes.status === 200 && manifest?.counters?.webmcpTools === 70
+        && manifest?.counters?.readyToPlace === 42
+        && manifest?.counters?.components === 42
+        && manifest?.counters?.sdkPrefabs === 9,
+      `HTTP ${manifestRes.status}`);
+    check('/health agents llms+manifest présents',
+      health.agents?.llms === true && health.agents?.manifest === true,
+      JSON.stringify(health.agents));
+  }
   // Non-exposition des documents internes : specs + ADR, toutes formes.
   for (const forbidden of [
     '/docs/specs', '/docs/adr', '/docs/specs/', '/docs/adr/',

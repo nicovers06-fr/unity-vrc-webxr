@@ -1,0 +1,4 @@
+# Fichier généré par scripts/agent-sync.mjs — ne pas éditer. Source unique : AGENTS.md + agents/ (voir agents/README.md).
+read:
+  - AGENTS.md
+  - CONVENTIONS.md

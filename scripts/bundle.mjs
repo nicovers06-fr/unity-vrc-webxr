@@ -11,6 +11,8 @@
 //   server/ai-proxy.mjs          proxy Gemini streaming de l'agent IA
 //                                (clé GEMINI_API_KEY côté serveur, .env)
 //   docs/utilisateur/            documentation utilisateur publique (/docs)
+//   client/dist/llms.txt + agent-manifest.json  découverte agents
+//                                (générés par scripts/agent-sync.mjs)
 //   vscode/index.html            clone de VS Code (Monaco), servi sur
 //                                /vscode par le standalone ; son README
 //                                reste dans le repo, non servi
@@ -61,6 +63,8 @@ if (outDir === rootDir || !outDir.startsWith(`${rootDir}${path.sep}`)) {
 
 const requiredFiles = [
   'client/dist/index.html',
+  'client/dist/llms.txt',
+  'client/dist/agent-manifest.json',
   'server/standalone.mjs',
   'server/docs.mjs',
   'server/ai-proxy.mjs',

@@ -73,6 +73,15 @@ for (const [source, name] of PNG_ASSETS) {
   await writeFile(path.join(outdir, name), png);
   await writeFile(path.join(outdir, "assets", name), png);
 }
+// Découverte agents (agentification tous orchestrateurs) : llms.txt et
+// agent-manifest.json, générés à la racine par scripts/agent-sync.mjs,
+// copiés à la racine de dist (URLs stables /llms.txt et
+// /agent-manifest.json du standalone) et dans dist/assets (espace hébergé).
+for (const name of ["llms.txt", "agent-manifest.json"]) {
+  const content = await readFile(path.join(clientDir, "..", name), "utf8");
+  await writeFile(path.join(outdir, name), content);
+  await writeFile(path.join(outdir, "assets", name), content);
+}
 const manifest = await readFile(path.join(publicAssetsDir, "manifest.webmanifest"), "utf8");
 await writeFile(path.join(outdir, "manifest.webmanifest"), manifest);
 await writeFile(path.join(outdir, "assets", "manifest.webmanifest"), manifest);

@@ -1,0 +1,273 @@
+{
+  "name": "unity-vrc-webxr-editor",
+  "title": "Éditeur de map Unity WebXR VRChat",
+  "production": "https://unity-multi-vrc.nicovers06.fr/",
+  "reference": {
+    "unity": "2022.3.22f1",
+    "vrchatSdkWorlds": "3.10.7"
+  },
+  "counters": {
+    "webmcpTools": 70,
+    "readyToPlace": 42,
+    "components": 42,
+    "sdkPrefabs": 9
+  },
+  "instructions": "AGENTS.md",
+  "skills": [
+    {
+      "name": "unity-vrc-composant",
+      "source": "agents/skills/unity-vrc-composant/SKILL.md",
+      "mirrors": [
+        ".agents/skills/unity-vrc-composant/SKILL.md",
+        ".claude/skills/unity-vrc-composant/SKILL.md",
+        "skills/unity-vrc-composant/SKILL.md"
+      ]
+    },
+    {
+      "name": "unity-vrc-debug-prod",
+      "source": "agents/skills/unity-vrc-debug-prod/SKILL.md",
+      "mirrors": [
+        ".agents/skills/unity-vrc-debug-prod/SKILL.md",
+        ".claude/skills/unity-vrc-debug-prod/SKILL.md",
+        "skills/unity-vrc-debug-prod/SKILL.md"
+      ]
+    },
+    {
+      "name": "unity-vrc-doc-spec-adr",
+      "source": "agents/skills/unity-vrc-doc-spec-adr/SKILL.md",
+      "mirrors": [
+        ".agents/skills/unity-vrc-doc-spec-adr/SKILL.md",
+        ".claude/skills/unity-vrc-doc-spec-adr/SKILL.md",
+        "skills/unity-vrc-doc-spec-adr/SKILL.md"
+      ]
+    },
+    {
+      "name": "unity-vrc-import-export",
+      "source": "agents/skills/unity-vrc-import-export/SKILL.md",
+      "mirrors": [
+        ".agents/skills/unity-vrc-import-export/SKILL.md",
+        ".claude/skills/unity-vrc-import-export/SKILL.md",
+        "skills/unity-vrc-import-export/SKILL.md"
+      ]
+    },
+    {
+      "name": "unity-vrc-migration",
+      "source": "agents/skills/unity-vrc-migration/SKILL.md",
+      "mirrors": [
+        ".agents/skills/unity-vrc-migration/SKILL.md",
+        ".claude/skills/unity-vrc-migration/SKILL.md",
+        "skills/unity-vrc-migration/SKILL.md"
+      ]
+    },
+    {
+      "name": "unity-vrc-multi-room",
+      "source": "agents/skills/unity-vrc-multi-room/SKILL.md",
+      "mirrors": [
+        ".agents/skills/unity-vrc-multi-room/SKILL.md",
+        ".claude/skills/unity-vrc-multi-room/SKILL.md",
+        "skills/unity-vrc-multi-room/SKILL.md"
+      ]
+    },
+    {
+      "name": "unity-vrc-release",
+      "source": "agents/skills/unity-vrc-release/SKILL.md",
+      "mirrors": [
+        ".agents/skills/unity-vrc-release/SKILL.md",
+        ".claude/skills/unity-vrc-release/SKILL.md",
+        "skills/unity-vrc-release/SKILL.md"
+      ]
+    },
+    {
+      "name": "unity-vrc-script-udon",
+      "source": "agents/skills/unity-vrc-script-udon/SKILL.md",
+      "mirrors": [
+        ".agents/skills/unity-vrc-script-udon/SKILL.md",
+        ".claude/skills/unity-vrc-script-udon/SKILL.md",
+        "skills/unity-vrc-script-udon/SKILL.md"
+      ]
+    },
+    {
+      "name": "unity-vrc-webmcp",
+      "source": "agents/skills/unity-vrc-webmcp/SKILL.md",
+      "mirrors": [
+        ".agents/skills/unity-vrc-webmcp/SKILL.md",
+        ".claude/skills/unity-vrc-webmcp/SKILL.md",
+        "skills/unity-vrc-webmcp/SKILL.md"
+      ]
+    }
+  ],
+  "specialists": [
+    {
+      "name": "docs-specs",
+      "skills": [
+        "unity-vrc-doc-spec-adr"
+      ],
+      "agents": {
+        "claude": ".claude/agents/docs-specs.md",
+        "codex": ".codex/agents/docs-specs.toml",
+        "generic": ".agents/agents/docs-specs.md",
+        "copilot": ".github/agents/docs-specs.agent.md",
+        "cursor": ".cursor/agents/docs-specs.md",
+        "gemini": ".gemini/agents/docs-specs.md",
+        "opencode": ".opencode/agent/docs-specs.md",
+        "openclaw": "openclaw-agents/docs-specs.md"
+      }
+    },
+    {
+      "name": "editor-webmcp",
+      "skills": [
+        "unity-vrc-webmcp",
+        "unity-vrc-composant"
+      ],
+      "agents": {
+        "claude": ".claude/agents/editor-webmcp.md",
+        "codex": ".codex/agents/editor-webmcp.toml",
+        "generic": ".agents/agents/editor-webmcp.md",
+        "copilot": ".github/agents/editor-webmcp.agent.md",
+        "cursor": ".cursor/agents/editor-webmcp.md",
+        "gemini": ".gemini/agents/editor-webmcp.md",
+        "opencode": ".opencode/agent/editor-webmcp.md",
+        "openclaw": "openclaw-agents/editor-webmcp.md"
+      }
+    },
+    {
+      "name": "multiplayer-webrtc",
+      "skills": [
+        "unity-vrc-multi-room",
+        "unity-vrc-migration"
+      ],
+      "agents": {
+        "claude": ".claude/agents/multiplayer-webrtc.md",
+        "codex": ".codex/agents/multiplayer-webrtc.toml",
+        "generic": ".agents/agents/multiplayer-webrtc.md",
+        "copilot": ".github/agents/multiplayer-webrtc.agent.md",
+        "cursor": ".cursor/agents/multiplayer-webrtc.md",
+        "gemini": ".gemini/agents/multiplayer-webrtc.md",
+        "opencode": ".opencode/agent/multiplayer-webrtc.md",
+        "openclaw": "openclaw-agents/multiplayer-webrtc.md"
+      }
+    },
+    {
+      "name": "qa-release",
+      "skills": [
+        "unity-vrc-release",
+        "unity-vrc-debug-prod"
+      ],
+      "agents": {
+        "claude": ".claude/agents/qa-release.md",
+        "codex": ".codex/agents/qa-release.toml",
+        "generic": ".agents/agents/qa-release.md",
+        "copilot": ".github/agents/qa-release.agent.md",
+        "cursor": ".cursor/agents/qa-release.md",
+        "gemini": ".gemini/agents/qa-release.md",
+        "opencode": ".opencode/agent/qa-release.md",
+        "openclaw": "openclaw-agents/qa-release.md"
+      }
+    },
+    {
+      "name": "scripts-udon",
+      "skills": [
+        "unity-vrc-script-udon"
+      ],
+      "agents": {
+        "claude": ".claude/agents/scripts-udon.md",
+        "codex": ".codex/agents/scripts-udon.toml",
+        "generic": ".agents/agents/scripts-udon.md",
+        "copilot": ".github/agents/scripts-udon.agent.md",
+        "cursor": ".cursor/agents/scripts-udon.md",
+        "gemini": ".gemini/agents/scripts-udon.md",
+        "opencode": ".opencode/agent/scripts-udon.md",
+        "openclaw": "openclaw-agents/scripts-udon.md"
+      }
+    },
+    {
+      "name": "vrchat-world",
+      "skills": [
+        "unity-vrc-composant",
+        "unity-vrc-import-export"
+      ],
+      "agents": {
+        "claude": ".claude/agents/vrchat-world.md",
+        "codex": ".codex/agents/vrchat-world.toml",
+        "generic": ".agents/agents/vrchat-world.md",
+        "copilot": ".github/agents/vrchat-world.agent.md",
+        "cursor": ".cursor/agents/vrchat-world.md",
+        "gemini": ".gemini/agents/vrchat-world.md",
+        "opencode": ".opencode/agent/vrchat-world.md",
+        "openclaw": "openclaw-agents/vrchat-world.md"
+      }
+    }
+  ],
+  "orchestrators": {
+    "claudeCode": [
+      "CLAUDE.md",
+      ".claude/skills/",
+      ".claude/agents/",
+      ".claude/settings.json",
+      ".mcp.json"
+    ],
+    "codex": [
+      "AGENTS.md",
+      ".agents/skills/",
+      ".codex/agents/",
+      ".codex/config.toml"
+    ],
+    "openclaw": [
+      "AGENTS.md",
+      "SOUL.md",
+      "TOOLS.md",
+      "IDENTITY.md",
+      "USER.md",
+      "skills/",
+      "openclaw-agents/"
+    ],
+    "copilot": [
+      ".github/muse-instructions.md",
+      ".github/agents/",
+      ".vscode/mcp.json"
+    ],
+    "cursor": [
+      ".cursor/rules/project.mdc",
+      ".cursor/agents/",
+      ".cursor/mcp.json"
+    ],
+    "gemini": [
+      "GEMINI.md",
+      ".gemini/agents/",
+      ".gemini/settings.json"
+    ],
+    "windsurf": [
+      ".windsurf/rules/project.md"
+    ],
+    "cline": [
+      ".muserules/project.md"
+    ],
+    "continue": [
+      ".continue/rules/project.md"
+    ],
+    "aider": [
+      "CONVENTIONS.md",
+      ".aider.conf.yml"
+    ],
+    "opencode": [
+      "opencode.json",
+      ".opencode/agent/"
+    ],
+    "zed": [
+      ".rules"
+    ]
+  },
+  "mcpLocal": {
+    "transport": "stdio",
+    "command": "node",
+    "args": [
+      "agents/mcp/server.mjs"
+    ],
+    "secrets": false
+  },
+  "webmcp": {
+    "tools": 70,
+    "surface": "navigateur, éditeur ouvert, parité UI complète"
+  },
+  "docs": "https://unity-multi-vrc.nicovers06.fr/docs"
+}

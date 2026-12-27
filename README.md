@@ -906,3 +906,8 @@ parité tables/colonnes est contrôlée par `node server/test-standalone.mjs`.
 ## Licence
 
 Voir le fichier `LICENSE` du repo.
+
+
+## Agents & orchestrateurs
+
+Le repo est agentifié pour Claude Code, Codex, OpenClaw et les autres orchestrateurs (Copilot, Cursor, Gemini, Windsurf, Cline, Aider, Continue, OpenCode, Zed…) : source unique `AGENTS.md` + `agents/` (9 skills métier, 6 agents spécialistes branchés sur leurs skills, serveur MCP local), fichiers par outil générés par `npm run agent:sync`, cohérence vérifiée par `npm run agent:verify`. Voir `agents/README.md`, `agent-manifest.json`, `llms.txt` et la doc `/docs/agents`.
