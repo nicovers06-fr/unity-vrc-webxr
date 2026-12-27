@@ -72,7 +72,7 @@ erDiagram
     peers {
         text id PK "peerId client"
         text room_hash "FK logique → rooms"
-        text pseudo
+        text pseudo "héritée, toujours vide (ADR-0021)"
         text color
         text pos "JSON [x,y,z]"
         real yaw
@@ -108,7 +108,7 @@ Pas de clés étrangères déclarées (nettoyage applicatif par TTL) ; `_migrati
 
 ## 5. Migrations parallèles
 
-Deux systèmes, même numérotation, même intention : `drizzle/NNNN_*.sql` (SQLite, espace) et `server/postgres/migrations/NNNN_*.sql` (PostgreSQL, standalone). **Tout changement de schéma = une migration dans chaque système, même numéro.** Actuel : 0001 initial, 0002 rooms/peers/signals, 0003 workspace_state, 0004 projet complet par room (blueprint/prefabs, ADR-0013). PostgreSQL : appliquées au démarrage du standalone et par `node server/migrate.mjs` (`--dry-run` sans connexion), chacune en transaction, suivies dans `_migrations`, réexécution sans danger. Parité vérifiée par `server/test-standalone.mjs` (rejeu des CREATE/DROP/ALTER ADD COLUMN, comparaison tables/colonnes).
+Deux systèmes, même numérotation, même intention : `drizzle/NNNN_*.sql` (SQLite, espace) et `server/postgres/migrations/NNNN_*.sql` (PostgreSQL, standalone). **Tout changement de schéma = une migration dans chaque système, même numéro.** Actuel : 0001 initial, 0002 rooms/peers/signals, 0003 workspace_state, 0004 projet complet par room (blueprint/prefabs, ADR-0013), 0005 purge du pseudo partagé de `workspace_state` (ADR-0021 : pseudo en localStorage local uniquement, serveur = présence de session seulement). PostgreSQL : appliquées au démarrage du standalone et par `node server/migrate.mjs` (`--dry-run` sans connexion), chacune en transaction, suivies dans `_migrations`, réexécution sans danger. Parité vérifiée par `server/test-standalone.mjs` (rejeu des CREATE/DROP/ALTER ADD COLUMN, comparaison tables/colonnes).
 
 ## 6. Documentation /docs et non-exposition
 

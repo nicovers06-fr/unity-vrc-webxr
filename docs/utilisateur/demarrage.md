@@ -6,7 +6,7 @@ Ouvre l'éditeur dans ton navigateur : en production, c'est [unity-multi-vrc.nic
 
 Au premier affichage, un écran d'accueil te demande :
 
-1. **Ton pseudo** — il s'affichera en nametag au-dessus de la tête de ton avatar (une boule avec 2 yeux) quand tu seras en multi ou en Play. 24 caractères maximum.
+1. **Ton pseudo** — 24 caractères maximum. Il est mémorisé uniquement dans le stockage local de ton navigateur, pour être pré-rempli à ta prochaine connexion depuis le même navigateur : il n'est jamais enregistré côté serveur comme préférence, donc la personne suivante ne retrouvera jamais ton pseudo. Dans une room, il est seulement envoyé au serveur pour reconnaître ton créateur synchronisé pendant la session : aucun autre client ne le reçoit (les autres créateurs s'affichent sous une étiquette générique « Créateur » et leur couleur).
 2. **La couleur de ton avatar** — choisis une des 8 couleurs proposées.
 
 Ensuite, trois choix :
@@ -39,7 +39,7 @@ Tu peux passer de l'un à l'autre à tout moment depuis l'onglet **Room & Vocal*
 
 L'éditeur distingue deux situations, et c'est important pour ne pas perdre ton travail :
 
-- **Propriétaire** : ton projet **solo** (scène, prefabs, Blueprint ID) et tes préférences (pseudo, couleur, relais, TURN) sont sauvegardés côté serveur, dans la base intégrée de l'espace ou de ton instance auto-hébergée. Tu retrouves tout à la prochaine ouverture. **Ctrl+S** sauvegarde explicitement le projet du contexte courant, et la plupart des modifications sont aussi persistées automatiquement, dans ce contexte uniquement.
+- **Propriétaire** : ton projet **solo** (scène, prefabs, Blueprint ID) et tes préférences (couleur, relais, TURN) sont sauvegardés côté serveur, dans la base intégrée de l'espace ou de ton instance auto-hébergée. Tu retrouves tout à la prochaine ouverture. **Ctrl+S** sauvegarde explicitement le projet du contexte courant, et la plupart des modifications sont aussi persistées automatiquement, dans ce contexte uniquement.
 - **Invité** (lien public partagé, ou visiteur distant d'une instance auto-hébergée) : ton projet solo part de la scène par défaut et vit **dans ta session**. Pour le conserver, exporte-le : **File > Save As… (JSON de scène)** pour le réimporter plus tard, ou **Builder pour VRChat** pour le zip Unity. En multi, le projet de la room est en plus conservé côté serveur (arrivants tardifs, retour dans la room), sans jamais toucher ton solo.
 
 Dans les deux cas, l'export JSON et le zip VRChat sont toujours disponibles : c'est ta copie de sécurité universelle.

@@ -26,9 +26,12 @@ function genCode(): string {
   return `MAP-${pick(4)}-${pick(4)}`;
 }
 
+// Aucun pseudo dans les réponses : le client ne reçoit le pseudo de
+// personne. Il est envoyé au serveur uniquement pour reconnaître le
+// créateur synchronisé pendant la session (ligne peers, TTL), jamais
+// rediffusé aux autres clients ni persisté comme préférence.
 const peerShape = z.object({
   id: z.string(),
-  pseudo: z.string(),
   color: z.string(),
   pos: z.array(z.number()),
   yaw: z.number(),
@@ -46,7 +49,7 @@ async function listPeers(ctx: Ctx, roomHash: string) {
       const parsed: unknown = JSON.parse(r.pos);
       if (Array.isArray(parsed) && parsed.every((v) => typeof v === "number")) pos = parsed as number[];
     } catch { /* keep default */ }
-    return { id: r.id, pseudo: r.pseudo, color: r.color, pos, yaw: r.yaw, mic: r.mic === 1 };
+    return { id: r.id, color: r.color, pos, yaw: r.yaw, mic: r.mic === 1 };
   });
 }
 
@@ -272,14 +275,15 @@ export const Actions = {
   // ---- Projet SOLO + préférences (base intégrée de l'espace) ----
   // 1 projet par room, et le solo à part : ce workspace ne contient QUE le
   // projet solo du propriétaire (scène, prefabs, Blueprint ID) et ses
-  // préférences (pseudo, couleur, relais, TURN), réservés au propriétaire
+  // préférences (couleur, relais, TURN — JAMAIS le pseudo, qui ne vit que
+  // dans le localStorage du navigateur de chacun), réservés au propriétaire
   // en lecture comme en écriture. Une room ne lit ni n'écrit jamais ici :
   // son projet vit dans sa ligne rooms. Un invité du lien public part de la
   // scène par défaut et ne reçoit une map qu'en rejoignant une room avec
   // son code ; seule l'URL du relais (pas un secret, le code de room l'est)
   // lui est renvoyée pour pouvoir rejoindre la même signalisation.
   loadWorkspace: defineAction({
-    description: "Charge, pour le propriétaire uniquement, son projet SOLO sauvegardé (scène, prefabs, blueprint — jamais celui d'une room) et ses préférences (pseudo, relais, TURN) depuis la base intégrée de l'espace.",
+    description: "Charge, pour le propriétaire uniquement, son projet SOLO sauvegardé (scène, prefabs, blueprint — jamais celui d'une room) et ses préférences (couleur, relais, TURN — jamais le pseudo, local au navigateur) depuis la base intégrée de l'espace.",
     request: z.object({}),
     response: z.object({
       isOwner: z.boolean(),
@@ -291,7 +295,6 @@ export const Actions = {
       sceneJson: z.string(),
       prefabsJson: z.string(),
       blueprintId: z.string(),
-      pseudo: z.string(),
       color: z.string(),
       relayUrl: z.string(),
       turnUrl: z.string(),
@@ -308,7 +311,6 @@ export const Actions = {
         sceneJson: isOwner ? (row?.sceneJson ?? "") : "",
         prefabsJson: isOwner ? (row?.prefabsJson ?? "[]") : "[]",
         blueprintId: isOwner ? (row?.blueprintId ?? "") : "",
-        pseudo: isOwner ? (row?.pseudo ?? "") : "",
         color: isOwner ? (row?.color ?? "#ff7a1a") : "#ff7a1a",
         relayUrl: row?.relayUrl ?? "",
         turnUrl: isOwner ? (row?.turnUrl ?? "") : "",
@@ -342,9 +344,8 @@ export const Actions = {
   }),
 
   savePreferences: defineAction({
-    description: "Sauvegarde les préférences du propriétaire (pseudo, couleur d'avatar, URL du relais WebSocket, serveur TURN) dans la base intégrée de l'espace.",
+    description: "Sauvegarde les préférences du propriétaire (couleur d'avatar, URL du relais WebSocket, serveur TURN — jamais le pseudo, qui reste dans le localStorage du navigateur) dans la base intégrée de l'espace.",
     request: z.object({
-      pseudo: z.string().max(24),
       color: z.string().max(16),
       relayUrl: z.string().max(512),
       turnUrl: z.string().max(512),
@@ -357,7 +358,8 @@ export const Actions = {
         return { ok: false, error: "Préférences persistées réservées au propriétaire de l'espace." };
       }
       const db = ctx.db<typeof schema>();
-      const set = { ...args, updatedAt: Date.now() };
+      // pseudo: "" purge toute valeur héritée de l'ancien stockage partagé.
+      const set = { ...args, pseudo: "", updatedAt: Date.now() };
       await db.insert(schema.workspaceState).values({ id: "main", ...set })
         .onConflictDoUpdate({ target: schema.workspaceState.id, set });
       return { ok: true, error: null };

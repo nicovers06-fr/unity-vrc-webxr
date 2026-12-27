@@ -4,7 +4,8 @@
 import { api } from "./api";
 import type { ProjectOp } from "./projectSync";
 
-export interface PeerInfo { id: string; pseudo: string; color: string; pos: number[]; yaw: number; mic: boolean }
+// Aucun pseudo reçu des autres clients : étiquette locale générique.
+export interface PeerInfo { id: string; color: string; pos: number[]; yaw: number; mic: boolean }
 export type DataMessage =
   | { t: "presence"; pos: [number, number, number]; yaw: number; mic: boolean }
   // Projet complet de la room (1 projet par room) : point de
@@ -16,7 +17,7 @@ export type DataMessage =
   // (objet créé/modifié/supprimé, meta) diffusées en quasi temps réel.
   | { t: "ops"; ops: ProjectOp[] }
   | { t: "scene"; sceneJson: string }
-  | { t: "hello"; pseudo: string; color: string };
+  | { t: "hello"; color: string };
 
 export interface RoomProject {
   sceneJson: string;
@@ -130,7 +131,7 @@ export class RoomNetwork {
           const msg = JSON.parse(String(ev.data)) as { type?: string; from?: string; payload?: unknown; peers?: PeerInfo[] };
           if (msg.type === "signal" && msg.from) void this.handleSignal(msg.from, msg.payload);
           if (msg.type === "peers" && Array.isArray(msg.peers)) {
-            // Le relais ne connaît que id/pseudo/color : on garde la
+            // Le relais ne renvoie que id/color (jamais de pseudo) : on garde la
             // présence fine déjà connue (heartbeat/DataChannel) pour ne
             // pas faire sauter les avatars à la position par défaut.
             const known = new Map(this.peers.map((p) => [p.id, p]));

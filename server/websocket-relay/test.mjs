@@ -32,17 +32,18 @@ try {
   check('A welcome, room vide, peerId respecté', wa.type === 'welcome' && wa.peers.length === 0 && wa.peerId === 'peer-aaaa');
   b.send({ type: 'join', room: 'MAP-TEST-0001', code: 'MAP-TEST-0001', pseudo: 'Ruby', peerId: 'peer-bbbb', color: '#2dd4ee' });
   const wb = await b.next();
-  check('B voit A avec son pseudo', wb.peers.length === 1 && wb.peers[0].pseudo === 'Nico');
+  check('B voit A SANS son pseudo (aucun pseudo reçu)', wb.peers.length === 1 && wb.peers[0].peerId === 'peer-aaaa' && !('pseudo' in wb.peers[0]) && !('pseudo' in wb));
   const joined = await a.next();
-  check('A notifié de Ruby', joined.type === 'peer-joined' && joined.pseudo === 'Ruby');
+  check('A notifié de l\'arrivée, sans pseudo', joined.type === 'peer-joined' && joined.peerId === 'peer-bbbb' && !('pseudo' in joined));
   await wait(150);
-  check('liste peers format éditeur reçue (id/pseudo/color)', Array.isArray(client.lastPeers)
+  check('liste peers format éditeur reçue (id/color, aucun pseudo)', Array.isArray(client.lastPeers)
     && client.lastPeers.length === 2
-    && client.lastPeers.some(p => p.id === 'peer-aaaa' && p.pseudo === 'Nico' && p.color === '#ff7a1a'));
+    && client.lastPeers.every(p => !('pseudo' in p))
+    && client.lastPeers.some(p => p.id === 'peer-aaaa' && p.color === '#ff7a1a'));
   // Protocole éditeur : payload
   a.send({ type: 'signal', room: 'MAP-TEST-0001', from: 'peer-aaaa', to: 'peer-bbbb', payload: { kind: 'sdp', sdp: 'fake-offer' } });
   const sig = await b.next();
-  check('signal payload relayé A -> B', sig.type === 'signal' && sig.from === 'peer-aaaa' && sig.payload.sdp === 'fake-offer');
+  check('signal payload relayé A -> B, sans pseudo', sig.type === 'signal' && sig.from === 'peer-aaaa' && sig.payload.sdp === 'fake-offer' && !('pseudo' in sig));
   // Ancien protocole : data
   b.send({ type: 'signal', to: 'peer-aaaa', data: { kind: 'answer', sdp: 'fake-answer' } });
   const sig2 = await a.next();
@@ -52,7 +53,7 @@ try {
   check('mauvais code = room isolée vide', wi.type === 'welcome' && wi.peers.length === 0);
   b.ws.close();
   const left = await a.next();
-  check('A notifié du départ de Ruby', left.type === 'peer-left');
+  check('A notifié du départ, sans pseudo', left.type === 'peer-left' && !('pseudo' in left));
   a.ws.close(); intrus.ws.close();
 } catch (e) { console.error('ERREUR', e); failed = true; }
 srv.kill('SIGTERM');

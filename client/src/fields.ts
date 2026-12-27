@@ -7,8 +7,10 @@ export const FIELDS = {
   saveProject: {
     blueprintId: { maxLength: 128 },
   },
+  // Pseudo : localStorage du navigateur uniquement, jamais envoyé au
+  // serveur (voir pseudoStorage.ts) — limite alignée sur joinFields.
+  pseudo: { maxLength: 24 },
   savePreferences: {
-    pseudo: { maxLength: 24 },
     relayUrl: { maxLength: 512 },
     turnUrl: { maxLength: 512 },
     turnUser: { maxLength: 256 },

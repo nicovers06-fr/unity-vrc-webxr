@@ -233,8 +233,8 @@ Edit > Preferences. Les objets se référencent par id ou nom exact
 - `validate_vrchat` (`readOnly`) — Validations VRChat de la map (spawn, Scene Descriptor, colliders, pickups, miroirs, budgets) et budgets performance estimés avec rang PC/Quest, comme l'onglet VRChat SDK.
 - `list_prefabs` (`readOnly`) — Liste des prefabs personnels (Assets/Prefabs) avec le type et le nom de l'objet source.
 - `list_materials` (`readOnly`) — Matériaux utilisés dans la scène (Assets/Materials) : nom du .mat, couleur, roughness, metalness et objets qui l'utilisent.
-- `get_preferences` (`readOnly`) — Préférences non secrètes : pseudo, couleur d'avatar, URL du relais WebSocket, mode auto-hébergé, propriétaire/invité, plateforme, Blueprint ID, et si un serveur TURN est configuré (jamais ses identifiants ni son mot de passe).
-- `get_room_state` (`readOnly`) — État multi-joueurs : room rejointe ou non, code, signalisation, joueurs présents (pseudo, couleur, micro, vocal P2P connecté), micro local.
+- `get_preferences` (`readOnly`) — Préférences non secrètes : couleur d'avatar, URL du relais WebSocket, mode auto-hébergé, propriétaire/invité, plateforme, Blueprint ID, et si un serveur TURN est configuré (jamais ses identifiants ni son mot de passe).
+- `get_room_state` (`readOnly`) — État multi-joueurs : room rejointe ou non, code, signalisation, joueurs présents (couleur, micro, vocal P2P connecté), micro local.
 - `get_console_logs` (`readOnly`) — Derniers messages de la Console de l'éditeur (log/warning/error), comme l'onglet Console.
 - `list_scripts` (`readOnly`) — Liste les scripts du projet (onglet Scripts) : nom, langage (typescript converti en Udon# à l'export, ou udonsharp direct exporté tel quel), objets attachés, et état de compilation de chacun.
 - `get_script` (`readOnly`) — Source complète d'un script du projet (par nom ou id), avec son langage et les objets auxquels il est attaché.
@@ -292,7 +292,7 @@ Edit > Preferences. Les objets se référencent par id ou nom exact
 - `set_snap` — Snap to Grid de la barre d'outils : activation et incrément de grille en mètres (0.1, 0.25, 0.5 ou 1, comme le menu déroulant).
 - `set_editor_view` — Disposition de l'éditeur comme le menu Window et les onglets : vue centrale Scene/Game, onglet du bas (Project, Console, VRChat SDK, Room, Scripts), panneaux Hierarchy/Inspector/bas affichés ou masqués, tailles locales des zones (`hierarchyWidth`/`inspectorWidth`/`bottomHeight`/`projectTreeWidth`/`scriptListWidth` en px, `mobilePanelHeight` en %, `resetLayout` ; bornées, persistées dans ce navigateur uniquement, jamais synchronisées avec la room), plateforme VRChat PC/Quest, dossier Project, recherche Hierarchy, et ouverture d'un dialogue (Aide, Preferences, aide VR, New Project, documentation).
 - `clear_console` — Vide la Console de l'éditeur (bouton Clear de l'onglet Console).
-- `set_preferences` — Règle les préférences non secrètes : pseudo, couleur d'avatar #rrggbb, URL du relais WebSocket public (wss://…, chaîne vide = signalisation intégrée ou /relay auto-hébergé). Persistées dans l'espace si propriétaire, appliquées à la prochaine connexion room. Les identifiants TURN ne transitent jamais par WebMCP : ils se règlent dans Edit > Preferences.
+- `set_preferences` — Règle les préférences non secrètes : couleur d'avatar #rrggbb, URL du relais WebSocket public (wss://…, chaîne vide = signalisation intégrée ou /relay auto-hébergé). Persistées dans l'espace si propriétaire, appliquées à la prochaine connexion room. Les identifiants TURN ne transitent jamais par WebMCP : ils se règlent dans Edit > Preferences.
 - `enter_vr` (`consequential`) — Entre en VR immersive WebXR (bouton « Entrer en VR »), rig au Spawn, manettes Quest actives. Exige un casque/navigateur WebXR et souvent un geste utilisateur : en fenêtre intégrée sans permission, l'aide VR s'ouvre comme au clic.
 
 ### Multi-joueurs
@@ -411,7 +411,7 @@ Deux modes de signalisation, au choix dans les préférences :
    configurer : l'éditeur utilise automatiquement le relais `/relay` du
    même serveur, sur le même port.
 
-Le projet solo (scène, prefabs, Blueprint ID) et les préférences (pseudo,
+Le projet solo (scène, prefabs, Blueprint ID) et les préférences (
 couleur, URL du relais, TURN) sont réservés au propriétaire : dans
 l'espace Muse, ils vivent dans sa base SQLite intégrée ; en auto-hébergé,
 dans la table `workspace_state` de PostgreSQL, accessible uniquement en
@@ -517,7 +517,7 @@ repartent sans redémarrage.
 ### Propriétaire / invité en auto-hébergé
 
 Hors espace Muse, il n'y a pas d'identité Muse. Le workspace (projet
-solo, pseudo, relais, **identifiants TURN**) n'est lisible et modifiable
+solo, relais, **identifiants TURN**) n'est lisible et modifiable
 que depuis la machine elle-même : requête **loopback directe**
 (`127.0.0.1`/`::1`) **sans** en-tête `X-Forwarded-For`. Tout visiteur
 distant ou passant par un reverse-proxy est un **invité** : scène par
@@ -711,9 +711,9 @@ Authentification dans le **premier message**, jamais dans l'URL :
 
 ```json
 → {"type":"join","room":"MAP-XXXX-XXXX","code":"MAP-XXXX-XXXX","pseudo":"Nico","peerId":"peer-…","color":"#ff7a1a"}
-← {"type":"welcome","peerId":"…","peers":[{"peerId":"…","pseudo":"Ruby"}]}
-← {"type":"peers","peers":[{"id":"…","pseudo":"Ruby","color":"#2dd4ee","pos":[0,1.6,4],"yaw":0,"mic":false}]}
-← {"type":"peer-joined","peerId":"…","pseudo":"…"}
+← {"type":"welcome","peerId":"…","peers":[{"peerId":"…"}]}
+← {"type":"peers","peers":[{"id":"…","color":"#2dd4ee","pos":[0,1.6,4],"yaw":0,"mic":false}]}
+← {"type":"peer-joined","peerId":"…"}
 ← {"type":"peer-left","peerId":"…","pseudo":"…"}
 → {"type":"signal","to":"<peerId>","payload":{"kind":"sdp|ice",…}}
 ← {"type":"signal","from":"<peerId>","pseudo":"…","payload":{…}}

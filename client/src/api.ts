@@ -6,9 +6,10 @@
 // (espace, SQLite) et de server/standalone.mjs (auto-hébergé, PostgreSQL) :
 // toute évolution d'une action se répercute ici et dans les deux serveurs.
 
+// Aucun pseudo reçu : le serveur reconnaît le créateur synchronisé,
+// mais ne rediffuse le pseudo de personne aux clients.
 export interface Peer {
   id: string;
-  pseudo: string;
   color: string;
   pos: number[];
   yaw: number;
@@ -55,7 +56,8 @@ export interface ActionContract {
       sceneJson: string;
       prefabsJson: string;
       blueprintId: string;
-      pseudo: string;
+      // Pas de pseudo : il ne vit que dans le localStorage du navigateur
+      // de chacun (pseudoStorage.ts), jamais côté serveur.
       color: string;
       relayUrl: string;
       turnUrl: string;
@@ -68,7 +70,7 @@ export interface ActionContract {
     response: { ok: boolean; error: string | null };
   };
   savePreferences: {
-    request: { pseudo: string; color: string; relayUrl: string; turnUrl: string; turnUser: string; turnCred: string };
+    request: { color: string; relayUrl: string; turnUrl: string; turnUser: string; turnCred: string };
     response: { ok: boolean; error: string | null };
   };
   leaveRoom: {

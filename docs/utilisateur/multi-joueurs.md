@@ -33,7 +33,7 @@ Sur **téléphone** (largeur inférieure à 768 px, ou téléphone en paysage), 
 ## Ce qui est synchronisé
 
 - **Le projet de la room, en quasi temps réel** : chaque modification (créer, déplacer, renommer, scripts, Blueprint ID, prefabs…) est diffusée aux autres participants en **changements incrémentaux** (seuls les objets modifiés voyagent, environ 20 envois par seconde pendant un drag) via le DataChannel P2P : les autres voient le mouvement en continu, sans rechargement de scène. Le projet complet de la room est aussi enregistré côté serveur (snapshot débouncé) pour les arrivants tardifs, la resynchronisation et la persistance. Dernier arrivé, dernière version : si deux joueurs modifient le même objet en même temps, la version la plus récente gagne — coordonnez-vous au vocal !
-- **Les avatars** : boule à 2 yeux à ta couleur, pseudo en nametag, position et orientation suivies en continu (en bureau, ta présence suit ta caméra ; en VR, ta vraie tête).
+- **Les avatars** : boule à 2 yeux à la couleur de chaque créateur, étiquette générique « Créateur » (aucun client ne reçoit le pseudo d'un autre), position et orientation suivies en continu (en bureau, ta présence suit ta caméra ; en VR, ta vraie tête).
 - **Le vocal** : voir ci-dessous.
 - **Pas synchronisés** : ton projet solo (jamais), ta sélection, ton outil actif, ton historique Undo, tes préférences. Les prefabs, eux, appartiennent au projet courant : ceux de la room sont partagés avec la room, ceux du solo restent au solo.
 
@@ -41,7 +41,7 @@ Sur **téléphone** (largeur inférieure à 768 px, ou téléphone en paysage), 
 
 1. Rejoins une room (le micro n'existe qu'en room).
 2. Clique sur **Activer le micro** (onglet Room & Vocal ou icône micro de la barre d'outils) et accepte la permission du navigateur.
-3. Tu entends les joueurs dont la connexion vocale P2P est établie (pastille « vocal P2P » à côté de leur pseudo) ; l'icône micro indique qui a le micro actif.
+3. Tu entends les joueurs dont la connexion vocale P2P est établie (pastille « vocal P2P » à côté de leur étiquette) ; l'icône micro indique qui a le micro actif.
 4. Reclique pour couper ton micro. Le son va **de navigateur à navigateur** : aucun serveur ne transporte ni n'enregistre ta voix. Écho et bruit de fond sont réduits par le navigateur.
 
 Si le micro est refusé, un message t'explique que le vocal sortant est désactivé mais que tu peux toujours entendre les autres. Vérifie la permission micro du navigateur pour ce site, puis réessaie.
@@ -72,4 +72,4 @@ La solution est un **serveur TURN**, à renseigner dans **Edit > Preferences…*
 - Un code = une session de travail. Crée une nouvelle room pour repartir proprement.
 - Exporte un JSON de sauvegarde avant une grosse session à plusieurs.
 - À 8 joueurs, chaque navigateur maintient 7 connexions : sur une connexion faible, réduisez le nombre de participants ou coupez les micros inutiles.
-- Le pseudo fait 24 caractères maximum ; choisissez des pseudos distincts pour vous reconnaître dans la Hierarchy des présences.
+- Le pseudo fait 24 caractères maximum. Il est mémorisé uniquement dans le stockage local de ton navigateur (pré-rempli à ta prochaine connexion depuis le même navigateur) et envoyé au serveur seulement pour reconnaître ton créateur synchronisé pendant la session : aucun autre client ne le reçoit, et la prochaine personne qui rejoint ne retrouvera jamais ton pseudo.

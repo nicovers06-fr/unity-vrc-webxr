@@ -33,6 +33,8 @@ export const workspaceState = sqliteTable("workspace_state", {
   sceneJson: text("scene_json").notNull().default(""),
   prefabsJson: text("prefabs_json").notNull().default("[]"),
   blueprintId: text("blueprint_id").notNull().default(""),
+  // Colonne héritée, toujours "" : le pseudo ne vit que dans le
+  // localStorage du navigateur de chacun, jamais côté serveur.
   pseudo: text("pseudo").notNull().default(""),
   color: text("color").notNull().default("#ff7a1a"),
   relayUrl: text("relay_url").notNull().default(""),

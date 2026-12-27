@@ -11,7 +11,8 @@ import { isLightKind, isMeshKind, type GameObjectData, type SceneData, type Vec3
 import type { InteractableInfo } from "./playSim";
 
 export type ToolMode = "hand" | "translate" | "rotate" | "scale";
-export interface Presence { id: string; pseudo: string; color: string; pos: Vec3; yaw: number; mic: boolean }
+// label : étiquette locale générique (aucun pseudo reçu des autres).
+export interface Presence { id: string; label: string; color: string; pos: Vec3; yaw: number; mic: boolean }
 
 export type EnterVRResult = "started" | "blocked" | "unsupported" | "refused";
 
@@ -382,13 +383,13 @@ function textSprite(text: string): THREE.Sprite {
   return sprite;
 }
 
-function nametagSprite(pseudo: string, color: string): THREE.Sprite {
+function nametagSprite(label: string, color: string): THREE.Sprite {
   const canvas = document.createElement("canvas");
   canvas.width = 512; canvas.height = 128;
   const ctx = canvas.getContext("2d");
   if (ctx) {
     ctx.font = "bold 52px system-ui, sans-serif";
-    const w = Math.min(500, ctx.measureText(pseudo).width + 48);
+    const w = Math.min(500, ctx.measureText(label).width + 48);
     ctx.fillStyle = "rgba(10,12,16,0.72)";
     const x = (512 - w) / 2;
     ctx.beginPath();
@@ -398,7 +399,7 @@ function nametagSprite(pseudo: string, color: string): THREE.Sprite {
     ctx.beginPath(); ctx.arc(x + 30, 64, 11, 0, Math.PI * 2); ctx.fill();
     ctx.fillStyle = "#ffffff";
     ctx.textAlign = "center"; ctx.textBaseline = "middle";
-    ctx.fillText(pseudo, 256 + 14, 66, w - 70);
+    ctx.fillText(label, 256 + 14, 66, w - 70);
   }
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -427,7 +428,7 @@ function makeAvatar(p: Presence): THREE.Group {
     pupil.position.set(side * 0.12, 0.08, -0.335);
     group.add(eye, pupil);
   }
-  const tag = nametagSprite(p.pseudo, p.color);
+  const tag = nametagSprite(p.label, p.color);
   tag.position.y = 0.62;
   tag.name = "nametag";
   group.add(tag);
@@ -1205,10 +1206,10 @@ export class Editor3D {
       if (p.id === selfId) continue;
       seen.add(p.id);
       let avatar = this.avatars.get(p.id);
-      if (!avatar || avatar.userData.pseudo !== p.pseudo) {
+      if (!avatar || avatar.userData.label !== p.label) {
         if (avatar) this.avatarRoot.remove(avatar);
         avatar = makeAvatar(p);
-        avatar.userData.pseudo = p.pseudo;
+        avatar.userData.label = p.label;
         avatar.position.set(p.pos[0], p.pos[1] - 0.35, p.pos[2]);
         this.avatars.set(p.id, avatar);
         this.avatarRoot.add(avatar);

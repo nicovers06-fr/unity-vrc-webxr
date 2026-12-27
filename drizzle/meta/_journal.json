@@ -29,6 +29,13 @@
       "when": 1798327104950,
       "tag": "0004_room_project_blueprint_prefabs",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1798372724344,
+      "tag": "0005_purge_pseudo_workspace",
+      "breakpoints": true
     }
   ]
 }

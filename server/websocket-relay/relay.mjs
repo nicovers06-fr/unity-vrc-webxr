@@ -14,14 +14,16 @@
 //   -> {type:"join", room:"MAP-XXXX-XXXX", code:"MAP-XXXX-XXXX",
 //       pseudo:"Nico", peerId:"peer-…", color:"#ff7a1a"}
 //      (peerId/color optionnels : sans peerId, le relais en génère un)
-//   <- {type:"welcome", peerId, peers:[{peerId,pseudo}]}
-//   <- {type:"peers", peers:[{id,pseudo,color,pos,yaw,mic}]}  (format éditeur)
-//   <- {type:"peer-joined", peerId, pseudo} / {type:"peer-left", peerId}
+//   <- {type:"welcome", peerId, peers:[{peerId}]}
+//   <- {type:"peers", peers:[{id,color,pos,yaw,mic}]}  (format éditeur)
+//   <- {type:"peer-joined", peerId} / {type:"peer-left", peerId}
+// Le pseudo du join ne sert qu'à reconnaître le créateur côté relais :
+// il n'est JAMAIS rediffusé aux autres clients.
 //   -> {type:"signal", to:peerId, payload:{kind:"sdp"|"ice", ...}}
 //      ("data" accepté aussi, pour l'ancien protocole)
-//   <- {type:"signal", from:peerId, pseudo, payload, data}
+//   <- {type:"signal", from:peerId, payload, data}
 //   -> {type:"broadcast", payload}  (secours présence si le P2P échoue)
-//   <- {type:"broadcast", from:peerId, pseudo, payload, data}
+//   <- {type:"broadcast", from:peerId, payload, data}
 // La room n'existe que pour qui connaît room + code (clé = sha256(room:code)).
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -68,14 +70,14 @@ export function createRelay({ log = console.log } = {}) {
   const rooms = new Map(); // roomKey -> Map<peerId, client>
 
   const peersLegacy = (key) =>
-    [...(rooms.get(key)?.values() ?? [])].map((c) => ({ peerId: c.peerId, pseudo: c.pseudo }));
+    [...(rooms.get(key)?.values() ?? [])].map((c) => ({ peerId: c.peerId }));
   // Format PeerInfo de l'éditeur (client/src/network.ts). pos/yaw/mic sont
   // des valeurs par défaut : la présence fine vient du DataChannel P2P et
   // du heartbeat des actions serveur, le relais ne sert qu'à découvrir les
   // joueurs et à transporter la signalisation.
   const peersEditor = (key) =>
     [...(rooms.get(key)?.values() ?? [])].map((c) => ({
-      id: c.peerId, pseudo: c.pseudo, color: c.color, pos: [0, 1.6, 4], yaw: 0, mic: false,
+      id: c.peerId, color: c.color, pos: [0, 1.6, 4], yaw: 0, mic: false,
     }));
   function broadcastRoom(key, obj, exceptPeerId = null) {
     for (const c of rooms.get(key)?.values() ?? []) if (c.peerId !== exceptPeerId) sendJSON(c, obj);
@@ -89,7 +91,7 @@ export function createRelay({ log = console.log } = {}) {
     const room = rooms.get(key);
     if (room) {
       room.delete(client.peerId);
-      broadcastRoom(key, { type: 'peer-left', peerId: client.peerId, pseudo: client.pseudo });
+      broadcastRoom(key, { type: 'peer-left', peerId: client.peerId });
       if (room.size === 0) rooms.delete(key);
       else broadcastPeers(key);
     }
@@ -123,8 +125,8 @@ export function createRelay({ log = console.log } = {}) {
       clearTimeout(client.joinTimer);
       const existing = peersLegacy(key);
       members.set(client.peerId, client);
-      sendJSON(client, { type: 'welcome', peerId: client.peerId, pseudo, peers: existing });
-      broadcastRoom(key, { type: 'peer-joined', peerId: client.peerId, pseudo }, client.peerId);
+      sendJSON(client, { type: 'welcome', peerId: client.peerId, peers: existing });
+      broadcastRoom(key, { type: 'peer-joined', peerId: client.peerId }, client.peerId);
       broadcastPeers(key);
       log(`[relay] ${pseudo} (${client.peerId}) rejoint une room (${members.size} joueur(s))`);
       return;
@@ -132,10 +134,10 @@ export function createRelay({ log = console.log } = {}) {
     if (msg.type === 'signal' && typeof msg.to === 'string') {
       const target = rooms.get(client.roomKey)?.get(msg.to);
       const payload = msg.payload !== undefined ? msg.payload : msg.data;
-      if (target) sendJSON(target, { type: 'signal', from: client.peerId, pseudo: client.pseudo, payload, data: payload });
+      if (target) sendJSON(target, { type: 'signal', from: client.peerId, payload, data: payload });
     } else if (msg.type === 'broadcast') {
       const payload = msg.payload !== undefined ? msg.payload : msg.data;
-      broadcastRoom(client.roomKey, { type: 'broadcast', from: client.peerId, pseudo: client.pseudo, payload, data: payload }, client.peerId);
+      broadcastRoom(client.roomKey, { type: 'broadcast', from: client.peerId, payload, data: payload }, client.peerId);
     } else if (msg.type === 'ping') {
       sendJSON(client, { type: 'pong', t: msg.t ?? null });
     }

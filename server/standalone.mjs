@@ -87,7 +87,8 @@
 // quitter une room ne lit ni n'écrit jamais le workspace solo.
 //
 // Propriétaire / invité hors espace Muse : il n'y a pas d'identité Muse
-// ici. Le workspace (projet solo, pseudo, relais, identifiants TURN) n'est
+// ici. Le workspace (projet solo, relais, identifiants TURN — jamais le
+// pseudo, local au navigateur de chacun) n'est
 // lisible et modifiable que depuis la machine elle-même (requête loopback
 // 127.0.0.1/::1 SANS en-tête X-Forwarded-For) : c'est le mode
 // mono-utilisateur local. Tout visiteur distant ou passant par un
@@ -248,14 +249,15 @@ const str = (v, max) => (typeof v === 'string' ? v.slice(0, max) : '');
 async function listPeers(db, roomHash) {
   await db.query('DELETE FROM peers WHERE last_seen < $1', [Date.now() - PEER_TTL_MS]);
   const { rows } = await db.query(
-    'SELECT id, pseudo, color, pos, yaw, mic FROM peers WHERE room_hash = $1', [roomHash]);
+    'SELECT id, color, pos, yaw, mic FROM peers WHERE room_hash = $1', [roomHash]);
   return rows.map((r) => {
     let pos = [0, 1.6, 4];
     try {
       const parsed = JSON.parse(r.pos);
       if (Array.isArray(parsed) && parsed.every((v) => typeof v === 'number')) pos = parsed;
     } catch { /* défaut */ }
-    return { id: r.id, pseudo: r.pseudo, color: r.color, pos, yaw: r.yaw, mic: r.mic === 1 };
+    // Aucun pseudo renvoyé aux clients (reconnaissance serveur uniquement).
+    return { id: r.id, color: r.color, pos, yaw: r.yaw, mic: r.mic === 1 };
   });
 }
 async function upsertPeer(db, peerId, roomHash, pseudo, color) {
@@ -297,7 +299,7 @@ async function requirePeer(db, args, roomHash) {
 }
 const guestWorkspace = () => ({
   isOwner: false, standalone: true, sceneJson: '', prefabsJson: '[]',
-  blueprintId: '', pseudo: '', color: '#ff7a1a',
+  blueprintId: '', color: '#ff7a1a',
   relayUrl: '', turnUrl: '', turnUser: '', turnCred: '',
 });
 
@@ -423,7 +425,6 @@ const actions = {
       sceneJson: ws?.scene_json ?? '',
       prefabsJson: ws?.prefabs_json ?? '[]',
       blueprintId: ws?.blueprint_id ?? '',
-      pseudo: ws?.pseudo ?? '',
       color: ws?.color ?? '#ff7a1a',
       relayUrl: ws?.relay_url ?? '',
       turnUrl: ws?.turn_url ?? '',
@@ -458,13 +459,15 @@ const actions = {
     let db;
     try { db = await ensureDb(); } catch (err) { return { ok: false, error: err.message }; }
     await db.query(
+      // pseudo forcé à '' : purge l'ancien stockage partagé, le pseudo ne
+      // vit que dans le localStorage du navigateur de chacun.
       `INSERT INTO workspace_state (id, pseudo, color, relay_url, turn_url, turn_user, turn_cred, updated_at)
-       VALUES ('main', $1, $2, $3, $4, $5, $6, $7)
-       ON CONFLICT (id) DO UPDATE SET pseudo = EXCLUDED.pseudo, color = EXCLUDED.color,
+       VALUES ('main', '', $1, $2, $3, $4, $5, $6)
+       ON CONFLICT (id) DO UPDATE SET pseudo = '', color = EXCLUDED.color,
          relay_url = EXCLUDED.relay_url, turn_url = EXCLUDED.turn_url,
          turn_user = EXCLUDED.turn_user, turn_cred = EXCLUDED.turn_cred,
          updated_at = EXCLUDED.updated_at`,
-      [str(args.pseudo, 24), str(args.color, 16) || '#ff7a1a', str(args.relayUrl, 512),
+      [str(args.color, 16) || '#ff7a1a', str(args.relayUrl, 512),
        str(args.turnUrl, 512), str(args.turnUser, 256), str(args.turnCred, 256), Date.now()]);
     return { ok: true, error: null };
   },

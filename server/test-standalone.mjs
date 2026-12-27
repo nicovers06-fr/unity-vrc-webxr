@@ -229,11 +229,12 @@ async function checkRelay(code) {
   check('WS /relay join A (peerId respecté)', wa.peerId === 'peer-aaaa');
   b.send({ type: 'join', room: code, code, pseudo: 'Ruby', peerId: 'peer-bbbb', color: '#2dd4ee' });
   const peersMsg = await b.nextOfType('peers');
-  check('WS /relay liste peers format éditeur', peersMsg.peers.length === 2
-    && peersMsg.peers.some((p) => p.id === 'peer-aaaa' && p.pseudo === 'Nico'));
+  check('WS /relay liste peers format éditeur, aucun pseudo reçu', peersMsg.peers.length === 2
+    && peersMsg.peers.every((p) => !('pseudo' in p))
+    && peersMsg.peers.some((p) => p.id === 'peer-aaaa'));
   a.send({ type: 'signal', room: code, from: 'peer-aaaa', to: 'peer-bbbb', payload: { kind: 'sdp', sdp: 'fake-offer' } });
   const sig = await b.nextOfType('signal');
-  check('WS /relay signal A -> B (payload)', sig.from === 'peer-aaaa' && sig.payload.sdp === 'fake-offer');
+  check('WS /relay signal A -> B (payload, sans pseudo)', sig.from === 'peer-aaaa' && sig.payload.sdp === 'fake-offer' && !('pseudo' in sig));
   a.ws.close(); b.ws.close();
 }
 
@@ -435,6 +436,7 @@ try {
     check('POST /actions createRoom', created.ok === true && /^MAP-/.test(created.code), created.code);
     const joined = await action('joinRoom', { code: created.code, pseudo: 'Ruby', peerId: 'peer-bbbb', color: '#2dd4ee' });
     check('POST /actions joinRoom + snapshot', joined.ok === true && joined.peers.length === 2 && joined.sceneJson === scene);
+    check('aucun pseudo reçu dans les peers (joinRoom)', joined.peers.every((p) => !('pseudo' in p)));
     const hb = await action('heartbeat', { code: created.code, peerId: 'peer-aaaa', pos: [1, 1.6, 2], yaw: 0.5, mic: true });
     check('heartbeat présence', hb.ok === true && hb.peers.some((p) => p.id === 'peer-aaaa' && p.mic === true && p.pos[0] === 1));
     await action('postSignal', { code: created.code, fromPeer: 'peer-aaaa', toPeer: 'peer-bbbb', payload: JSON.stringify({ kind: 'sdp', sdp: 'offer' }) });
@@ -482,12 +484,19 @@ try {
       soloFinal.sceneJson === soloScene && soloFinal.blueprintId === 'wrld_solo');
     const wsOwner = await action('loadWorkspace', {});
     check('loadWorkspace loopback = propriétaire, standalone', wsOwner.isOwner === true && wsOwner.standalone === true);
+    // Le pseudo n'est JAMAIS une préférence serveur : même envoyé par un
+    // ancien client, il est ignoré/purgé et absent de loadWorkspace
+    // (propriétaire comme invité) — il ne vit que dans le localStorage
+    // du navigateur de chacun.
     await action('savePreferences', { pseudo: 'Nico', color: '#ff7a1a', relayUrl: '', turnUrl: 'turn:exemple.fr:3478', turnUser: 'u', turnCred: 'secret-test' });
+    const wsAfterPrefs = await action('loadWorkspace', {});
+    check('pseudo absent de loadWorkspace propriétaire (jamais stocké serveur)',
+      !('pseudo' in wsAfterPrefs));
     const guest = await action('loadWorkspace', {}, { 'x-forwarded-for': '203.0.113.7' });
-    check('loadWorkspace via reverse-proxy = invité, TURN jamais exposé',
-      guest.isOwner === false && guest.turnCred === '' && guest.turnUrl === '' && guest.pseudo === '');
+    check('loadWorkspace via reverse-proxy = invité, TURN jamais exposé, aucun pseudo',
+      guest.isOwner === false && guest.turnCred === '' && guest.turnUrl === '' && !('pseudo' in guest));
     const guestSave = await action('savePreferences',
-      { pseudo: 'X', color: '#fff', relayUrl: '', turnUrl: '', turnUser: '', turnCred: '' },
+      { color: '#fff', relayUrl: '', turnUrl: '', turnUser: '', turnCred: '' },
       { 'x-forwarded-for': '203.0.113.7' });
     check('savePreferences invité refusé', guestSave.ok === false);
     await checkRelay(created.code);

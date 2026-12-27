@@ -46,6 +46,7 @@ import { api } from "./api";
 // en standalone) et dist/logo.png (URL stable /logo.png).
 const logoUrl = "./assets/logo.png";
 import { FIELDS } from "./fields";
+import { loadStoredPseudo, storePseudo } from "./pseudoStorage";
 import {
   DEFAULT_DOCK_LAYOUT, DEFAULT_EDITOR_LAYOUT, DOCK_TAB_LABELS, DOCK_ZONES,
   DOCK_ZONE_LABELS, EDITOR_LAYOUT_LIMITS, activateDockTab, clampLayoutValue,
@@ -399,7 +400,9 @@ export function App() {
   const [importingProject, setImportingProject] = useState(false);
   const [importProjectError, setImportProjectError] = useState("");
 
-  const [pseudo, setPseudo] = useState("");
+  // Pseudo STRICTEMENT local : pré-rempli depuis le localStorage de ce
+  // navigateur uniquement (pseudoStorage.ts), jamais lu/écrit côté serveur.
+  const [pseudo, setPseudo] = useState(() => loadStoredPseudo());
   const [playerColor, setPlayerColor] = useState(PLAYER_COLORS[0] as string);
   const [relayUrl, setRelayUrl] = useState("");
   // Vrai quand l'éditeur est servi par le serveur auto-hébergé
@@ -910,7 +913,6 @@ export function App() {
           const loadedPrefabs = parsePrefabsJson(ws.prefabsJson);
           if (loadedPrefabs.length) setPrefabs((prev) => (prev.length ? prev : loadedPrefabs));
           setBlueprintId((prev) => prev || ws.blueprintId);
-          setPseudo((prev) => prev || ws.pseudo);
           setPlayerColor((prev) => (prev === PLAYER_COLORS[0] && ws.color ? ws.color : prev));
           setRelayUrl((prev) => prev || ws.relayUrl);
           setTurnUrl((prev) => prev || ws.turnUrl);
@@ -1088,15 +1090,22 @@ export function App() {
     };
   }, [scene, blueprintId, prefabs, roomCode, isOwner, playState, currentProject, isPhone]);
 
-  // Préférences persistées côté serveur (propriétaire uniquement) ; pour un
-  // invité elles restent en mémoire de session.
+  // Pseudo : mémorisé UNIQUEMENT dans le localStorage de ce navigateur
+  // (auto-saisie à la prochaine connexion depuis le même navigateur).
+  // Envoyé au serveur uniquement pour reconnaître le créateur
+  // synchronisé en room, jamais rediffusé aux autres clients : la
+  // prochaine personne qui rejoint ne retrouve pas le pseudo d'une autre.
+  useEffect(() => { storePseudo(pseudo); }, [pseudo]);
+
+  // Autres préférences persistées côté serveur (propriétaire uniquement,
+  // SANS le pseudo) ; pour un invité elles restent en mémoire de session.
   useEffect(() => {
     if (!hydratedRef.current || isOwnerRef.current !== true) return;
     const t = window.setTimeout(() => {
-      void api.savePreferences({ pseudo, relayUrl, turnUrl, turnUser, turnCred, color: playerColor }).catch(() => undefined);
+      void api.savePreferences({ relayUrl, turnUrl, turnUser, turnCred, color: playerColor }).catch(() => undefined);
     }, 600);
     return () => window.clearTimeout(t);
-  }, [pseudo, relayUrl, turnUrl, turnUser, turnCred, playerColor, isOwner]);
+  }, [relayUrl, turnUrl, turnUser, turnCred, playerColor, isOwner]);
 
   // Blueprint ID : persisté par l'autosave contextuelle ci-dessus, dans le
   // projet courant uniquement (solo -> workspace, room -> ligne de la room).
@@ -1517,6 +1526,9 @@ export function App() {
   }, []);
 
   // ---- Multi-joueurs ----
+  // Aucun client ne reçoit le pseudo d'un autre : étiquette locale
+  // générique distinguée par la fin du peerId (couleur en plus).
+  const peerLabel = (id: string) => `Créateur ${id.slice(-4)}`;
   const makeNetwork = useCallback(() => {
     const net = new RoomNetwork({
       onPeers: (peers) => {
@@ -1526,7 +1538,7 @@ export function App() {
           for (const p of peers) {
             const existing = next.get(p.id);
             next.set(p.id, {
-              id: p.id, pseudo: p.pseudo, color: p.color,
+              id: p.id, label: peerLabel(p.id), color: p.color,
               pos: existing?.pos ?? ([p.pos[0] ?? 0, p.pos[1] ?? 1.6, p.pos[2] ?? 0] as Vec3),
               yaw: existing?.yaw ?? p.yaw,
               mic: p.mic,
@@ -1542,7 +1554,7 @@ export function App() {
             const next = new Map(prev);
             const base = next.get(from);
             next.set(from, {
-              id: from, pseudo: base?.pseudo ?? "Joueur", color: base?.color ?? "#ffffff",
+              id: from, label: base?.label ?? peerLabel(from), color: base?.color ?? "#ffffff",
               pos: msg.pos, yaw: msg.yaw, mic: msg.mic,
             });
             return next;
@@ -2534,7 +2546,7 @@ export function App() {
         soloProjectName: a.roomCode ? a.soloProjectName : a.scene.name,
         pseudo: a.pseudo, micOn: a.micOn,
         players: a.players.map((p) => ({
-          id: p.id, pseudo: p.pseudo, color: p.color, mic: p.mic,
+          id: p.id, label: peerLabel(p.id), color: p.color, mic: p.mic,
           voiceConnected: a.voicePeers.has(p.id), self: a.selfPeerId() === p.id,
         })),
         maxPlayers: 8,
@@ -2687,7 +2699,7 @@ export function App() {
       },
       {
         name: "get_room_state",
-        description: "État multi-joueurs : room rejointe ou non, code, signalisation, joueurs présents (pseudo, couleur, micro, vocal P2P connecté), micro local.",
+        description: "État multi-joueurs : room rejointe ou non, code, signalisation, joueurs présents (étiquette locale générique, couleur, micro, vocal P2P connecté — aucun pseudo reçu des autres clients), micro local.",
         inputSchema: schema({}),
         annotations: { readOnly: true },
         execute: () => toolOk({ room: roomState() }),
@@ -3573,7 +3585,7 @@ export function App() {
       },
       {
         name: "set_preferences",
-        description: "Règle les préférences non secrètes : pseudo, couleur d'avatar #rrggbb, URL du relais WebSocket public (wss://…, chaîne vide = signalisation intégrée ou /relay auto-hébergé). Persistées dans l'espace si propriétaire, appliquées à la prochaine connexion room. Les identifiants TURN ne transitent jamais par WebMCP : ils se règlent dans Edit > Preferences.",
+        description: "Règle les préférences non secrètes : pseudo, couleur d'avatar #rrggbb, URL du relais WebSocket public (wss://…, chaîne vide = signalisation intégrée ou /relay auto-hébergé). Le pseudo n'est mémorisé que dans le localStorage de ce navigateur (jamais côté serveur) ; couleur et relais sont persistés dans l'espace si propriétaire. Appliquées à la prochaine connexion room. Les identifiants TURN ne transitent jamais par WebMCP : ils se règlent dans Edit > Preferences.",
         inputSchema: schema({
           pseudo: { type: "string", description: "Pseudo affiché au-dessus de l'avatar (24 caractères max)." },
           playerColor: { type: "string", pattern: "^#[0-9a-fA-F]{6}$", description: "Couleur de l'avatar #rrggbb." },
@@ -4372,7 +4384,7 @@ export function App() {
                       {players.map((p) => (
                         <span key={p.id} className="flex items-center gap-1.5 bg-black/55 text-white text-[11px] px-2 py-1 rounded-full">
                           <span className="w-2 h-2 rounded-full flex-none" style={{ background: p.color }} />
-                          {p.pseudo}
+                          {networkRef.current?.peerId === p.id ? pseudo : peerLabel(p.id)}
                           {p.mic ? <Mic size={11} className="text-green-400" /> : <MicOff size={11} className="text-zinc-400" />}
                           {voicePeers.has(p.id) && <Volume2 size={11} className="text-green-400" />}
                         </span>
@@ -4893,7 +4905,7 @@ export function App() {
                         <div className="room-layout">
                           <label className="flex flex-col gap-1 text-xs text-[var(--dim)]">
                             Pseudo
-                            <input {...FIELDS.savePreferences.pseudo} aria-label="Pseudo" className="field w-44" value={pseudo} onChange={(e) => setPseudo(e.target.value)} placeholder="Ton pseudo" />
+                            <input {...FIELDS.pseudo} aria-label="Pseudo" className="field w-44" value={pseudo} onChange={(e) => setPseudo(e.target.value)} placeholder="Ton pseudo" />
                           </label>
                           <button type="button" className="btn btn-accent" disabled={joining} onClick={() => void enterRoom("create")}>
                             <Users size={14} /> Créer une room
@@ -4952,7 +4964,7 @@ export function App() {
                             {players.map((p) => (
                               <span key={p.id} className="flex items-center gap-1.5 bg-[var(--header)] px-2 py-1 rounded-full text-[11.5px]">
                                 <span className="w-2 h-2 rounded-full" style={{ background: p.color }} />
-                                {p.pseudo}{networkRef.current?.peerId === p.id ? " (toi)" : ""}
+                                {networkRef.current?.peerId === p.id ? `${pseudo} (toi)` : peerLabel(p.id)}
                                 {p.mic ? <Mic size={11} className="text-green-400" /> : <MicOff size={11} className="text-zinc-500" />}
                                 {voicePeers.has(p.id) ? <span className="text-green-400">vocal P2P</span> : <span className="text-zinc-500">vocal —</span>}
                               </span>
@@ -5497,12 +5509,12 @@ export function App() {
             <p className="text-[13px] text-[var(--dim)] mt-1">
               {isPhone
                 ? "Mode téléphone spectateur : vue 3D seule, aucun panneau, édition désactivée. Rejoins une room avec son code pour voir l'édition des autres en direct, ou regarde ton projet solo — Play reste tactile. Pour éditer, ouvre l'éditeur sur tablette ou PC."
-                : "Construis des maps compatibles VRChat, seul ou à plusieurs dans une room protégée par code. Ton avatar : une boule avec 2 yeux, ton pseudo en nametag au-dessus de la tête."}
+                : "Construis des maps compatibles VRChat, seul ou à plusieurs dans une room protégée par code. Ton avatar : une boule avec 2 yeux. Ton pseudo reste dans ton navigateur (auto-saisie) et n'est envoyé au serveur que pour reconnaître ton créateur synchronisé : aucun autre client ne le reçoit."}
             </p>
             <div className="flex flex-col gap-1 text-xs text-[var(--dim)] mt-4">
               <span>Pseudo (affiché au-dessus de ta tête)</span>
               <input
-                {...FIELDS.savePreferences.pseudo}
+                {...FIELDS.pseudo}
                 aria-label="Pseudo"
                 className="field !py-2 !text-sm"
                 value={pseudo}

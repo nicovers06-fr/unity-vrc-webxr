@@ -55,7 +55,7 @@ Sur une plateforme d'hébergement qui impose l'IP et le port d'écoute par l'env
 
 ## Propriétaire et invités en auto-hébergé
 
-Il n'y a pas de compte utilisateur : le **propriétaire** est l'accès **local direct** à la machine (loopback, sans reverse-proxy). Lui seul lit et modifie le workspace (projet, pseudo, relais, identifiants TURN). Tout visiteur distant, y compris derrière un reverse-proxy HTTPS, est un **invité** : scène par défaut, rooms par code, jamais accès aux préférences ni au TURN du propriétaire.
+Il n'y a pas de compte utilisateur : le **propriétaire** est l'accès **local direct** à la machine (loopback, sans reverse-proxy). Lui seul lit et modifie le workspace (projet, relais, identifiants TURN). Le pseudo de chaque visiteur reste dans le stockage local de son navigateur (auto-saisie) ; le serveur ne le reçoit que pour reconnaître un créateur synchronisé dans une room pendant la session, sans jamais le persister ni le resservir à quelqu'un d'autre. Tout visiteur distant, y compris derrière un reverse-proxy HTTPS, est un **invité** : scène par défaut, rooms par code, jamais accès aux préférences ni au TURN du propriétaire.
 
 Concrètement, en production publique, tes visiteurs éditent en session et en rooms ; ton projet sauvegardé reste le tien, accessible depuis la machine elle-même.
 
