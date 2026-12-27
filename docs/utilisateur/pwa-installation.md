@@ -10,19 +10,20 @@ La **frame custom** est une **vraie barre de titre maison, séparée**,
 au-dessus de la barre de menus Unity (qui reste en dessous, inchangée) :
 **logo, titre « Éditeur de map Unity WebXR VRChat », projet et room
 courants**, liseré orange, zone draggable — comme une application
-desktop complète. Elle est **toujours visible dans l'application
-installée** ; dans un **onglet navigateur, elle est absente** (pas de
+desktop complète. Elle ne s'affiche **que lorsque la frame système
+est cachée** : tant qu'on ne cache pas la frame, pas de custom
+topbar. Dans un **onglet navigateur, elle est absente** aussi (pas de
 fausse frame dans un onglet — mais tu peux la prévisualiser via
 **Help > Aperçu de la frame custom…**).
 
-> **La barre système est encore au-dessus de la barre maison ? Il
-> reste une étape sur Chrome/Edge.** Le navigateur ouvre d'abord la
-> fenêtre installée avec sa barre de titre système, au-dessus de la
-> barre maison : clique le **chevron ▾ en haut à droite de la
-> fenêtre**, puis **« Masquer la barre de titre »** pour fusionner la
-> barre maison avec la fenêtre. Le choix est **mémorisé pour
-> l'application**. L'éditeur détecte cet état et affiche un bandeau
-> bleu d'aide tant que ce n'est pas fait (voir plus bas).
+> **Tu ne vois pas la barre maison dans l'app installée ? Il reste
+> une étape sur Chrome/Edge.** Le navigateur ouvre d'abord la fenêtre
+> installée avec sa frame système affichée — et donc **sans custom
+> topbar** : clique le **chevron ▾ en haut à droite de la fenêtre**,
+> puis **« Masquer la barre de titre »**. La frame système disparaît
+> et la barre maison apparaît à sa place. Le choix est **mémorisé
+> pour l'application**. L'éditeur détecte cet état et affiche un
+> bandeau bleu d'aide tant que ce n'est pas fait (voir plus bas).
 
 > **Important** : l'installation se fait depuis la production
 > auto-hébergée, **pas depuis l'espace Muse intégré** (fenêtre
@@ -41,35 +42,36 @@ fausse frame dans un onglet — mais tu peux la prévisualiser via
 4. L'application s'ouvre dans **sa propre fenêtre**. Une icône
    « Map VRChat » est ajoutée au bureau / menu Démarrer / Launchpad,
    et l'app peut être épinglée à la barre des tâches ou au dock.
-5. Vérifie la **barre de titre maison** : juste sous la barre système,
-   tu dois voir le **logo, le titre « Éditeur de map Unity WebXR
-   VRChat », le projet et la room**, liseré orange en dessous — et
-   **en dessous, la barre de menus Unity inchangée** (File / Edit /
-   Assets / GameObject / Component / Window / Multi / IA / Help).
-6. **Fusionne la frame avec la fenêtre** (étape chevron, une seule
-   fois) : clique le **chevron ▾ en haut à droite de la fenêtre** (à
-   côté des boutons minimiser / agrandir / fermer), puis **« Masquer
-   la barre de titre »**. La barre système disparaît, la barre maison
-   occupe le haut de la fenêtre, les boutons système restent dans le
-   coin (Windows : haut-droit ; macOS : haut-gauche — vrais boutons,
-   aucun faux bouton maison). Chrome/Edge **mémorise ce choix pour
-   l'application**. Tant que ce n'est pas fait, l'éditeur affiche un
-   **bandeau bleu** d'aide ; tu peux le fermer avec **J'ai compris**
-   (fermeture mémorisée sur ce navigateur) et le réafficher via
-   **Help > Frame custom disponible : l'activer (chevron ▾)…**.
+5. À ce stade, la fenêtre a encore sa **frame système** et **pas de
+   custom topbar** (c'est normal : tant qu'on ne cache pas la frame,
+   la barre maison ne s'affiche pas). L'éditeur affiche un **bandeau
+   bleu** d'aide en haut.
+6. **Cache la frame système** (étape chevron, une seule fois) : clique
+   le **chevron ▾ en haut à droite de la fenêtre** (à côté des
+   boutons minimiser / agrandir / fermer), puis **« Masquer la barre
+   de titre »**. La frame système disparaît et la **barre de titre
+   maison apparaît à sa place** : **logo, titre « Éditeur de map
+   Unity WebXR VRChat », projet et room**, liseré orange — et **en
+   dessous, la barre de menus Unity inchangée** (File / Edit / Assets /
+   GameObject / Component / Window / Multi / IA / Help). Les boutons
+   système restent dans le coin (Windows : haut-droit ; macOS :
+   haut-gauche — vrais boutons, aucun faux bouton maison).
+   Chrome/Edge **mémorise ce choix pour l'application**. Le bandeau
+   bleu peut être fermé avec **J'ai compris** (fermeture mémorisée
+   sur ce navigateur) et réaffiché via **Help > Frame custom
+   disponible : l'activer (chevron ▾)…**.
 7. Pour **déplacer la fenêtre**, glisse une zone vide de la **barre de
    titre maison**. **Double-clic** dessus = agrandir / restaurer,
    comme une barre de titre classique. Pour revenir en arrière : même
-   chevron ▾, puis **« Afficher la barre de titre »** (la barre maison
-   reste visible sous la barre système).
+   chevron ▾, puis **« Afficher la barre de titre »** (la frame
+   système réapparaît et la custom topbar disparaît).
 
 ```
-Fenêtre installée, fusion PAS encore activée :
+Fenêtre installée, frame système PAS encore cachée
+(pas de custom topbar, bandeau bleu d'aide dans l'éditeur) :
 
 ┌──────────────────────────────────────────────────────────┐
-│ Map VRChat                        [ ▾ ]  [ — ] [ □ ] [ ✕ ] │ ← barre système
-├──────────────────────────────────────────────────────────┤
-│ logo  Éditeur de map Unity WebXR VRChat   Projet · Solo │ ← barre de titre maison
+│ Map VRChat                        [ ▾ ]  [ — ] [ □ ] [ ✕ ] │ ← frame système
 ├──────────────────────────────────────────────────────────┤
 │ logo  File  Edit  Assets  …  Help      Projet : …  Solo  │ ← barre de menus (inchangée)
 │ …                                                        │
@@ -78,16 +80,18 @@ Fenêtre installée, fusion PAS encore activée :
               1. clique ce chevron ▾
               2. puis « Masquer la barre de titre »
 
-Après : la barre système disparaît, la barre de titre maison
-occupe le haut de la fenêtre (boutons système dans le coin),
-la barre de menus reste en dessous, inchangée.
+Après : la frame système disparaît, la barre de titre maison
+apparaît à sa place en haut de la fenêtre (logo, titre de l'app,
+projet/room, boutons système dans le coin), la barre de menus
+reste en dessous, inchangée.
 ```
 
 Le menu Help te dit où tu en es : **« Application installée ✓ — frame
-custom active »** (tout est fait), **« Frame custom disponible :
-l'activer (chevron ▾)… »** (il reste l'étape 5), ou **« Application
-installée ✓ »** (navigateur sans fusion overlay : barre maison sous
-la barre système, voir ci-dessous).
+custom active »** (frame cachée, custom topbar affichée), **« Frame
+custom disponible : l'activer (chevron ▾)… »** (frame encore
+affichée, pas de topbar : il reste l'étape 6), ou **« Application
+installée ✓ »** (navigateur sans overlay : frame système impossible
+à cacher, donc pas de custom topbar, voir ci-dessous).
 
 ## Installer sur téléphone / tablette — pas à pas
 
@@ -105,16 +109,16 @@ la barre système, voir ci-dessous).
 
 ## Firefox et Safari (bureau)
 
-Ces navigateurs ne supportent pas la fusion overlay (Window Controls
-Overlay) ; la barre de titre maison reste visible sous la barre
-système dans l'app installée :
+Ces navigateurs ne supportent pas le Window Controls Overlay : la
+frame système ne peut pas être cachée, donc **pas de custom topbar**
+dans l'app installée (tant qu'on ne cache pas la frame, on ne
+l'affiche pas) :
 
 - **Firefox** : pas d'installation PWA bureau comparable ; utilise
   l'éditeur dans un onglet, ou crée un raccourci bureau. La fenêtre
   reste classique, tout le reste (menus, rooms, VR) fonctionne.
 - **Safari macOS** : Fichier > **Ajouter au Dock** crée une app web
-  dans sa fenêtre ; la barre de titre maison est visible sous la
-  barre système, sans fusion possible.
+  dans sa fenêtre classique, sans custom topbar.
 
 Dans tous les cas, aucun faux bouton de fenêtre n'est dessiné : seuls
 les vrais boutons du système ferment/minimisent la fenêtre.
@@ -188,19 +192,20 @@ Clic droit sur l'icône installée (barre des tâches / dock) :
   correct mais pas la fenêtre installée, réactive via le chevron ▾
   (« Afficher » puis « Masquer la barre de titre »), ou
   désinstalle/réinstalle l'app.
-- **La frame n'est pas custom dans l'app installée** : deux cas.
-  (a) La barre maison est là mais la barre système aussi, au-dessus :
-  fusion pas encore activée — clique le **chevron ▾ en haut à droite
-  de la fenêtre**, puis **« Masquer la barre de titre »** (choix
-  mémorisé par app) ; bandeau bleu réaffichable via **Help > Frame
-  custom disponible : l'activer (chevron ▾)…**. (b) Aucune barre
-  maison : vérifie que tu es bien dans la **fenêtre installée** (en
-  onglet navigateur elle est absente par design — aperçu via Help),
-  sur **Chrome ou Edge bureau** à jour, app installée depuis la
-  production après la mise en place de la PWA ; sinon désinstalle
-  puis réinstalle l'app (tes projets vivent côté serveur), puis
-  refais l'étape chevron. Sur mobile, plein écran sans barre maison
-  (téléphone spectateur), c'est normal.
+- **La frame n'est pas custom dans l'app installée** : si la frame
+  système est encore affichée, c'est normal qu'il n'y ait **pas de
+  custom topbar** (tant qu'on ne cache pas la frame, on ne l'affiche
+  pas) — clique le **chevron ▾ en haut à droite de la fenêtre**, puis
+  **« Masquer la barre de titre »** (choix mémorisé par app) ; bandeau
+  bleu réaffichable via **Help > Frame custom disponible : l'activer
+  (chevron ▾)…**. Si le chevron n'existe pas : vérifie que tu es bien
+  dans la **fenêtre installée** (en onglet navigateur la topbar est
+  absente par design — aperçu via Help), sur **Chrome ou Edge
+  bureau** à jour, app installée depuis la production après la mise
+  en place de la PWA ; sinon désinstalle puis réinstalle l'app (tes
+  projets vivent côté serveur), puis refais l'étape chevron. Sur
+  Firefox/Safari et sur mobile, pas de custom topbar (frame
+  impossible à cacher / téléphone spectateur), c'est normal.
 - **L'app installée semble périmée** : ferme-la complètement puis
   rouvre-la ; si un bandeau de mise à jour apparaît, clique **Mettre
   à jour et recharger**. En dernier recours, désinstalle l'app

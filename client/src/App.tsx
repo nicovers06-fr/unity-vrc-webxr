@@ -2518,8 +2518,11 @@ export function App() {
   // (standalone) uniquement. Dans l'espace Muse hébergé, le menu Help
   // explique d'installer depuis la production (message clair, lien
   // vivant) au lieu d'une invite qui ne viendrait jamais. Frame custom
-  // barre de titre maison séparée au-dessus des menus (toujours visible
-  // en installée, fusionnée à la fenêtre quand l'overlay est actif).
+  // barre de titre maison séparée au-dessus des menus, affichée
+  // uniquement quand la frame système est cachée (overlay visible) :
+  // « Tant qu'on ne cache pas la frame, n'affiche pas la custom
+  // topbar » (Nicolas). Installée sans overlay : pas de topbar,
+  // bandeau chevron pour guider l'activation.
   const [pwaUpdateDismissed, setPwaUpdateDismissed] = useState(false);
   // Bandeau « frame custom disponible » (app installée, overlay pas
   // encore activé via le chevron ▾) : fermeture mémorisée en
@@ -2568,7 +2571,7 @@ export function App() {
     const message = state.frameCustom === "active"
       ? "Frame custom déjà active : la barre de titre maison (logo, titre de l'app, projet/room) occupe le haut de la fenêtre, au-dessus des menus (glisse une zone vide pour déplacer la fenêtre, double-clic pour agrandir/restaurer ; boutons système dans le coin)."
       : state.frameCustom === "unsupported"
-        ? "Application installée, mais ce navigateur ne supporte pas la frame custom (Window Controls Overlay : Chrome/Edge bureau uniquement). La fenêtre garde sa barre de titre système ; tout le reste fonctionne."
+        ? "Application installée, mais ce navigateur ne supporte pas la frame custom (Window Controls Overlay : Chrome/Edge bureau uniquement) : la frame système ne peut pas être cachée, donc pas de custom topbar. Tout le reste fonctionne."
         : "Tu es dans un onglet navigateur : la frame custom n'existe que dans l'application installée (Chrome/Edge bureau). Installe-la via Help > Installer l'application…, puis, si la barre de titre normale reste affichée, clique le chevron ▾ en haut à droite de la fenêtre installée puis « Masquer la barre de titre ».";
     setNotice(message);
     return { frameCustom: state.frameCustom, message };
@@ -2577,14 +2580,16 @@ export function App() {
     if (pwaRef.current.state.installed) {
       const message = pwaRef.current.state.overlayVisible
         ? "Frame custom déjà active dans cette fenêtre : c'est la barre de titre maison en haut de l'écran, au-dessus des menus."
-        : `La barre de titre maison est déjà visible au-dessus des menus dans l'application installée. Pour la fusionner avec la fenêtre (supprimer la barre système au-dessus) : ${FRAME_CUSTOM_HINT_TEXT}`;
+        : pwaRef.current.state.frameCustom === "available"
+          ? `Pas d'aperçu dans l'application installée : tant que la frame système n'est pas cachée, la custom topbar reste masquée. Pour l'afficher : ${FRAME_CUSTOM_HINT_TEXT}`
+          : "Pas d'aperçu dans l'application installée : ce navigateur ne peut pas cacher la frame système (Window Controls Overlay : Chrome/Edge bureau uniquement), donc pas de custom topbar.";
       setNotice(message);
       return { preview: false, message };
     }
     setFramePreview((prev) => !prev);
     const preview = !framePreview;
     const message = preview
-      ? "Aperçu de la frame custom affiché en haut de la fenêtre : barre de titre maison au-dessus des menus, zone de droite réservée aux boutons système (simulée). Dans l'application installée elle est toujours visible, et le chevron ▾ > « Masquer la barre de titre » la fusionne avec la fenêtre. Quitte l'aperçu via Help ou le bouton dans la barre."
+      ? "Aperçu de la frame custom affiché en haut de la fenêtre : barre de titre maison au-dessus des menus, zone de droite réservée aux boutons système (simulée). Dans l'application installée, elle ne s'affiche que lorsque la frame système est cachée (chevron ▾ > « Masquer la barre de titre ») ; tant qu'on ne cache pas la frame, pas de custom topbar. Quitte l'aperçu via Help ou le bouton dans la barre."
       : "Aperçu de la frame custom fermé.";
     setNotice(message);
     return { preview, message };
@@ -2601,10 +2606,10 @@ export function App() {
     const state = pwaRef.current.state;
     if (state.installed) {
       const message = state.frameCustom === "available"
-        ? `Application déjà installée : la barre de titre maison est visible au-dessus des menus, mais pas encore fusionnée avec la fenêtre (barre système encore au-dessus). ${FRAME_CUSTOM_HINT_TEXT}`
+        ? `Application déjà installée : la frame système est encore affichée, donc pas de custom topbar pour l'instant. ${FRAME_CUSTOM_HINT_TEXT}`
         : state.frameCustom === "active"
-          ? "Application déjà installée, frame custom active : la barre de titre maison est fusionnée avec la fenêtre, au-dessus des menus ; les boutons minimiser/agrandir/fermer restent ceux du système, dans le coin."
-          : "Application déjà installée : tu es dans sa fenêtre. Ce navigateur ne supporte pas la fusion overlay (Chrome/Edge bureau uniquement) : la barre de titre maison reste sous la barre système.";
+          ? "Application déjà installée, frame custom active : la frame système est cachée et la barre de titre maison occupe le haut de la fenêtre, au-dessus des menus ; les boutons minimiser/agrandir/fermer restent ceux du système, dans le coin."
+          : "Application déjà installée : tu es dans sa fenêtre. Ce navigateur ne peut pas cacher la frame système (Window Controls Overlay : Chrome/Edge bureau uniquement), donc pas de custom topbar.";
       setNotice(message);
       return { outcome: "already-installed", message };
     }
@@ -4202,7 +4207,7 @@ export function App() {
       },
       {
         name: "application_pwa",
-        description: "PWA installable et frame custom, comme le menu Help : action=status (défaut) renvoie l'état (installée, displayMode, overlaySupported/overlayVisible, frameCustom = active | available | unsupported | browser, installation proposable en un clic, mise à jour en attente, service worker enregistré) — frameCustom=available signifie app installée mais overlay pas encore activé : le message donne l'étape chevron ▾ > « Masquer la barre de titre » (Chromium ouvre la fenêtre installée avec la barre de titre normale tant que l'utilisateur n'a pas fait ce choix, ensuite mémorisé par app) ; action=frame_hint réaffiche le bandeau d'aide d'activation dans l'éditeur (même fonction que Help > Frame custom…) et renvoie l'aide ; action=frame_preview bascule l'aperçu de la vraie barre de titre custom en haut de la fenêtre (zone boutons système simulée, étiqueté Aperçu, même fonction que Help > Aperçu de la frame custom) ; action=install déclenche l'invite d'installation du navigateur quand elle est disponible (production auto-hébergée uniquement — dans l'espace Muse hébergé, explique d'installer depuis la production et l'ouvre ; déjà installée ou navigateur sans invite : message clair, aucun faux succès) ; action=check_update vérifie une nouvelle version du service worker ; action=apply_update active la version en attente et recharge la page (consequential : à n'appeler qu'avec l'accord de l'utilisateur, comme le bandeau de mise à jour).",
+        description: "PWA installable et frame custom, comme le menu Help : action=status (défaut) renvoie l'état (installée, displayMode, overlaySupported/overlayVisible, frameCustom = active | available | unsupported | browser, installation proposable en un clic, mise à jour en attente, service worker enregistré) — frameCustom=available signifie app installée mais frame système pas encore cachée (overlay pas activé) : pas de custom topbar tant qu'on ne cache pas la frame, le message donne l'étape chevron ▾ > « Masquer la barre de titre » (Chromium ouvre la fenêtre installée avec la barre de titre normale tant que l'utilisateur n'a pas fait ce choix, ensuite mémorisé par app) ; frameCustom=active = frame cachée, custom topbar affichée ; action=frame_hint réaffiche le bandeau d'aide d'activation dans l'éditeur (même fonction que Help > Frame custom…) et renvoie l'aide ; action=frame_preview bascule l'aperçu explicite de la vraie barre de titre custom en haut de la fenêtre en onglet navigateur (zone boutons système simulée, étiqueté Aperçu, même fonction que Help > Aperçu de la frame custom ; dans l'app installée sans frame cachée, explique l'étape chevron sans afficher de topbar) ; action=install déclenche l'invite d'installation du navigateur quand elle est disponible (production auto-hébergée uniquement — dans l'espace Muse hébergé, explique d'installer depuis la production et l'ouvre ; déjà installée ou navigateur sans invite : message clair, aucun faux succès) ; action=check_update vérifie une nouvelle version du service worker ; action=apply_update active la version en attente et recharge la page (consequential : à n'appeler qu'avec l'accord de l'utilisateur, comme le bandeau de mise à jour).",
         inputSchema: schema({
           action: { type: "string", enum: ["status", "frame_hint", "frame_preview", "install", "check_update", "apply_update"], description: "Action PWA (défaut : status, lecture seule)." },
         }),
@@ -5550,15 +5555,16 @@ export function App() {
   const aiHost = aiHostRef.current;
   // Frame custom = vraie barre de titre SÉPARÉE au-dessus de la barre
   // de menus (inchangée en dessous) : logo, titre de l'app, projet/room,
-  // drag, boutons système composés. PWA installée : toujours visible
-  // (overlay actif = fixe sur la zone titlebar-area + spacer ; sans
-  // overlay = dans le flux sous la barre système). Onglet : absente,
-  // sauf aperçu explicite (rect simulé façon Windows, 138 px réservés
-  // à droite). Téléphone spectateur : jamais.
+  // drag, boutons système composés. Règle de Nicolas : « Tant qu'on ne
+  // cache pas la frame, n'affiche pas la custom topbar » — affichée
+  // uniquement frame système cachée (overlayVisible, fixe sur la zone
+  // titlebar-area + spacer) ; PWA installée sans overlay : absente
+  // (bandeau chevron) ; onglet : absente, sauf aperçu explicite (rect
+  // simulé façon Windows, 138 px réservés à droite). Téléphone : jamais.
   const showTitlebar = shouldShowCustomTitlebar({
-    installed: pwa.state.installed, preview: framePreview, isPhone,
+    overlayVisible: pwa.state.overlayVisible, preview: framePreview, isPhone,
   });
-  const titlebarOverlay = showTitlebar && (pwa.state.overlayVisible || framePreview);
+  const titlebarOverlay = showTitlebar;
   const titlebar = titlebarOverlay
     ? titlebarInsets(
         pwa.state.overlayVisible
@@ -5568,8 +5574,8 @@ export function App() {
       )
     : null;
   // Haut de la barre de menus (pour les dropdowns fixed) : sous la
-  // barre de titre maison (44 px en flux, spacer en overlay/aperçu).
-  const menuBarTop = titlebar ? titlebar.spacerHeight : showTitlebar ? 44 : 0;
+  // barre de titre maison quand elle est affichée (spacer overlay/aperçu).
+  const menuBarTop = titlebar ? titlebar.spacerHeight : 0;
   return (
     <div className="flex flex-col h-dvh-safe bg-[var(--bg)] overflow-hidden select-none" onClick={() => { setOpenMenu(null); setContextMenu(null); setCompMenu(null); }}>
       <input
@@ -5678,15 +5684,16 @@ export function App() {
       <>
       {/* Frame custom : barre de titre maison SÉPARÉE (logo, titre de
           l'app, projet/room), au-dessus de la barre de menus qui reste
-          inchangée en dessous. Installée sans overlay : dans le flux,
-          sous la barre système. Overlay actif / aperçu : fixe sur la
-          zone titlebar-area + spacer dans le flux. */}
+          inchangée en dessous. Affichée uniquement frame système
+          cachée (overlay actif) ou aperçu explicite : fixe sur la
+          zone titlebar-area + spacer dans le flux. Installée sans
+          overlay : pas de custom topbar (bandeau chevron). */}
       {showTitlebar && titlebar && (
         <div aria-hidden="true" data-pwa-titlebar-spacer="" className="flex-none" style={{ height: titlebar.spacerHeight }} />
       )}
       {showTitlebar && (
         <div
-          data-pwa-titlebar={pwa.state.overlayVisible ? "overlay" : framePreview ? "preview" : "installed"}
+          data-pwa-titlebar={pwa.state.overlayVisible ? "overlay" : "preview"}
           className={`pwa-titlebar flex items-center gap-2 flex-none relative z-50 overflow-hidden ${titlebar ? "pwa-titlebar-overlay" : ""}`}
           style={titlebar ? {
             height: titlebar.height,
@@ -6616,7 +6623,7 @@ export function App() {
                 ["Onglet focalisé + Alt+flèches", "Alt+←/→ réordonner dans la zone, Alt+↑/↓ déplacer vers la zone précédente/suivante"],
                 ["Téléphone (< 768 px)", "Vue 3D plein écran seule, aucun panneau ni menu d'édition : spectateur en édition (tu vois l'édition des autres en direct, aucune modification envoyée), Play tactile (toucher un objet interactif, joystick, glisser pour regarder), bouton Help avec lien documentation. Tablette (≥ 768 px) et PC : éditeur complet, mêmes droits"],
                 ["Menu IA", "Activer/désactiver l'agent IA (état local ; désactivé = aucun appel, aucun onglet) et toggle « Afficher le panneau IA » : aucun onglet IA par défaut, il ne se place en zone de droite que si l'agent est activé et le toggle coché, déplaçable ensuite comme les autres ; IA locale de Chrome en priorité, sinon Gemini via le serveur"],
-                ["Help > Installer l'application", "PWA installable depuis la production auto-hébergée (pas depuis l'espace Muse intégré) : fenêtre propre, démarrage hors-ligne de l'interface, frame custom : vraie barre de titre maison (logo, titre de l'app, projet/room) au-dessus des menus, toujours visible dans l'app installée, absente en onglet (aperçu via Help) ; sur Chrome/Edge bureau, le chevron ▾ en haut à droite de la fenêtre puis « Masquer la barre de titre » la fusionne avec la fenêtre et supprime la barre système (choix mémorisé par app, bandeau d'aide réaffichable via Help, boutons système conservés), ouverture des .zip/.unity/.json depuis l'OS. Mise à jour proposée par bandeau, jamais imposée"],
+                ["Help > Installer l'application", "PWA installable depuis la production auto-hébergée (pas depuis l'espace Muse intégré) : fenêtre propre, démarrage hors-ligne de l'interface, frame custom : vraie barre de titre maison (logo, titre de l'app, projet/room) au-dessus des menus, affichée uniquement quand la frame système est cachée — tant qu'on ne cache pas la frame, pas de custom topbar (app installée sans overlay : bandeau chevron ; onglet : absente, aperçu via Help) ; sur Chrome/Edge bureau, le chevron ▾ en haut à droite de la fenêtre puis « Masquer la barre de titre » cache la frame système et affiche la barre maison à sa place (choix mémorisé par app, bandeau d'aide réaffichable via Help, boutons système conservés), ouverture des .zip/.unity/.json depuis l'OS. Mise à jour proposée par bandeau, jamais imposée"],
                 ["Menu Multi", "Partager la room : « Copier le lien de la room » copie un lien d'invitation avec le code dans l'URL (?room=MAP-XXXX-XXXX, jamais de pseudo dedans). L'invité qui ouvre le lien voit le code pré-rempli et son pseudo pré-rempli depuis son propre navigateur, puis clique Rejoindre (spectateur sur téléphone). Hors room, l'entrée est grisée : crée une room d'abord"],
               ].map(([k, v]) => (
                 <div key={k} className="contents">
@@ -6713,18 +6720,19 @@ export function App() {
                 : standalone
                   ? "Installe l'application via Help > Installer l'application (ou l'icône d'installation du navigateur). "
                   : "L'installation se fait depuis la production auto-hébergée (unity-multi-vrc.nicovers06.fr), pas depuis l'espace Muse intégré : Help > Installer l'application l'ouvre pour toi. "}
-              Dans l'application installée, une <strong className="text-[var(--text)]">barre de titre maison</strong> (logo,
-              titre de l'app, projet et room, liseré orange) est toujours visible <strong className="text-[var(--text)]">au-dessus
-              de la barre de menus</strong>, qui reste inchangée en dessous ; en onglet navigateur, pas de fausse frame
+              Dans l'application installée, la <strong className="text-[var(--text)]">barre de titre maison</strong> (logo,
+              titre de l'app, projet et room, liseré orange) ne s'affiche <strong className="text-[var(--text)]">que lorsque la
+              frame système est cachée</strong>, au-dessus de la barre de menus qui reste inchangée en dessous : tant qu'on
+              ne cache pas la frame, pas de custom topbar. En onglet navigateur, pas de fausse frame
               (aperçu via Help &gt; Aperçu de la frame custom). Sur <strong className="text-[var(--text)]">Chrome/Edge bureau</strong>,
-              le Window Controls Overlay la fusionne avec la fenêtre : plus de barre de titre système, glisse la zone
+              le Window Controls Overlay cache la frame système et la barre maison prend sa place : glisse la zone
               vide pour déplacer la fenêtre, double-clic pour agrandir/restaurer. Les boutons minimiser/agrandir/fermer
               restent ceux du système, dans le coin : aucun faux bouton maison.{" "}
               {pwa.state.frameCustom === "available"
-                ? <><strong className="text-[var(--text)]">Chez toi, elle n'est pas encore fusionnée</strong> : clique le chevron ▾ en haut à droite de la fenêtre, puis « Masquer la barre de titre » — Chrome/Edge mémorise ce choix pour l'application. Le bandeau bleu en haut de l'éditeur te guide, et Help &gt; Frame custom… le réaffiche.</>
+                ? <><strong className="text-[var(--text)]">Chez toi, la frame système est encore affichée, donc pas de custom topbar</strong> : clique le chevron ▾ en haut à droite de la fenêtre, puis « Masquer la barre de titre » — la barre maison apparaîtra à la place, et Chrome/Edge mémorise ce choix pour l'application. Le bandeau bleu en haut de l'éditeur te guide, et Help &gt; Frame custom… le réaffiche.</>
                 : pwa.state.frameCustom === "active"
-                  ? <>Chez toi, elle est <strong className="text-[var(--text)]">fusionnée avec la fenêtre</strong> : c'est la barre de titre maison en haut de cette fenêtre, au-dessus des menus.</>
-                  : <>Attention, Chromium ouvre d'abord la fenêtre installée avec la barre de titre système au-dessus de la barre maison : pour les fusionner, clique le <strong className="text-[var(--text)]">chevron ▾ en haut à droite de la fenêtre</strong>, puis « Masquer la barre de titre » (choix mémorisé par app, bandeau d'aide dans l'éditeur).</>} Sur Firefox/Safari installés, la barre maison reste sous la barre système ; sur mobile,
+                  ? <>Chez toi, la frame système est <strong className="text-[var(--text)]">cachée</strong> : c'est la barre de titre maison en haut de cette fenêtre, au-dessus des menus.</>
+                  : <>Attention, Chromium ouvre d'abord la fenêtre installée avec la frame système affichée (et donc sans custom topbar) : clique le <strong className="text-[var(--text)]">chevron ▾ en haut à droite de la fenêtre</strong>, puis « Masquer la barre de titre » pour l'afficher à la place (choix mémorisé par app, bandeau d'aide dans l'éditeur).</>} Sur Firefox/Safari installés, la frame système ne peut pas être cachée, donc pas de custom topbar ; sur mobile,
               plein écran avec le mode téléphone spectateur inchangé. L'interface démarre hors-ligne (service
               worker), mais rooms, vocal et IA exigent le réseau — aucune donnée de room ni secret n'est mis en
               cache. Une nouvelle version est proposée par bandeau, jamais appliquée sans ton accord. Pas à pas :{" "}

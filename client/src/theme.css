@@ -402,11 +402,13 @@ select.field { padding: 2px 4px; }
    tout »). Logo, titre de l'application, projet/room, zone
    draggable, boutons système composés dans le design (— □ ✕ restent
    ceux de l'OS ; aucun faux bouton maison).
-   Affichage : PWA installée = toujours visible ; overlay actif =
-   fixe sur la zone titlebar-area (env(titlebar-area-*)), spacer dans
-   le flux ; installée sans overlay = dans le flux, sous la barre
-   système ; onglet navigateur = absente (aperçu explicite excepté) ;
-   téléphone spectateur = jamais. */
+   Affichage (règle de Nicolas : « Tant qu'on ne cache pas la frame,
+   n'affiche pas la custom topbar ») : uniquement frame système
+   cachée (overlay visible = fixe sur la zone titlebar-area,
+   env(titlebar-area-*), spacer dans le flux) ; PWA installée sans
+   overlay = pas de custom topbar (bandeau chevron) ; onglet
+   navigateur = absente (aperçu explicite excepté) ; téléphone
+   spectateur = jamais. */
 .pwa-titlebar {
   -webkit-app-region: drag;
   app-region: drag;

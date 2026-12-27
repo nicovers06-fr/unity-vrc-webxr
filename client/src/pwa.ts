@@ -18,10 +18,13 @@
 // refaire la top bar avec le titre de l'app et tout ») : logo, titre
 // de l'application, projet/room, zone draggable, boutons système
 // composés dans le design. La barre de menus reste en dessous,
-// inchangée. Affichage : PWA installée = toujours visible (frame
-// maison, overlay ou non) ; onglet navigateur = absente (pas de
-// fausse frame dans un onglet), aperçu explicite excepté ; téléphone
-// spectateur = jamais.
+// inchangée. Affichage (règle de Nicolas : « Tant qu'on ne cache pas
+// la frame, n'affiche pas la custom topbar ») : la barre de titre
+// maison ne s'affiche que lorsque la frame système est cachée
+// (windowControlsOverlay.visible = true) ; PWA installée sans overlay
+// = pas de custom topbar (bandeau chevron pour guider l'activation) ;
+// onglet navigateur = absente (pas de fausse frame), aperçu explicite
+// excepté ; téléphone spectateur = jamais.
 //
 // Piège Chromium stable (retour Nicolas : « Mais la frame est pas
 // custom là », dans l'app PWA installée) : le manifest rend l'overlay
@@ -46,7 +49,7 @@ export interface TitlebarRect { x: number; y: number; width: number; height: num
 /**
  * État de la frame custom, pour distinguer les trois situations que
  * l'utilisateur confond sinon (« la frame est pas custom là ») :
- * - "active" : overlay visible, barre de titre maison fusionnée ;
+ * - "active" : overlay visible (frame système cachée), custom topbar affichée ;
  * - "available" : app installée, API présente, mais overlay pas encore
  *   activé (chevron ▾ > « Masquer la barre de titre » à cliquer) ;
  * - "unsupported" : app installée sans API overlay (Firefox/Safari/
@@ -112,21 +115,24 @@ export function frameCustomState(opts: {
 
 /** Texte unique du bandeau / menu Help / WebMCP (même aide partout). */
 export const FRAME_CUSTOM_HINT_TEXT =
-  "Frame custom : clique le chevron ▾ en haut à droite de la fenêtre, puis « Masquer la barre de titre » pour fusionner la barre de titre maison (logo, titre de l'app, projet) avec la fenêtre et supprimer la barre système au-dessus. Chrome/Edge mémorise ce choix pour l'application, à chaque ouverture.";
+  "Frame custom : clique le chevron ▾ en haut à droite de la fenêtre, puis « Masquer la barre de titre » pour cacher la frame système et afficher la barre de titre maison (logo, titre de l'app, projet) à sa place — tant que la frame n'est pas cachée, la custom topbar reste masquée. Chrome/Edge mémorise ce choix pour l'application, à chaque ouverture.";
 
 /**
- * Barre de titre maison visible ? PWA installée : toujours (frame
- * d'application desktop complète, overlay actif ou non — sans overlay
- * elle vit sous la barre système, avec overlay elle occupe la zone de
- * titre). Onglet navigateur : jamais, sauf aperçu explicite demandé
- * (Help > Aperçu de la frame custom). Téléphone : jamais.
+ * Barre de titre maison visible ? Règle de Nicolas : « Tant qu'on ne
+ * cache pas la frame, n'affiche pas la custom topbar ». Elle ne
+ * s'affiche donc que lorsque la frame système est cachée
+ * (windowControlsOverlay.visible = true, overlay actif : elle occupe
+ * alors la zone de titre). PWA installée sans overlay : pas de
+ * custom topbar (le bandeau chevron guide l'activation). Onglet
+ * navigateur : jamais, sauf aperçu explicite demandé (Help > Aperçu
+ * de la frame custom). Téléphone : jamais.
  */
 export function shouldShowCustomTitlebar(opts: {
-  installed: boolean;
+  overlayVisible: boolean;
   preview: boolean;
   isPhone: boolean;
 }): boolean {
-  return (opts.installed || opts.preview) && !opts.isPhone;
+  return (opts.overlayVisible || opts.preview) && !opts.isPhone;
 }
 
 /**
@@ -356,7 +362,7 @@ export function usePwa(opts: {
       installPromptRef.current = null;
       setCanInstall(false);
       setSnapshot(readPwaSnapshot());
-      log("Application installée : elle s'ouvre désormais dans sa propre fenêtre, avec sa barre de titre maison au-dessus des menus. Frame custom fusionnée (Chrome/Edge bureau) : si la barre de titre système est encore là au-dessus, clique le chevron ▾ en haut à droite de la fenêtre puis « Masquer la barre de titre » — le choix est mémorisé par app.");
+      log("Application installée : elle s'ouvre désormais dans sa propre fenêtre. Frame custom (Chrome/Edge bureau) : tant que la frame système n'est pas cachée, la custom topbar reste masquée ; clique le chevron ▾ en haut à droite de la fenêtre puis « Masquer la barre de titre » pour l'afficher à la place de la frame système — le choix est mémorisé par app.");
     };
     window.addEventListener("beforeinstallprompt", onBeforeInstall);
     window.addEventListener("appinstalled", onInstalled);

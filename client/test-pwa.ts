@@ -8,7 +8,8 @@
 // jour, enregistrement standalone uniquement (jamais espace Muse),
 // marges de barre de titre avec overlay simulé (boutons système à
 // droite Windows / à gauche macOS), routage des fichiers ouverts par
-// l'OS, et topbar unique (frame custom = barre de menus, pas un doublon).
+// l'OS, et topbar unique (barre de titre maison séparée, affichée
+// uniquement frame système cachée — ADR-0028).
 import { readFileSync, existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -84,19 +85,26 @@ check("bandeau seulement en available, hors téléphone, non fermé",
   && !shouldShowFrameCustomHint({ frameCustom: "active", dismissed: false, isPhone: false })
   && !shouldShowFrameCustomHint({ frameCustom: "browser", dismissed: false, isPhone: false })
   && !shouldShowFrameCustomHint({ frameCustom: "unsupported", dismissed: false, isPhone: false }));
-check("texte bandeau : chevron ▾ + Masquer la barre de titre + mémorisé",
+check("texte bandeau : chevron ▾ + Masquer la barre de titre + mémorisé + topbar masquée tant que frame affichée",
   FRAME_CUSTOM_HINT_TEXT.includes("chevron ▾ en haut à droite")
   && FRAME_CUSTOM_HINT_TEXT.includes("Masquer la barre de titre")
-  && FRAME_CUSTOM_HINT_TEXT.includes("mémorise"));
-// Barre de titre maison SÉPARÉE : installée toujours, onglet jamais
-// (aperçu explicite excepté), téléphone jamais.
-check("barre de titre maison : installée toujours visible (overlay ou non)",
-  shouldShowCustomTitlebar({ installed: true, preview: false, isPhone: false }));
-check("barre de titre maison : absente en onglet, aperçu explicite seulement",
-  !shouldShowCustomTitlebar({ installed: false, preview: false, isPhone: false })
-  && shouldShowCustomTitlebar({ installed: false, preview: true, isPhone: false }));
-check("barre de titre maison : jamais sur téléphone spectateur",
-  !shouldShowCustomTitlebar({ installed: true, preview: true, isPhone: true }));
+  && FRAME_CUSTOM_HINT_TEXT.includes("mémorise")
+  && FRAME_CUSTOM_HINT_TEXT.includes("tant que la frame n'est pas cachée, la custom topbar reste masquée"));
+// Barre de titre maison SÉPARÉE — règle de Nicolas : « Tant qu'on ne
+// cache pas la frame, n'affiche pas la custom topbar ». Trois états :
+// 1. frame système cachée (overlay visible) = topbar affichée ;
+// 2. PWA installée sans overlay = pas de topbar (bandeau chevron) ;
+// 3. onglet navigateur = absente, aperçu explicite seulement.
+// Téléphone : jamais.
+check("custom topbar : affichée quand la frame système est cachée (overlay visible)",
+  shouldShowCustomTitlebar({ overlayVisible: true, preview: false, isPhone: false }));
+check("custom topbar : masquée en PWA installée sans overlay (frame encore affichée)",
+  !shouldShowCustomTitlebar({ overlayVisible: false, preview: false, isPhone: false }));
+check("custom topbar : absente en onglet, aperçu explicite seulement",
+  !shouldShowCustomTitlebar({ overlayVisible: false, preview: false, isPhone: false })
+  && shouldShowCustomTitlebar({ overlayVisible: false, preview: true, isPhone: false }));
+check("custom topbar : jamais sur téléphone spectateur",
+  !shouldShowCustomTitlebar({ overlayVisible: true, preview: true, isPhone: true }));
 // Fermeture mémorisée localement, réaffichage = effacement de la clé.
 const fakeStorage = new Map<string, string>();
 const storage = {
@@ -176,7 +184,7 @@ check("standalone sert /sw.js dynamique + manifest en no-cache (pas de version p
 const app = read("client/src/App.tsx");
 check("une seule barre de menus (pas de doublon de topbar)", (app.match(/data-pwa-titlebar=/g) ?? []).length === 1
   && (app.match(/Object\.keys\(menus\)\.map/g) ?? []).length === 1);
-check("barre de titre maison conditionnée installée/aperçu, jamais téléphone", app.includes("shouldShowCustomTitlebar({") && app.includes("installed: pwa.state.installed, preview: framePreview, isPhone"));
+check("custom topbar conditionnée frame cachée/aperçu, jamais installée seule ni téléphone", app.includes("shouldShowCustomTitlebar({") && app.includes("overlayVisible: pwa.state.overlayVisible, preview: framePreview, isPhone") && !app.includes("installed: pwa.state.installed, preview: framePreview"));
 check("menu Help installer + guide PWA", app.includes("Installer l'application") && app.includes('openDocumentation("pwa-installation")'));
 check("bandeau mise à jour proposé, pas imposé", app.includes("Nouvelle version de l'application disponible") && app.includes("Plus tard"));
 check("outil WebMCP application_pwa", app.includes('name: "application_pwa"'));
