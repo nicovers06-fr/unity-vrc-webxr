@@ -7,11 +7,14 @@ Statut : accepté (demande du propriétaire, 2026-12-27).
 Le propriétaire demande un agent IA intégré à l'éditeur, activable ou
 désactivable via un menu de la topbar : priorité à l'API `LanguageModel`
 de Chrome (Prompt API, modèle local téléchargé au premier appel), sinon
-Gemini avec les modèles `gemini-4-hydrogen`, puis `gemini-4-helium`, puis
-`gemini-3.5-flash-lite` en cascade. La clé API est fournie en variable
+Gemini en commençant **directement** sur `gemini-4-helium`, avec
+`gemini-3.5-flash-lite` en backup. La clé API est fournie en variable
 d'environnement ; une route API serveur en streaming fait proxy pour
 Gemini (jamais pour LanguageModel, qui est local). Si LanguageModel est
-indisponible, l'éditeur explique simplement pourquoi.
+indisponible, l'éditeur explique simplement pourquoi. Ajustement du
+propriétaire (2026-12-27) : si un modèle Gemini n'envoie aucun morceau
+de réponse streamée au bout de **10 secondes**, couper sa connexion et
+passer au backup.
 
 ## Décision
 
@@ -31,9 +34,19 @@ indisponible, l'éditeur explique simplement pourquoi.
   `POST /ai/chat` en SSE + `GET /ai/status`) : clé lue uniquement dans
   `GEMINI_API_KEY` (environnement ou `.env` du serveur), transmise en
   en-tête `x-goog-api-key` — jamais dans le bundle client, jamais en URL,
-  jamais loggée. Cascade des trois modèles demandés : échec avant tout
-  texte = modèle suivant ; échec en plein flux = pas de rejeu. Clé
-  absente = erreur française claire dans le flux.
+  jamais loggée. Cascade directe `gemini-4-helium` →
+  `gemini-3.5-flash-lite` (backup) : échec avant tout texte = modèle
+  suivant ; échec en plein flux = pas de rejeu. **Timeout premier
+  morceau de 10 s, appliqué à chaque modèle** (`GEMINI_FIRST_CHUNK_TIMEOUT_MS`
+  dans `server/ai-proxy.mjs`, exposé par `GET /ai/status` et `/health`) :
+  le délai court dès l'appel au modèle ; si aucun morceau de réponse
+  streamée (premier delta texte `step.delta` — les événements
+  techniques et de pensée ne comptent pas) n'est arrivé au bout de
+  10 s, la connexion du modèle courant est coupée (abort propre à la
+  tentative) et la cascade passe au backup. Une fois le premier
+  morceau reçu, ce critère ne coupe plus rien. L'abandon utilisateur
+  (Stop / déconnexion) reste distinct : il arrête tout, sans bascule.
+  Clé absente = erreur française claire dans le flux.
   Format d'appel (corrigé le 2026-12-27 sur demande du propriétaire,
   doc officielle consultée : https://aistudio.google.com/docs/text-generation.md
   et https://aistudio.google.com/docs/get-started?codelanguage=rest&hl=id) :
@@ -76,12 +89,18 @@ indisponible, l'éditeur explique simplement pourquoi.
 ## Conséquences
 
 - Tests : `client/test-ai-agent.ts` (LanguageModel simulé, raisons,
-  protocole d'outils, client SSE, état local), `server/test-ai-proxy.mjs`
+  protocole d'outils, client SSE, état local, cascade et timeout
+  miroirs), `server/test-ai-proxy.mjs`
   (faux Gemini Interactions : body exact sans `messages`,
-  `system_instruction`, étapes stateless, cascade, streaming
-  `step.delta`, clé absente, clé jamais en URL),
-  `server/test-standalone.mjs` (`/ai/status`, `/ai/chat` sans clé),
-  grep du bundle client (aucune clé).
+  `system_instruction`, étapes stateless, cascade directe
+  helium → flash-lite, streaming `step.delta`, timeout premier morceau
+  à délai injectable — modèle muet avant en-têtes ou flux muet coupé
+  par abort puis backup, premier morceau rapide sans bascule malgré
+  suite lente, timeout sur chaque modèle, abandon utilisateur sans
+  bascule —, clé absente, clé jamais en URL),
+  `server/test-standalone.mjs` (`/ai/status` et `/health` : cascade
+  sans modèle retiré et `firstChunkTimeoutMs` 10 000, `/ai/chat` sans
+  clé), grep du bundle client (aucune clé).
 - Les noms de modèles sont ceux demandés par le propriétaire ; s'ils ne
   sont pas accessibles avec sa clé, la cascade le dit explicitement
   (détail des échecs) au lieu de simuler une réponse.

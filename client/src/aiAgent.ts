@@ -6,8 +6,11 @@
 // Gemini via la route proxy du serveur auto-hébergé (POST ./ai/chat, en
 // streaming SSE) : la clé GEMINI_API_KEY ne vit que côté serveur, jamais
 // dans ce client. Modèles Gemini, dans l'ordre (miroir de
-// server/ai-proxy.mjs, qui fait foi) : gemini-4-hydrogen, puis
-// gemini-4-helium, puis gemini-3.5-flash-lite.
+// server/ai-proxy.mjs, qui fait foi) : gemini-4-helium directement,
+// puis gemini-3.5-flash-lite en backup. Côté serveur, si un modèle
+// n'envoie aucun morceau de réponse streamée au bout de 10 secondes,
+// sa connexion est coupée et la cascade passe au backup ; une fois le
+// premier morceau reçu, ce critère ne coupe plus rien.
 //
 // L'agent agit sur l'éditeur via le même registre d'outils que WebMCP
 // (webmcp.ts) : il émet des blocs ```tool {"name": "...", "args": {...}}```
@@ -15,10 +18,15 @@
 // consequential), puis le résultat lui est renvoyé pour continuer.
 
 export const GEMINI_MODELS = [
-  "gemini-4-hydrogen",
   "gemini-4-helium",
   "gemini-3.5-flash-lite",
 ] as const;
+
+/** Délai maximal avant le premier morceau de réponse streamée, par
+ *  modèle Gemini (miroir de server/ai-proxy.mjs, qui l'applique) :
+ *  passé 10 s sans le moindre morceau, le serveur coupe la connexion
+ *  du modèle et passe au backup. */
+export const GEMINI_FIRST_CHUNK_TIMEOUT_MS = 10_000;
 
 export const AI_ENABLED_STORAGE_KEY = "unity-vrc-editor-ai-v1";
 

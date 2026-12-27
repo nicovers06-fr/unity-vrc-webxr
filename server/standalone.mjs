@@ -37,8 +37,13 @@
 //   POST /ai/chat       proxy Gemini en streaming (SSE) pour l'agent IA :
 //                       clé GEMINI_API_KEY côté serveur uniquement (jamais
 //                       dans le bundle client, jamais en URL, jamais
-//                       loggée), modèles en cascade gemini-4-hydrogen ->
-//                       gemini-4-helium -> gemini-3.5-flash-lite.
+//                       loggée), modèles en cascade gemini-4-helium ->
+//                       gemini-3.5-flash-lite (backup). Si un modèle
+//                       n'envoie aucun morceau de réponse streamée au
+//                       bout de 10 secondes, sa connexion est coupée
+//                       et la cascade passe au backup (une fois le
+//                       premier morceau reçu, plus de coupure sur ce
+//                       critère).
 //                       GET /ai/status dit si la clé est configurée
 //                       (booléen, jamais la clé). Sans clé : erreur
 //                       claire en français dans le flux. Attention : la
@@ -105,7 +110,9 @@ import { fileURLToPath } from 'node:url';
 import { createRelay, loadDotEnv, MAX_PEERS_PER_ROOM } from './websocket-relay/relay.mjs';
 import { runPostgresMigrations } from './migrate.mjs';
 import { serveDocs, docsAvailable } from './docs.mjs';
-import { GEMINI_MODELS, createGeminiChat, validateAiMessages } from './ai-proxy.mjs';
+import {
+  GEMINI_FIRST_CHUNK_TIMEOUT_MS, GEMINI_MODELS, createGeminiChat, validateAiMessages,
+} from './ai-proxy.mjs';
 
 const serverDir = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.join(serverDir, '..');
@@ -528,7 +535,10 @@ const server = http.createServer((req, res) => {
       database: dbStatus, ...(dbStatus === 'ok' ? {} : { databaseError: dbError }),
       docs: docsAvailable(DOCS_DIR),
       vscode: fs.existsSync(VSCODE_INDEX),
-      ai: { geminiConfigured: Boolean(GEMINI_API_KEY), models: GEMINI_MODELS },
+      ai: {
+        geminiConfigured: Boolean(GEMINI_API_KEY), models: GEMINI_MODELS,
+        firstChunkTimeoutMs: GEMINI_FIRST_CHUNK_TIMEOUT_MS,
+      },
       relay: relay.stats(), uptimeSec: Math.floor((Date.now() - startedAt) / 1000),
     }));
   }
@@ -576,6 +586,7 @@ const server = http.createServer((req, res) => {
     res.writeHead(200, { 'content-type': 'application/json' });
     return res.end(JSON.stringify({
       geminiConfigured: Boolean(GEMINI_API_KEY), models: GEMINI_MODELS,
+      firstChunkTimeoutMs: GEMINI_FIRST_CHUNK_TIMEOUT_MS,
     }));
   }
   if (pathname === '/ai/chat') {

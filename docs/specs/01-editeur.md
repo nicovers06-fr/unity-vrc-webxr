@@ -6,7 +6,7 @@ Implémentation : `client/src/App.tsx` (UI, menus, panneaux, dialogues), `client
 
 ## 1. Objet
 
-Éditeur de maps VRChat dans le navigateur, UX calquée sur l'éditeur Unity par défaut (référence Unity 2022.3.22f1 / SDK Worlds 3.10.7) : menus File/Edit/Assets/GameObject/Component/Window/IA/Help (IA : agent IA activable/désactivable, état local, LanguageModel Chrome prioritaire puis proxy Gemini serveur — ADR-0015), Hierarchy | Scene/Game | Inspector, Project/Console/VRChat SDK/Room & Vocal/Scripts en bas, barre de statut. Thème sombre unique (pas de mode clair). Mobile : panneaux en feuilles superposées (62dvh), navigation par la barre de statut, menus défilants horizontalement.
+Éditeur de maps VRChat dans le navigateur, UX calquée sur l'éditeur Unity par défaut (référence Unity 2022.3.22f1 / SDK Worlds 3.10.7) : menus File/Edit/Assets/GameObject/Component/Window/IA/Help (IA : agent IA activable/désactivable, état local, LanguageModel Chrome prioritaire puis proxy Gemini serveur en cascade directe `gemini-4-helium` → `gemini-3.5-flash-lite`, timeout premier morceau 10 s par modèle avec coupure et bascule backup — ADR-0015), Hierarchy | Scene/Game | Inspector, Project/Console/VRChat SDK/Room & Vocal/Scripts en bas, barre de statut. Thème sombre unique (pas de mode clair). Mobile : panneaux en feuilles superposées (62dvh), navigation par la barre de statut, menus défilants horizontalement.
 
 ```mermaid
 flowchart LR

@@ -8,7 +8,8 @@
 // strictement local. Le proxy serveur est testé par
 // server/test-ai-proxy.mjs (cascade de modèles, clé absente).
 import {
-  AI_ENABLED_STORAGE_KEY, GEMINI_MODELS, buildAiSystemPrompt,
+  AI_ENABLED_STORAGE_KEY, GEMINI_FIRST_CHUNK_TIMEOUT_MS, GEMINI_MODELS,
+  buildAiSystemPrompt,
   explainLanguageModelUnavailable, languageModelAvailability,
   mergeStreamChunk, parseToolCalls, readAiEnabled, streamGeminiProxy,
   streamLanguageModel, stripToolBlocks, writeAiEnabled,
@@ -42,9 +43,13 @@ const fakeStorage = (): AiStorage & { data: Map<string, string> } => {
   check("une seule clé locale", [...a.data.keys()].join(",") === AI_ENABLED_STORAGE_KEY);
 }
 
-// 2. Modèles Gemini dans l'ordre demandé.
-check("cascade Gemini hydrogen -> helium -> 3.5-flash-lite",
-  GEMINI_MODELS.join(",") === "gemini-4-hydrogen,gemini-4-helium,gemini-3.5-flash-lite");
+// 2. Modèles Gemini dans l'ordre demandé : démarrage direct sur
+//    helium, backup flash-lite, timeout premier morceau 10 s (appliqué
+//    côté serveur, miroir ici).
+check("cascade Gemini directe helium -> 3.5-flash-lite",
+  GEMINI_MODELS.join(",") === "gemini-4-helium,gemini-3.5-flash-lite");
+check("timeout premier morceau Gemini = 10 s",
+  GEMINI_FIRST_CHUNK_TIMEOUT_MS === 10_000);
 
 // 3. Raisons d'indisponibilité en français simple, selon le statut réel.
 check("raison : page non sécurisée",

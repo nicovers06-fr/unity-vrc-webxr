@@ -14,7 +14,7 @@ L'éditeur embarque un **agent IA** que tu actives ou désactives depuis le menu
 ## Quelle IA répond ? D'abord celle de Chrome, sinon Gemini
 
 1. **Priorité : l'IA locale de Chrome** (API `LanguageModel`, modèle Gemini Nano intégré au navigateur). Si elle est disponible, tout se passe sur ta machine, en streaming. Au **premier appel**, Chrome télécharge le modèle : la progression s'affiche dans le panneau, une seule fois.
-2. **Si l'IA locale est indisponible**, le panneau t'explique **simplement pourquoi** (navigateur qui n'est pas Chrome, version trop ancienne, machine pas assez puissante ou pas assez de place disque, page non sécurisée…) puis bascule automatiquement sur **Gemini**, via le serveur de l'éditeur, toujours en streaming. Les modèles sont essayés dans cet ordre : `gemini-4-hydrogen`, puis `gemini-4-helium`, puis `gemini-3.5-flash-lite` si le précédent échoue.
+2. **Si l'IA locale est indisponible**, le panneau t'explique **simplement pourquoi** (navigateur qui n'est pas Chrome, version trop ancienne, machine pas assez puissante ou pas assez de place disque, page non sécurisée…) puis bascule automatiquement sur **Gemini**, via le serveur de l'éditeur, toujours en streaming. Le serveur commence **directement** sur `gemini-4-helium`, avec `gemini-3.5-flash-lite` en backup si helium échoue. Et si un modèle n'envoie **aucun morceau de réponse au bout de 10 secondes**, sa connexion est coupée et le serveur passe automatiquement au backup, sans que tu aies à relancer ta demande ; une fois le premier morceau reçu, la réponse n'est plus coupée sur ce critère, même si la suite prend son temps.
 
 Le badge en haut du panneau indique en permanence quelle IA répond.
 

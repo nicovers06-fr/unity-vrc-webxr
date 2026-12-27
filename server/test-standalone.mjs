@@ -244,13 +244,18 @@ try {
   // Agent IA sans clé : statut booléen, flux SSE d'erreur française,
   // aucune clé dans les réponses.
   const aiStatus = await (await fetch(`${BASE}/ai/status`)).json();
-  check('IA : /ai/status sans clé (geminiConfigured false, modèles en cascade)',
+  check('IA : /ai/status sans clé (cascade directe helium -> flash-lite, timeout premier morceau 10 s)',
     aiStatus.geminiConfigured === false
     && JSON.stringify(aiStatus.models) === JSON.stringify(
-      ['gemini-4-hydrogen', 'gemini-4-helium', 'gemini-3.5-flash-lite']),
+      ['gemini-4-helium', 'gemini-3.5-flash-lite'])
+    && aiStatus.firstChunkTimeoutMs === 10_000,
     JSON.stringify(aiStatus));
-  check('IA : /health annonce le repli Gemini non configuré',
-    health.ai?.geminiConfigured === false);
+  check('IA : /health annonce le repli Gemini non configuré, même cascade et timeout',
+    health.ai?.geminiConfigured === false
+    && JSON.stringify(health.ai?.models) === JSON.stringify(
+      ['gemini-4-helium', 'gemini-3.5-flash-lite'])
+    && health.ai?.firstChunkTimeoutMs === 10_000,
+    JSON.stringify(health.ai));
   const aiChat = await fetch(`${BASE}/ai/chat`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },

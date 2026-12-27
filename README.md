@@ -64,9 +64,11 @@ Version de référence, celle supportée par VRChat via le Creator Companion
   « Afficher le panneau IA » le place alors en zone de droite) : priorité à
   l'API `LanguageModel` de Chrome (modèle local téléchargé au premier
   appel, progression affichée), sinon repli **Gemini** en streaming via
-  la route serveur `POST /ai/chat` (modèles `gemini-4-hydrogen`, puis
-  `gemini-4-helium`, puis `gemini-3.5-flash-lite`), clé lue côté serveur
-  uniquement dans `GEMINI_API_KEY`. L'agent agit sur l'éditeur via les
+  la route serveur `POST /ai/chat` (démarrage direct sur
+  `gemini-4-helium`, backup `gemini-3.5-flash-lite` ; si un modèle
+  n'envoie aucun morceau de réponse streamée au bout de 10 secondes,
+  sa connexion est coupée et le serveur passe au backup), clé lue côté
+  serveur uniquement dans `GEMINI_API_KEY`. L'agent agit sur l'éditeur via les
   mêmes outils que WebMCP, confirmation pour les actions sensibles.
   Voir `docs/utilisateur/ia.md`.
 - **1 projet par room, solo à part** : le projet solo n'est jamais
