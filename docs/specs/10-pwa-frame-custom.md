@@ -111,7 +111,9 @@ production versionnée à jour ; ne pas en inventer).
   de Nicolas : « la frame custom pour toi c'est la top bar de menu ?
   Pas du tout ! Il faut refaire la top bar avec le titre de l'app et
   tout ») : élément distinct **au-dessus de la barre de menus Unity,
-  qui reste en dessous inchangée** (logo 22 px, menus, Projet :…).
+  qui reste en dessous** (menus File/Edit/… directs, sans logo —
+  le logo vit dans la barre de titre maison, le favicon et la doc —
+  Projet :…).
   Logo 30 px, titre « Éditeur de map Unity WebXR VRChat » + sous-titre,
   projet/room à droite, fond sombre dégradé + liseré accent, 44 px,
   `app-region: drag`, contrôles `no-drag`.

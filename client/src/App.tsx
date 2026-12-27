@@ -38,8 +38,9 @@ import {
 } from "./vscodeSync";
 import { api } from "./api";
 // Logo officiel (variante 2 : cube low-poly, casque VR, trois avatars
-// boule-à-2-yeux en orbite, fond transparent), affiché discrètement
-// dans la barre de menus. Aucun PNG binaire dans le repo (push GitHub
+// boule-à-2-yeux en orbite, fond transparent), affiché dans la barre
+// de titre custom (frame PWA) — pas dans la barre de menus, où les
+// menus File/Edit/… commencent directement. Aucun PNG binaire dans le repo (push GitHub
 // UTF-8 uniquement) :
 // le logo est stocké en base64 texte (client/public-assets/) et décodé
 // au build par client/build.mjs dans dist/assets/logo.png (chemin
@@ -5747,7 +5748,8 @@ export function App() {
         </div>
       )}
 
-      {/* Barre de menus Unity, inchangée, sous la barre de titre maison
+      {/* Barre de menus Unity (sans logo : il est dans la barre de
+          titre custom), sous la barre de titre maison
           quand elle est affichée. Dropdown en position fixed : la barre
           défile horizontalement sur mobile (overflow-x-auto), ce qui
           clipperait un dropdown absolute. */}
@@ -5755,15 +5757,6 @@ export function App() {
         className="flex items-center gap-0.5 px-2 h-[30px] bg-[var(--header)] border-b border-[var(--border)] flex-none relative z-50 overflow-x-auto md:overflow-visible"
         onScroll={() => setOpenMenu(null)}
       >
-        <img
-          src={logoUrl}
-          alt="Logo de l'éditeur de map Unity WebXR VRChat"
-          title="Éditeur de map Unity WebXR VRChat"
-          width={22}
-          height={22}
-          className="flex-none w-[22px] h-[22px] object-cover rounded-[3px] mr-1 select-none"
-          draggable={false}
-        />
         {Object.keys(menus).map((name) => (
           <div key={name} className="flex-none" onClick={(e) => e.stopPropagation()}>
             <button

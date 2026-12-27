@@ -216,10 +216,14 @@ check("barre de titre maison séparée : logo + titre app + projet/room + spacer
   && app.includes("titlebar.spacerHeight") && app.includes("Aperçu frame custom")
   && app.includes("Barre de titre de l'application"));
 // La barre de titre est AU-DESSUS de la barre de menus, qui reste
-// inchangée (menus, logo 22px, Projet :) en dessous.
+// en dessous SANS logo (menus File/Edit/… directs, Projet :) : le
+// logo ne vit que dans la barre de titre custom (1 seul src logoUrl).
 check("barre de titre au-dessus des menus, barre de menus inchangée en dessous",
   app.indexOf('data-pwa-titlebar={') < app.indexOf("Object.keys(menus).map")
   && app.includes('className="flex items-center gap-0.5 px-2 h-[30px] bg-[var(--header)]'));
+check("pas de logo dans la barre de menus (logo uniquement barre de titre custom)",
+  (app.match(/src=\{logoUrl\}/g) ?? []).length === 1
+  && !app.includes("Logo de l'éditeur de map Unity WebXR VRChat\""));
 check("aperçu frame custom : Help (onglet) + WebMCP frame_preview",
   app.includes("Aperçu de la frame custom…")
   && app.includes('"frame_preview"') && app.includes("toggleFramePreview()"));

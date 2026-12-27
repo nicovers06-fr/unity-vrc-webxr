@@ -73,7 +73,7 @@ Fenêtre installée, frame système PAS encore cachée
 ┌──────────────────────────────────────────────────────────┐
 │ Map VRChat                        [ ▾ ]  [ — ] [ □ ] [ ✕ ] │ ← frame système
 ├──────────────────────────────────────────────────────────┤
-│ logo  File  Edit  Assets  …  Help      Projet : …  Solo  │ ← barre de menus (inchangée)
+│ File  Edit  Assets  …  Help            Projet : …  Solo  │ ← barre de menus (sans logo)
 │ …                                                        │
 └──────────────────────────────────────────────────────────┘
                               ↑
