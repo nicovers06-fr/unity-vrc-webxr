@@ -1,7 +1,26 @@
 // Proxy Gemini en streaming pour l'agent IA de l'éditeur.
 //
-// Route servie par le standalone : POST /ai/chat { messages } -> flux SSE
-// d'événements {type:"model"|"delta"|"error"|"done"}. La clé API vit
+// Route servie par le standalone : POST /ai/chat { messages } (format
+// interne éditeur -> serveur) -> flux SSE d'événements
+// {type:"model"|"delta"|"error"|"done"}. L'appel sortant vers Gemini
+// suit l'API Interactions officielle — body de base
+// {"model": "...", "input": ..., "stream": true}, SANS champ "messages" —
+// avec les mécanismes officiels pour le prompt système et la
+// conversation en contexte (doc consultée le 2026-12-27 :
+// https://aistudio.google.com/docs/text-generation.md, sections
+// « System instructions » et « Stateless conversations », et
+// https://aistudio.google.com/docs/get-started?codelanguage=rest&hl=id
+// pour le streaming SSE step.delta) :
+//   - prompt système (contexte scène + protocole d'outils WebMCP) :
+//     champ racine "system_instruction" (chaîne), renvoyé à chaque tour
+//     car il est propre à chaque interaction ;
+//   - conversation : mode stateless officiel, "store": false et "input"
+//     = tableau d'étapes [{type:"user_input"|"model_output",
+//     content:[{type:"text", text}]}] dans l'ordre. Pas de
+//     previous_interaction_id : l'historique complet est déjà renvoyé par
+//     l'éditeur à chaque tour, la cascade peut changer de modèle en cours
+//     de route, et rien n'est stocké côté Google.
+// La clé API vit
 // UNIQUEMENT côté serveur, dans la variable d'environnement
 // GEMINI_API_KEY (voir .env.example) : jamais dans le bundle client,
 // jamais dans une URL (en-tête x-goog-api-key), jamais loggée.
@@ -20,21 +39,35 @@ export const GEMINI_MODELS = [
   'gemini-3.5-flash-lite',
 ];
 
-const GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
+const GEMINI_INTERACTIONS_URL = 'https://generativelanguage.googleapis.com/v1beta/interactions?alt=sse';
+const GEMINI_API_REVISION = '2026-05-20';
 export const AI_MAX_MESSAGES = 40;
 export const AI_MAX_MESSAGE_CHARS = 24_000;
 
-function toGeminiBody(messages) {
-  const system = messages.filter((m) => m.role === 'system').map((m) => m.content).join('\n\n');
-  const contents = messages
+// Conversation interne -> étapes officielles de l'API Interactions
+// (mode stateless) : user -> user_input, assistant -> model_output,
+// contenu texte typé. Aucun champ "messages" ne part vers Gemini.
+export function toGeminiSteps(messages) {
+  return messages
     .filter((m) => m.role !== 'system')
     .map((m) => ({
-      role: m.role === 'assistant' ? 'model' : 'user',
-      parts: [{ text: m.content }],
+      type: m.role === 'assistant' ? 'model_output' : 'user_input',
+      content: [{ type: 'text', text: m.content }],
     }));
+}
+
+// Body sortant de l'API Interactions : model + input (étapes) + stream,
+// plus system_instruction (prompt système officiel) quand il y en a un,
+// et store:false (stateless officiel : pas de stockage côté Google,
+// historique renvoyé en entier à chaque tour).
+export function toGeminiBody(model, messages) {
+  const system = messages.filter((m) => m.role === 'system').map((m) => m.content).join('\n\n');
   return {
-    ...(system ? { systemInstruction: { parts: [{ text: system }] } } : {}),
-    contents,
+    model,
+    ...(system ? { system_instruction: system } : {}),
+    input: toGeminiSteps(messages),
+    store: false,
+    stream: true,
   };
 }
 
@@ -51,16 +84,16 @@ export function validateAiMessages(raw) {
   return messages;
 }
 
-async function streamOneModel({ model, apiKey, body, fetchFn, signal, emit }) {
-  const url = `${GEMINI_BASE}/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`;
-  const res = await fetchFn(url, {
+async function streamOneModel({ model, apiKey, messages, fetchFn, signal, emit }) {
+  const res = await fetchFn(GEMINI_INTERACTIONS_URL, {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
       // Clé en en-tête uniquement : jamais dans l'URL, jamais loggée.
       'x-goog-api-key': apiKey,
+      'Api-Revision': GEMINI_API_REVISION,
     },
-    body: JSON.stringify(body),
+    body: JSON.stringify(toGeminiBody(model, messages)),
     signal,
   });
   if (!res.ok || !res.body) {
@@ -81,18 +114,23 @@ async function streamOneModel({ model, apiKey, body, fetchFn, signal, emit }) {
     if (!payload || payload === '[DONE]') return;
     let parsed;
     try { parsed = JSON.parse(payload); } catch { return; }
-    if (parsed?.error) {
-      const err = new Error(`Gemini ${model} : ${parsed.error.message ?? 'erreur du modèle'}`);
-      err.detail = JSON.stringify(parsed.error).slice(0, 500);
+    // Format Interactions : événements typés (event_type). Le texte arrive
+    // en step.delta avec delta {type:"text", text:"..."} ; les deltas de
+    // pensée (thought_signature…) et les autres événements sont ignorés.
+    const errorPayload = parsed?.error
+      ?? (parsed?.event_type === 'error' ? parsed : null)
+      ?? (parsed?.interaction?.status === 'failed' ? parsed.interaction : null);
+    if (errorPayload) {
+      const err = new Error(`Gemini ${model} : ${errorPayload.message ?? 'erreur du modèle'}`);
+      err.detail = JSON.stringify(errorPayload).slice(0, 500);
       err.emitted = emitted;
       throw err;
     }
-    const parts = parsed?.candidates?.[0]?.content?.parts ?? [];
-    for (const part of parts) {
-      if (typeof part?.text === 'string' && part.text) {
-        emitted += part.text.length;
-        emit({ type: 'delta', text: part.text });
-      }
+    if (parsed?.event_type === 'step.delta'
+      && parsed.delta?.type === 'text'
+      && typeof parsed.delta.text === 'string' && parsed.delta.text) {
+      emitted += parsed.delta.text.length;
+      emit({ type: 'delta', text: parsed.delta.text });
     }
   };
   for (;;) {
@@ -131,7 +169,6 @@ export function createGeminiChat({ apiKey, fetchFn = fetch, models = GEMINI_MODE
       });
       return { ok: false, code: 'no_api_key' };
     }
-    const body = toGeminiBody(messages);
     const failures = [];
     for (const model of models) {
       let emitted = 0;
@@ -141,7 +178,7 @@ export function createGeminiChat({ apiKey, fetchFn = fetch, models = GEMINI_MODE
       };
       try {
         emit({ type: 'model', model });
-        await streamOneModel({ model, apiKey, body, fetchFn, signal, emit: trackingEmit });
+        await streamOneModel({ model, apiKey, messages, fetchFn, signal, emit: trackingEmit });
         emit({ type: 'done', model });
         return { ok: true, model };
       } catch (err) {

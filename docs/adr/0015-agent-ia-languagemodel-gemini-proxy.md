@@ -33,7 +33,28 @@ indisponible, l'éditeur explique simplement pourquoi.
   en-tête `x-goog-api-key` — jamais dans le bundle client, jamais en URL,
   jamais loggée. Cascade des trois modèles demandés : échec avant tout
   texte = modèle suivant ; échec en plein flux = pas de rejeu. Clé
-  absente = erreur française claire dans le flux. Limite de débit par IP
+  absente = erreur française claire dans le flux.
+  Format d'appel (corrigé le 2026-12-27 sur demande du propriétaire,
+  doc officielle consultée : https://aistudio.google.com/docs/text-generation.md
+  et https://aistudio.google.com/docs/get-started?codelanguage=rest&hl=id) :
+  API **Interactions**, `POST /v1beta/interactions?alt=sse`, body
+  `{"model", "system_instruction", "input", "store": false, "stream": true}`
+  — **aucun champ `messages`** (l'ancien format `contents`/
+  `systemInstruction` de `streamGenerateContent` est abandonné).
+  Prompt système = champ racine officiel `system_instruction` (contexte
+  scène + protocole d'outils), renvoyé à chaque tour car propre à
+  chaque interaction. Conversation en contexte = mode **stateless**
+  officiel : `store: false` + `input` en tableau d'étapes
+  `user_input`/`model_output` (contenu `[{type:"text", text}]`), plutôt
+  que `previous_interaction_id` : l'éditeur renvoie déjà l'historique
+  complet à chaque tour, la cascade peut changer de modèle, et rien
+  n'est stocké côté Google. Réponse streamée parsée au format réel :
+  événements SSE typés, texte en `step.delta` (`delta.type === "text"`),
+  deltas de pensée ignorés. Limite honnête : les étapes `thought`
+  (signatures) du modèle ne sont pas conservées entre tours puisque
+  l'historique est reconstruit depuis le texte visible ; le protocole
+  d'outils étant textuel (pas de function calling natif), cela ne
+  bloque pas la boucle d'outils. Limite de débit par IP
   (30 demandes / 10 min) car la route est publique comme le reste du
   serveur : le quota de la clé du propriétaire est consommable par les
   visiteurs, risque documenté (quota Google AI Studio recommandé).
@@ -56,7 +77,9 @@ indisponible, l'éditeur explique simplement pourquoi.
 
 - Tests : `client/test-ai-agent.ts` (LanguageModel simulé, raisons,
   protocole d'outils, client SSE, état local), `server/test-ai-proxy.mjs`
-  (faux Gemini : cascade, streaming, clé absente, clé jamais en URL),
+  (faux Gemini Interactions : body exact sans `messages`,
+  `system_instruction`, étapes stateless, cascade, streaming
+  `step.delta`, clé absente, clé jamais en URL),
   `server/test-standalone.mjs` (`/ai/status`, `/ai/chat` sans clé),
   grep du bundle client (aucune clé).
 - Les noms de modèles sont ceux demandés par le propriétaire ; s'ils ne
