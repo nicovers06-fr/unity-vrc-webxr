@@ -1,13 +1,45 @@
 <!doctype html>
-<html lang="en">
+<html lang="fr">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
-    <meta name="color-scheme" content="light dark" />
-    <!-- Empty inline icon: stops the browser fetching /favicon.ico, which
-         lives outside the space's routes and fails auth. -->
-    <link rel="icon" href="data:," />
+    <meta name="color-scheme" content="dark" />
+    <!-- Logo officiel (variante 2 : cube low-poly, casque VR, trois avatars
+         boule-à-2-yeux en orbite) décliné en base64 texte dans
+         client/public-assets/*.png.b64 (aucun PNG binaire dans le repo,
+         push GitHub UTF-8 uniquement) et décodé au build par
+         client/build.mjs : vrais PNG à la racine de client/dist pour les
+         URLs stables (/favicon.png, /logo.png, /og-image.png…) et dans
+         dist/assets/ pour les chemins relatifs ci-dessous. Les href
+         favicon/apple-touch-icon/manifest sont des placeholders data:
+         que le build réécrit en ./assets/… (Bun refuse un href vers un
+         fichier absent des sources).
+         Les URLs Open Graph/Twitter sont absolues sur la production
+         (https://unity-multi-vrc.nicovers06.fr), comme l'exigent les
+         scrapers sociaux. -->
     <title>Éditeur de map Unity WebXR VRChat</title>
+    <meta name="description" content="Un éditeur de map type Unity en WebXR pour créer des maps compatibles VRChat, utilisable en multi-joueurs dans des rooms protégées par code avec avatars et canal vocal." />
+    <meta name="theme-color" content="#18141c" />
+    <link rel="icon" type="image/png" sizes="64x64" href="data:image/png;base64,__FAVICON_64__" />
+    <link rel="icon" type="image/png" sizes="32x32" href="data:image/png;base64,__FAVICON_32__" />
+    <link rel="apple-touch-icon" sizes="180x180" href="data:image/png;base64,__APPLE_TOUCH_ICON__" />
+    <link rel="manifest" href="data:application/manifest+json,__MANIFEST__" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Éditeur de map Unity WebXR VRChat" />
+    <meta property="og:title" content="Éditeur de map Unity WebXR VRChat" />
+    <meta property="og:description" content="Crée des maps VRChat à plusieurs, dans le navigateur et en WebXR : éditeur type Unity, rooms protégées par code, avatars et canal vocal P2P." />
+    <meta property="og:url" content="https://unity-multi-vrc.nicovers06.fr/" />
+    <meta property="og:image" content="https://unity-multi-vrc.nicovers06.fr/og-image.png" />
+    <meta property="og:image:type" content="image/png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="Logo de l'éditeur : cube low-poly surmonté d'un casque VR, trois avatars boule-à-2-yeux en orbite." />
+    <meta property="og:locale" content="fr_FR" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Éditeur de map Unity WebXR VRChat" />
+    <meta name="twitter:description" content="Crée des maps VRChat à plusieurs, dans le navigateur et en WebXR : éditeur type Unity, rooms protégées par code, avatars et canal vocal P2P." />
+    <meta name="twitter:image" content="https://unity-multi-vrc.nicovers06.fr/og-image.png" />
+    <meta name="twitter:image:alt" content="Logo de l'éditeur : cube low-poly surmonté d'un casque VR, trois avatars boule-à-2-yeux en orbite." />
     <script src="./src/main.tsx" type="module"></script>
   </head>
   <body>

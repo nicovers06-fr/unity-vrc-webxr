@@ -1,5 +1,9 @@
 # unity-vrc-webxr — Éditeur de map Unity WebXR pour VRChat
 
+<p align="center">
+  <img src="https://unity-multi-vrc.nicovers06.fr/logo.png" alt="Logo de l'éditeur : cube low-poly surmonté d'un casque VR, trois avatars boule-à-2-yeux en orbite" width="220">
+</p>
+
 Un éditeur de map **type Unity**, dans le navigateur et en **WebXR**, pensé
 d'abord pour créer des maps destinées à **VRChat**, et utilisable à plusieurs
 en même temps : rooms protégées par code (**1 projet par room**, synchronisé

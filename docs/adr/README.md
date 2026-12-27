@@ -20,4 +20,6 @@ Format : contexte, décision, structure de données (diagrammes Mermaid `erDiagr
 | [0012](0012-documentation-publique-specs-adr-internes.md) | Documentation utilisateur publique sur /docs, specs/ADR hors web | Accepté |
 | [0013](0013-un-projet-par-room-solo-non-synchronise.md) | 1 projet par room, projet solo jamais synchronisé, sync remote fluide (ops incrémentales) | Accepté |
 | [0014](0014-clone-vscode-meme-origine.md) | Clone VS Code exporté dans le repo, servi sur /vscode même origine, aller-retour des scripts par session localStorage | Accepté |
-| [0015](0015-agent-ia-languagemodel-gemini-proxy.md) | Agent IA : LanguageModel Chrome en priorité, proxy Gemini streaming côté serveur (clé en variable d'environnement) | Accepté |
+| [0015](0015-agent-ia-languagemodel-gemini-proxy.md) | Agent IA : LanguageModel Chrome en priorité, proxy Gemini streaming côté serveur (clé en variable d'environnement) ; avis IA locale unique + bloc Réflexion (addendum) | Accepté |
+| [0016](0016-ouverture-projet-zip-round-trip.md) | Ouverture d'un projet VRChat/Unity en zip côté client, round-trip exact de notre export, confirmation avant remplacement du contexte courant | Accepté |
+| [0017](0017-logo-metadonnees-open-graph.md) | Logo officiel (variante 2 : cube low-poly, casque VR, trois avatars en orbite), méta-données et Open Graph complets, assets publics à URL stable | Accepté |

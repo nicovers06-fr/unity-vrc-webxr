@@ -75,6 +75,12 @@ function renderInline(text) {
     return `\u0000${codes.length - 1}\u0000`;
   });
   out = escapeHtml(out);
+  // Images Markdown : src même origine à la racine (logo) ou https.
+  out = out.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (_m, alt, src) => {
+    const clean = src.replace(/&amp;/g, '&');
+    if (!/^\/[a-z0-9._-]+$/i.test(clean) && !/^https:\/\//i.test(clean)) return alt;
+    return `<img src="${escapeHtml(clean)}" alt="${alt}" loading="lazy">`;
+  });
   out = out.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_m, label, href) => {
     const target = rewriteHref(href.replace(/&amp;/g, '&'));
     const external = /^https?:\/\//i.test(target);
@@ -223,7 +229,7 @@ const DOC_CSS = `
 :root{color-scheme:dark;--bg:#1e2126;--surface:#2b2f36;--panel:#2f333b;--header:#23262c;--text:#e8eaed;--dim:#9aa4b2;--border:#191c20;--accent:#ff7a1a;--cyan:#2dd4ee;--sel:#2c5d8a}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font-family:"Segoe UI",system-ui,-apple-system,sans-serif;line-height:1.65}
 header{position:sticky;top:0;background:var(--header);border-bottom:1px solid var(--border);padding:.65rem 1rem;display:flex;align-items:center;gap:1rem;z-index:10}
-header .brand{font-weight:600}header .brand span{color:var(--accent)}
+header .brand{font-weight:600;display:flex;align-items:center;gap:.55rem}header .brand span{color:var(--accent)}header .brand img{width:28px;height:28px;border-radius:4px;display:block}
 header a{color:var(--cyan);text-decoration:none;font-size:.92rem}header a:hover{text-decoration:underline}
 header .spacer{flex:1}
 .layout{display:grid;grid-template-columns:232px minmax(0,1fr);max-width:1180px;margin:0 auto}
@@ -232,6 +238,7 @@ nav a{display:block;padding:.38rem .6rem;border-radius:4px;color:var(--dim);text
 nav a:hover{background:var(--surface);color:var(--text)}
 nav a.active{background:var(--sel);color:#fff}
 main{padding:1.5rem 2rem 3rem;min-width:0;max-width:52rem}
+main img{max-width:min(220px,60vw);height:auto;border-radius:8px;display:block;margin:.5rem 0 1rem}
 h1{font-size:1.7rem;line-height:1.25;margin:.2rem 0 1rem}
 h2{font-size:1.3rem;margin:1.9rem 0 .6rem;padding-bottom:.3rem;border-bottom:1px solid var(--surface)}
 h3{font-size:1.08rem;margin:1.4rem 0 .45rem}h4{font-size:1rem;margin:1.1rem 0 .4rem}
@@ -275,11 +282,32 @@ function renderPage(docsDir, slug, markdown) {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${escapeHtml(title)} — Documentation de l'éditeur de map Unity WebXR VRChat</title>
+<meta name="description" content="Documentation utilisateur de l'éditeur de map Unity WebXR VRChat : démarrage, interface, multi-joueurs, scripts TypeScript/Udon#, export VRChat et auto-hébergement.">
+<meta name="theme-color" content="#18141c">
+<link rel="icon" type="image/png" sizes="64x64" href="/favicon.png">
+<link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png">
+<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+<link rel="manifest" href="/manifest.webmanifest">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Éditeur de map Unity WebXR VRChat">
+<meta property="og:title" content="${escapeHtml(title)} — Documentation de l'éditeur de map Unity WebXR VRChat">
+<meta property="og:description" content="Documentation utilisateur de l'éditeur de map Unity WebXR VRChat : démarrage, interface, multi-joueurs, scripts TypeScript/Udon#, export VRChat et auto-hébergement.">
+<meta property="og:url" content="https://unity-multi-vrc.nicovers06.fr${slug === 'index' ? '/docs' : `/docs/${slug}`}">
+<meta property="og:image" content="https://unity-multi-vrc.nicovers06.fr/og-image.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Logo de l'éditeur : cube low-poly surmonté d'un casque VR, trois avatars boule-à-2-yeux en orbite.">
+<meta property="og:locale" content="fr_FR">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="${escapeHtml(title)} — Documentation de l'éditeur de map Unity WebXR VRChat">
+<meta name="twitter:description" content="Documentation utilisateur de l'éditeur de map Unity WebXR VRChat : démarrage, interface, multi-joueurs, scripts TypeScript/Udon#, export VRChat et auto-hébergement.">
+<meta name="twitter:image" content="https://unity-multi-vrc.nicovers06.fr/og-image.png">
 <style>${DOC_CSS}</style>
 </head>
 <body>
 <header>
-  <span class="brand">Éditeur de map <span>Unity WebXR VRChat</span></span>
+  <span class="brand"><img src="/logo.png" alt="Logo de l'éditeur de map Unity WebXR VRChat" width="28" height="28">Éditeur de map <span>Unity WebXR VRChat</span></span>
   <span class="spacer"></span>
   <a href="/docs">Documentation</a>
   <a href="/">Ouvrir l'éditeur</a>

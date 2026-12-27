@@ -91,6 +91,35 @@ async function checkFront(health) {
   if (health.front) {
     check('GET / sert le front buildé (éditeur)', res.status === 200
       && html.includes('Éditeur de map Unity WebXR VRChat'));
+    // Logo + méta-données / Open Graph (ADR-0017) : balises complètes dans
+    // le HTML servi, assets publics à URL stable servis en 200.
+    check('GET / porte les méta-données et Open Graph complets',
+      html.includes('name="description"') && html.includes('name="theme-color" content="#18141c"')
+      && html.includes('rel="icon"') && /favicon[^"]*\.png/.test(html)
+      && html.includes('rel="apple-touch-icon"') && /apple-touch-icon[^"]*\.png/.test(html)
+      && html.includes('rel="manifest"') && /manifest[^"]*\.webmanifest/.test(html)
+      && html.includes('property="og:title"') && html.includes('property="og:description"')
+      && html.includes('property="og:type" content="website"')
+      && html.includes('property="og:url" content="https://unity-multi-vrc.nicovers06.fr/"')
+      && html.includes('property="og:image" content="https://unity-multi-vrc.nicovers06.fr/og-image.png"')
+      && html.includes('name="twitter:card" content="summary_large_image"')
+      && html.includes('name="twitter:image" content="https://unity-multi-vrc.nicovers06.fr/og-image.png"'));
+    // PNG décodés au build depuis client/public-assets/*.png.b64 (aucun
+    // binaire dans le repo) : 200 image/png à la racine (URLs stables
+    // favicon/logo/OG) et sous /assets/ (chemins relatifs de l'éditeur).
+    for (const assetPath of ['/favicon.png', '/favicon-32.png', '/apple-touch-icon.png',
+      '/icon-192.png', '/icon-512.png', '/logo.png', '/og-image.png', '/manifest.webmanifest',
+      '/assets/favicon.png', '/assets/logo.png', '/assets/manifest.webmanifest']) {
+      const assetRes = await fetch(`${BASE}${assetPath}`);
+      const body = Buffer.from(await assetRes.arrayBuffer());
+      const isPng = body.length > 8 && body[0] === 0x89 && body[1] === 0x50;
+      const contentType = assetRes.headers.get('content-type') ?? '';
+      check(`GET ${assetPath} servi en 200 (${assetPath.endsWith('.png') ? 'image/png' : 'manifest'})`,
+        assetRes.status === 200 && (assetPath.endsWith('.png')
+          ? isPng && contentType.includes('image/png')
+          : body.toString('utf8').includes('"short_name"')),
+        `HTTP ${assetRes.status} ${contentType}`);
+    }
     const asset = html.match(/(?:src|href)="(\.\/assets\/[^"]+|\/assets\/[^"]+)"/)?.[1];
     if (asset) {
       const assetRes = await fetch(new URL(asset, `${BASE}/`));
@@ -113,6 +142,12 @@ async function checkDocs(health) {
   check('GET /docs sert la documentation rendue (200 + navigation)',
     index.status === 200 && indexHtml.includes('/docs/demarrage') && indexHtml.includes('<h1'),
     `HTTP ${index.status}`);
+  check('GET /docs porte logo, favicon et Open Graph (ADR-0017)',
+    indexHtml.includes('src="/logo.png"') && indexHtml.includes('href="/favicon.png"')
+    && indexHtml.includes('name="theme-color" content="#18141c"')
+    && indexHtml.includes('property="og:url" content="https://unity-multi-vrc.nicovers06.fr/docs"')
+    && indexHtml.includes('property="og:image" content="https://unity-multi-vrc.nicovers06.fr/og-image.png"')
+    && indexHtml.includes('name="twitter:card" content="summary_large_image"'));
   const page = await fetch(`${BASE}/docs/demarrage`);
   const pageHtml = await page.text();
   check('GET /docs/demarrage page liée rendue (200)',

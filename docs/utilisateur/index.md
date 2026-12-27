@@ -1,5 +1,7 @@
 # Documentation de l'éditeur de map Unity WebXR VRChat
 
+![Logo de l'éditeur : cube low-poly surmonté d'un casque VR, trois avatars boule-à-2-yeux en orbite](/logo.png)
+
 Bienvenue ! Cet éditeur te permet de construire des **maps compatibles VRChat** directement dans ton navigateur, avec une interface calquée sur celle de l'éditeur **Unity** : menus File / Edit / Assets / GameObject / Component / Window / Help, Hierarchy à gauche, vue Scene au centre, Inspector à droite, Project et Console en bas.
 
 Tu peux éditer **seul**, ou **à plusieurs** dans une room protégée par un code, avec avatars et canal vocal. Tu peux aussi entrer **en VR** depuis un casque Quest, écrire des **scripts TypeScript convertis en Udon#** (ou de l'Udon# direct), piloter l'éditeur avec un **agent WebMCP**, puis **exporter ta map en zip Unity** pour la builder et la publier dans VRChat.

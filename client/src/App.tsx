@@ -32,6 +32,14 @@ import {
   vscodeContextKey, writeVsCodeSession, type VsCodeSession,
 } from "./vscodeSync";
 import { api } from "./api";
+// Logo officiel (variante 2 : cube low-poly, casque VR, trois avatars
+// boule-à-2-yeux en orbite), affiché discrètement dans la barre de
+// menus. Aucun PNG binaire dans le repo (push GitHub UTF-8 uniquement) :
+// le logo est stocké en base64 texte (client/public-assets/) et décodé
+// au build par client/build.mjs dans dist/assets/logo.png (chemin
+// relatif valable dans l'espace hébergé, qui ne sert que assets/, comme
+// en standalone) et dist/logo.png (URL stable /logo.png).
+const logoUrl = "./assets/logo.png";
 import { FIELDS } from "./fields";
 import {
   DEFAULT_DOCK_LAYOUT, DEFAULT_EDITOR_LAYOUT, DOCK_TAB_LABELS, DOCK_ZONES,
@@ -4755,6 +4763,15 @@ export function App() {
         className="flex items-center gap-0.5 px-2 h-[30px] bg-[var(--header)] border-b border-[var(--border)] flex-none relative z-50 overflow-x-auto md:overflow-visible"
         onScroll={() => setOpenMenu(null)}
       >
+        <img
+          src={logoUrl}
+          alt="Logo de l'éditeur de map Unity WebXR VRChat"
+          title="Éditeur de map Unity WebXR VRChat"
+          width={22}
+          height={22}
+          className="flex-none w-[22px] h-[22px] object-cover rounded-[3px] mr-1 select-none"
+          draggable={false}
+        />
         {Object.keys(menus).map((name) => (
           <div key={name} className="flex-none" onClick={(e) => e.stopPropagation()}>
             <button
