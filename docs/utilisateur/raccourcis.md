@@ -70,14 +70,16 @@ Pendant le vol au clic droit, les touches Q/W/E/R servent au déplacement et ne 
 | **Glisser la souris** | Regarder autour |
 | **Espace** | Sauter |
 | **Shift** | Courir |
+| **Clic gauche sur un objet interactif** | Déclencher sa fonction (méthode clic ; texte d'interaction affiché en visant) |
+| **Touche réglée sur l'objet** (défaut E) | Déclencher en visant, si sa méthode est « touche clavier » |
 
-En Play, les raccourcis d'édition (outils, suppression…) sont désactivés ; Ctrl+S, Undo/Redo et Duplicate restent actifs. Stop restaure la scène d'avant Play.
+La méthode d'interaction (clic, proximité, touche, regard), la fonction appelée, le texte, la distance et la touche se règlent par objet dans l'Inspector, section Udon Behaviour. En Play, les raccourcis d'édition (outils, suppression…) sont désactivés ; Ctrl+S, Undo/Redo et Duplicate restent actifs. Stop restaure la scène d'avant Play.
 
 ## VR (manettes Quest)
 
 | Contrôle | Action |
 | --- | --- |
-| Gâchette | Sélectionner l'objet pointé |
+| Gâchette | Sélectionner l'objet pointé (en Play : interagir avec l'objet visé) |
 | Grip maintenu | Saisir et déplacer l'objet pointé |
 | Stick gauche | Se déplacer selon le regard |
 | Stick droit ← → | Snap turn 30° |

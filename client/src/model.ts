@@ -574,6 +574,54 @@ export function applyVrcSettings(
 
 export type Vec3 = [number, number, number];
 
+// ---- Interaction paramétrable (simulation Play + export) ----
+// Rien n'est codé en dur : chaque objet portant un script choisit SA
+// méthode d'interaction, LA fonction du script appelée, le texte affiché,
+// la distance max et (méthode clavier) la touche. Réglages persistés dans
+// le projet (scène JSON), synchronisés en room (upsertObject transporte
+// l'objet entier) et reportés dans le placeholder UdonBehaviour exporté
+// (Interaction Text / Proximity du SDK quand l'équivalent existe).
+export type InteractionMethod = "click" | "proximity" | "key" | "hover";
+export interface InteractionSettings {
+  method: InteractionMethod;
+  // Fonction du script appelée ; "" = automatique (Interact() si elle
+  // existe, sinon la première méthode publique sans paramètre).
+  functionName: string;
+  // Texte d'interaction affiché ; "" = InteractionText du script, sinon
+  // libellé par défaut. Équivalent SDK : Interaction Text de l'UdonBehaviour.
+  text: string;
+  // Distance max en mètres (visée clic/regard/touche, rayon de proximité).
+  // Équivalent SDK : Proximity de l'UdonBehaviour / du VRC Pickup.
+  maxDistance: number;
+  // Touche clavier (méthode "key") : une lettre ou un chiffre, ex. "E".
+  key: string;
+}
+export const INTERACTION_METHODS: { id: InteractionMethod; label: string; hint: string }[] = [
+  { id: "click", label: "Clic / gâchette (Interact VRChat)", hint: "Viser l'objet affiche le texte ; clic gauche (bureau) ou gâchette (VR) appelle la fonction." },
+  { id: "proximity", label: "Proximité (trigger enter)", hint: "La fonction est appelée quand le joueur entre dans le rayon (distance max), réarmée à la sortie." },
+  { id: "key", label: "Touche clavier", hint: "Viser l'objet puis appuyer sur la touche choisie appelle la fonction." },
+  { id: "hover", label: "Regard / survol (hover)", hint: "La fonction est appelée dès que l'objet est visé, réarmée quand le regard s'en détourne." },
+];
+export const defaultInteraction = (): InteractionSettings => ({
+  method: "click", functionName: "", text: "", maxDistance: 6, key: "E",
+});
+export function normalizeInteraction(raw: unknown): InteractionSettings {
+  const base = defaultInteraction();
+  if (!raw || typeof raw !== "object") return base;
+  const o = raw as Partial<InteractionSettings>;
+  const method = INTERACTION_METHODS.some((m) => m.id === o.method) ? (o.method as InteractionMethod) : base.method;
+  const maxDistance = typeof o.maxDistance === "number" && Number.isFinite(o.maxDistance)
+    ? Math.min(30, Math.max(0.5, o.maxDistance)) : base.maxDistance;
+  const keyRaw = typeof o.key === "string" ? o.key.trim().toUpperCase() : "";
+  return {
+    method,
+    functionName: typeof o.functionName === "string" ? o.functionName.trim() : "",
+    text: typeof o.text === "string" ? o.text : "",
+    maxDistance,
+    key: /^[A-Z0-9]$/.test(keyRaw) ? keyRaw : base.key,
+  };
+}
+
 export interface GameObjectData {
   id: string;
   name: string;
@@ -597,6 +645,9 @@ export interface GameObjectData {
   // Script attaché (TypeScript converti ou Udon# direct) via l'Udon
   // Behaviour ; null = aucun. Voir client/src/udon.ts.
   scriptId: string | null;
+  // Interaction paramétrable de cet objet (méthode, fonction appelée,
+  // texte, distance, touche) : voir InteractionSettings ci-dessus.
+  interaction: InteractionSettings;
   // Instance d'un prefab officiel du SDK VRChat Worlds (catalogue
   // SDK_PREFABS ci-dessous) : l'id survit à la sauvegarde, à l'undo et à
   // la synchronisation room ; l'export référence le prefab d'origine du
@@ -756,6 +807,7 @@ export function makeObject(kind: Kind, scene: SceneData, parentId: string | null
     light: d.light ?? { intensity: 1, range: 10, angle: 30, color: "#ffffff" },
     cameraFov: 60,
     scriptId: null,
+    interaction: defaultInteraction(),
     vrc: (() => {
       const v = defaultVrc();
       if (kind === "spawn") v.sceneDescriptor.enabled = true;
@@ -1319,9 +1371,25 @@ AudioListener:
         const attached = o.scriptId ? (scene.scripts ?? []).find((sc) => sc.id === o.scriptId) : undefined;
         if (attached) {
           const compiled = compileScript(attached);
+          const inter = normalizeInteraction(o.interaction);
+          const methodLabel = INTERACTION_METHODS.find((m) => m.id === inter.method)?.label ?? inter.method;
+          const interLines = [
+            `  # Interaction paramétrée dans l'éditeur (simulation Play) : méthode « ${methodLabel} », fonction appelée : ${inter.functionName || "automatique (Interact si présente)"}, distance max : ${inter.maxDistance} m${inter.method === "key" ? `, touche : ${inter.key}` : ""}.`,
+            inter.text
+              ? `  interactionText: ${JSON.stringify(inter.text)} # = Interaction Text de l'UdonBehaviour dans Unity`
+              : "  # Texte d'interaction : celui du script (InteractionText) ou par défaut ; règle Interaction Text sur l'UdonBehaviour dans Unity si besoin.",
+            `  proximity: ${f(inter.maxDistance)} # = Proximity de l'UdonBehaviour dans Unity (distance d'interaction)`,
+            inter.method === "click"
+              ? "  # Méthode clic/gâchette = Interact() natif VRChat : rien d'autre à brancher."
+              : inter.method === "proximity"
+                ? "  # Méthode proximité : dans Unity/VRChat, reproduis-la avec un Collider isTrigger + OnPlayerTriggerEnter dans le script (ou un VRC Pickup Proximity selon le cas)."
+                : inter.method === "key"
+                  ? `  # Méthode touche ${inter.key} : dans Unity/VRChat, lis la touche dans Update() du script (Input.GetKeyDown(KeyCode.${inter.key})) en vérifiant la distance au joueur.`
+                  : "  # Méthode regard/hover : dans Unity/VRChat, reproduis-la par un raycast du joueur dans Update() du script (Networking.LocalPlayer) ou un trigger de visée.",
+          ];
           vrcDocs.push({
             name: `UdonBehaviour — script ${compiled.fileName} (${attached.language === "typescript" ? "converti depuis TypeScript" : "Udon# direct"})`,
-            fields: `  # Script attaché dans l'éditeur : Assets/Scripts/${compiled.fileName} (GUID ci-dessous = celui de son .meta).\n  # Dans Unity, le SDK génère le programme UdonSharp depuis ce .cs : vérifie que l'UdonBehaviour pointe sur ce programme, puis règle les champs publics dans l'Inspector.`,
+            fields: `  # Script attaché dans l'éditeur : Assets/Scripts/${compiled.fileName} (GUID ci-dessous = celui de son .meta).\n  # Dans Unity, le SDK génère le programme UdonSharp depuis ce .cs : vérifie que l'UdonBehaviour pointe sur ce programme, puis règle les champs publics dans l'Inspector.\n${interLines.join("\n")}`,
             scriptGuid: guidFrom(`script:${compiled.className}`),
           });
         } else {
@@ -1635,6 +1703,7 @@ export function parseSceneJson(text: string): SceneData {
       // Rétrocompatibilité : les anciens projets/rooms sans les nouveaux
       // champs de composants reçoivent leurs défauts.
       vrc: normalizeVrc(o.vrc),
+      interaction: normalizeInteraction(o.interaction),
       id: typeof o.id === "string" && o.id ? o.id : newId(),
     };
   });

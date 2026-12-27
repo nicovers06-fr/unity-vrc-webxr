@@ -23,3 +23,5 @@ Format : contexte, décision, structure de données (diagrammes Mermaid `erDiagr
 | [0015](0015-agent-ia-languagemodel-gemini-proxy.md) | Agent IA : LanguageModel Chrome en priorité, proxy Gemini streaming côté serveur (clé en variable d'environnement) ; avis IA locale unique + bloc Réflexion (addendum) | Accepté |
 | [0016](0016-ouverture-projet-zip-round-trip.md) | Ouverture d'un projet VRChat/Unity en zip côté client, round-trip exact de notre export, confirmation avant remplacement du contexte courant | Accepté |
 | [0017](0017-logo-metadonnees-open-graph.md) | Logo officiel (variante 2 : cube low-poly, casque VR, trois avatars en orbite), méta-données et Open Graph complets, assets publics à URL stable | Accepté |
+| [0018](0018-definitions-csharp-udonsharp-generees.md) | Définitions de types Udon# pour le C# direct générées depuis `udon.d.ts` (stubs, catalogue, providers clone + onglet Scripts) | Accepté |
+| [0019](0019-simulation-play-interaction-parametrable.md) | Simulation Play des scripts (interpréteur honnête) et interaction paramétrable par objet (méthode, fonction, texte, distance, touche) | Accepté |

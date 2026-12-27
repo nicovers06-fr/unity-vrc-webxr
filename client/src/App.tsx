@@ -13,15 +13,19 @@ import {
 } from "lucide-react";
 import { Editor3D, VR_CONTROL_LINES, xrBlockedByPermissionsPolicy, type Presence, type ToolMode } from "./Editor3D";
 import {
-  ALL_KINDS, LAYERS, READY_TO_PLACE_GROUPS, SDK_PREFABS, TAGS, UNITY_REFERENCE_LABEL,
-  VRC_COMPONENT_CATALOG, applyVrcSettings, buildUnityExport, cleanProjectName,
-  defaultScene, descendants, downloadBlob, emptyScene, isLightKind,
+  ALL_KINDS, INTERACTION_METHODS, LAYERS, READY_TO_PLACE_GROUPS, SDK_PREFABS, TAGS,
+  UNITY_REFERENCE_LABEL, VRC_COMPONENT_CATALOG, applyVrcSettings, buildUnityExport,
+  cleanProjectName, defaultScene, descendants, downloadBlob, emptyScene, isLightKind,
   isMeshKind, isVrcComponentEnabled, kindLabel, makeReadyObjects, makeSdkPrefabObjects,
-  materialName, newId, normalizeVrc, parseSceneJson, parseUnityYaml, sdkPrefabById,
-  setVrcComponentEnabled,
-  validateVRChat, vrcBudgets, zipFiles, type GameObjectData, type Kind,
+  materialName, newId, normalizeInteraction, normalizeVrc, parseSceneJson, parseUnityYaml,
+  sdkPrefabById, setVrcComponentEnabled,
+  validateVRChat, vrcBudgets, zipFiles, type GameObjectData, type InteractionMethod,
+  type InteractionSettings, type Kind,
   type ProjectPrefab, type SceneData, type SdkPrefabId, type Vec3, type VrcComponentKey,
 } from "./model";
+import {
+  PlaySimulation, listScriptMethods, resolveInteractionFunction, type InteractableInfo,
+} from "./playSim";
 import { RoomNetwork, type DataMessage, type PeerInfo } from "./network";
 import { applyProjectOps, diffProject } from "./projectSync";
 import { registerWebMcpTools, toolOk, wrapTool, type WebMcpStatus, type WebMcpTool } from "./webmcp";
@@ -199,6 +203,9 @@ export function App() {
   const [snapOn, setSnapOn] = useState(false);
   const [snapInc, setSnapInc] = useState(0.5);
   const [playState, setPlayState] = useState<"edit" | "play" | "paused">("edit");
+  // Simulation Play : interactif visé (libellé façon VRChat) + proximité.
+  const [playHover, setPlayHover] = useState<InteractableInfo | null>(null);
+  const [playProximity, setPlayProximity] = useState<InteractableInfo | null>(null);
   // Docking des onglets façon Unity : disposition STRICTEMENT LOCALE
   // (layout.ts, localStorage), jamais synchronisée avec la room.
   const [initialAiEnabled] = useState<boolean>(() => readAiEnabled());
@@ -410,6 +417,10 @@ export function App() {
   const saveTimer = useRef<number | null>(null);
   const playSnapshot = useRef<string | null>(null);
   const velocities = useRef(new Map<string, number>());
+  const simRef = useRef<PlaySimulation | null>(null);
+  const playHoverRef = useRef<InteractableInfo | null>(null);
+  const interactHoverRef = useRef<(info: InteractableInfo | null) => void>(() => undefined);
+  const interactRef = useRef<(objectId: string, via: string) => void>(() => undefined);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const projectZipInputRef = useRef<HTMLInputElement>(null);
   const logId = useRef(0);
@@ -801,6 +812,11 @@ export function App() {
 
   const stopPlayIfNeeded = useCallback(() => {
     if (playRef.current === "edit") return;
+    simRef.current?.dispose();
+    simRef.current = null;
+    setPlayHover(null);
+    setPlayProximity(null);
+    playHoverRef.current = null;
     editorRef.current?.stopPlay();
     if (editorRef.current) editorRef.current.physicsStep = null;
     playSnapshot.current = null;
@@ -886,6 +902,8 @@ export function App() {
       onVrPrimary: (selectedId, createPos) => vrPrimaryRef.current(selectedId, createPos),
       onVrDelete: (selectedId) => vrDeleteRef.current(selectedId),
       onVrUndo: () => vrUndoRef.current(),
+      onInteractHover: (info) => interactHoverRef.current(info),
+      onInteract: (objectId, via) => interactRef.current(objectId, via),
         onLog: log,
       });
     } catch (err) {
@@ -1196,7 +1214,41 @@ export function App() {
       sceneRef.current = next;
       setSceneState(next);
     }
+    // Scripts simulés : Update(), événements différés, proximité.
+    const sim = simRef.current;
+    if (sim) {
+      sim.update(dt);
+      const label = sim.proximityLabel();
+      setPlayProximity((prev) => (
+        prev?.objectId === label?.objectId && prev?.label === label?.label ? prev : label
+      ));
+    }
   }, []);
+
+  // ---- Simulation Play des scripts (playSim.ts) ----
+  // Les mutations des scripts vivent dans la scène locale de travail,
+  // jamais diffusées ni sauvegardées : Stop restaure le snapshot.
+  const refreshInteractables = useCallback(() => {
+    const sim = simRef.current;
+    editorRef.current?.setInteractables(sim ? sim.interactables() : new Map());
+  }, []);
+
+  const triggerInteract = useCallback((objectId: string, via: string) => {
+    const sim = simRef.current;
+    if (!sim || playRef.current === "edit") return;
+    if (sim.trigger(objectId, via)) refreshInteractables();
+  }, [refreshInteractables]);
+
+  const handleInteractHover = useCallback((info: InteractableInfo | null) => {
+    playHoverRef.current = info;
+    setPlayHover(info);
+    // Méthode « regard » : déclenche à l'entrée du regard (réarmée à la
+    // sortie), géré par la simulation.
+    simRef.current?.setHovered(info?.objectId ?? null);
+    refreshInteractables();
+  }, [refreshInteractables]);
+  interactHoverRef.current = handleInteractHover;
+  interactRef.current = triggerInteract;
 
   const togglePlay = useCallback(() => {
     const editor = editorRef.current;
@@ -1207,20 +1259,64 @@ export function App() {
       const spawn = sceneRef.current.objects.find((o) => o.kind === "spawn");
       editor.physicsStep = physicsStep;
       editor.paused = false;
+      // Interpréteur honnête des scripts attachés (TS + Udon# direct) :
+      // Start() tourne, la fonction d'interaction choisie par objet est
+      // déclenchée selon sa méthode réglée (clic/proximité/touche/regard).
+      const mutatePlayObject = (id: string, patch: Partial<GameObjectData>) => {
+        const next: SceneData = {
+          ...sceneRef.current,
+          objects: sceneRef.current.objects.map((o) => (o.id === id ? { ...o, ...patch } : o)),
+        };
+        sceneRef.current = next;
+        setSceneState(next);
+      };
+      const sim = new PlaySimulation(sceneRef.current, {
+        getObject: (id) => sceneRef.current.objects.find((o) => o.id === id),
+        findObjectByName: (name) => sceneRef.current.objects.find((o) => o.name === name),
+        setColor: (id, color) => mutatePlayObject(id, { color }),
+        setActive: (id, active) => mutatePlayObject(id, { active }),
+        setTransform: (id, patch) => mutatePlayObject(id, patch),
+        setText: (id, text) => {
+          const obj = sceneRef.current.objects.find((o) => o.id === id);
+          if (!obj) return;
+          mutatePlayObject(id, {
+            vrc: {
+              ...obj.vrc,
+              textMeshPro: { ...obj.vrc.textMeshPro, text },
+              uiText: { ...obj.vrc.uiText, text },
+            },
+          });
+        },
+        log,
+        playerName: pseudo.trim() || "Joueur",
+        playerPosition: () => {
+          const pos = editorRef.current?.playerPos;
+          return pos ? [pos.x, pos.y, pos.z] : [0, 1.6, 0];
+        },
+        teleportPlayer: (pos) => editorRef.current?.playerPos.set(pos[0], pos[1], pos[2]),
+      });
+      simRef.current = sim;
       editor.startPlay(spawn?.pos ?? [0, 0, -2]);
+      sim.start();
+      editor.setInteractables(sim.interactables());
       setPlayState("play");
       activateTab("game");
-      log("Play : WASD/ZQSD pour marcher, glisser pour regarder, Espace pour sauter. La scène sera restaurée à l'arrêt (comme Unity).");
+      log("Play : WASD/ZQSD pour marcher, glisser pour regarder, Espace pour sauter. Clique sur un objet interactif (ou vise-le : son texte d'interaction s'affiche). La scène sera restaurée à l'arrêt (comme Unity).");
     } else {
+      simRef.current?.dispose();
+      simRef.current = null;
+      setPlayHover(null);
+      setPlayProximity(null);
+      playHoverRef.current = null;
       editor.stopPlay();
       editor.physicsStep = null;
       if (playSnapshot.current) setScene(parseSceneJson(playSnapshot.current), { remote: true });
       playSnapshot.current = null;
       setPlayState("edit");
       activateTab("scene");
-      log("Stop : scène restaurée à l'état d'avant Play.");
+      log("Stop : scène restaurée à l'état d'avant Play (couleurs, positions, activations des scripts annulées).");
     }
-  }, [physicsStep, setScene, log, activateTab]);
+  }, [physicsStep, setScene, log, activateTab, pseudo]);
 
   const togglePause = useCallback(() => {
     const editor = editorRef.current;
@@ -1256,7 +1352,17 @@ export function App() {
         return;
       }
       if (mod && e.shiftKey && e.code === "KeyN") { e.preventDefault(); createObject("empty"); return; }
-      if (playRef.current !== "edit") return;
+      if (playRef.current !== "edit") {
+        // Méthode d'interaction « touche clavier » : la touche réglée sur
+        // l'objet visé déclenche sa fonction choisie.
+        const hover = playHoverRef.current;
+        if (hover && hover.method === "key" && playRef.current === "play"
+          && (e.code === `Key${hover.key}` || e.code === `Digit${hover.key}`)) {
+          e.preventDefault();
+          interactRef.current(hover.objectId, `touche ${hover.key}`);
+        }
+        return;
+      }
       if (editorRef.current?.flyHeld) return; // vol clic droit + WASD/QE : pas de changement d'outil
       switch (e.code) {
         case "KeyQ": setTool("hand"); break;
@@ -2166,6 +2272,9 @@ export function App() {
     createObject, deleteObject, duplicateObject, updateObject, mutate, setScene,
     setSelectedId, undo, redo, saveLocal, buildVRChat, importSceneText, importProjectZipBase64,
     togglePlay, togglePause, stepOnce, setTool, setSnapOn, setSnapInc,
+    triggerInteract,
+    playInteractables: () => [...(simRef.current?.interactables().values() ?? [])],
+    playHover,
     enterRoom, leaveRoom, setMicEnabled, createNewProject,
     createPrefabFromObject, instantiatePrefab, deletePrefab, instantiateSdkPrefab, enterVR,
     createScript, renameScript, deleteScript, updateScriptSource, attachScript,
@@ -2276,6 +2385,14 @@ export function App() {
       components: VRC_COMPONENT_CATALOG
         .filter((c) => isVrcComponentEnabled(o.vrc, c.key))
         .map((c) => c.key),
+      scriptId: o.scriptId,
+      script: o.scriptId
+        ? (() => {
+            const sc = (A().scene.scripts ?? []).find((x) => x.id === o.scriptId);
+            return sc ? { name: sc.name, language: sc.language, methods: listScriptMethods(sc) } : null;
+          })()
+        : null,
+      interaction: normalizeInteraction(o.interaction),
       sdkPrefab: sdkPrefabById(o.sdkPrefabId)
         ? { id: o.sdkPrefabId, label: sdkPrefabById(o.sdkPrefabId)?.label, fileName: sdkPrefabById(o.sdkPrefabId)?.fileName, packagePath: sdkPrefabById(o.sdkPrefabId)?.packagePath }
         : null,
@@ -2311,6 +2428,8 @@ export function App() {
         selection: sel ? summary(sel) : null,
         tool: a.tool, snap: { enabled: a.snapOn, increment: a.snapInc },
         playState: a.playState, centerTab: a.centerTab, bottomTab: a.bottomTab,
+        playInteractables: a.playInteractables(),
+        playHover: a.playHover,
         panels: { hierarchy: a.showHierarchy, inspector: a.showInspector, bottom: a.showBottom },
         // Tailles des zones : préférence strictement locale à ce
         // navigateur, jamais synchronisée avec la room.
@@ -3103,7 +3222,7 @@ export function App() {
       },
       {
         name: "set_play_state",
-        description: "Play / Pause / reprise / Step / Stop comme les boutons centrés d'Unity. Play incarne l'avatar au Spawn (physique simplifiée) ; Stop restaure la scène d'avant Play. step avance une frame de physique en Play/Pause.",
+        description: "Play / Pause / reprise / Step / Stop comme les boutons centrés d'Unity. Play incarne l'avatar au Spawn (physique simplifiée), lance Start() des scripts attachés et simule les interactions paramétrées par objet (voir set_interaction / interact_object) ; Stop restaure la scène d'avant Play. step avance une frame de physique en Play/Pause.",
         inputSchema: schema({
           state: { type: "string", enum: ["play", "pause", "resume", "step", "stop"], description: "État demandé." },
         }, ["state"]),
@@ -3127,6 +3246,60 @@ export function App() {
             A().togglePlay();
           }
           return toolOk({ playState: state === "step" ? current : state === "resume" ? "play" : state === "stop" ? "edit" : state });
+        },
+      },
+      {
+        name: "set_interaction",
+        description: "Règle l'interaction paramétrable d'un objet (Inspector > Udon Behaviour > Interaction) : méthode (click = clic/gâchette façon Interact VRChat, proximity = entrée dans le rayon, key = touche clavier en visant, hover = regard), fonction du script appelée (functionName vide = automatique, Interact si présente ; voir les méthodes dans get_object), texte d'interaction affiché (vide = InteractionText du script), distance max en mètres, touche (méthode key). Persisté dans le projet, synchronisé en room, reporté dans le placeholder UdonBehaviour exporté (Interaction Text / Proximity).",
+        inputSchema: schema({
+          object: objProp,
+          method: { type: "string", enum: ["click", "proximity", "key", "hover"], description: "Méthode d'interaction." },
+          functionName: { type: "string", description: "Fonction sans paramètre du script attaché à appeler ; chaîne vide = automatique (Interact si présente)." },
+          text: { type: "string", description: "Texte d'interaction affiché ; chaîne vide = InteractionText du script ou libellé par défaut." },
+          maxDistance: { type: "number", description: "Distance max en mètres (0.5 à 30)." },
+          key: { type: "string", description: "Touche clavier (une lettre ou un chiffre, ex. E) pour la méthode key." },
+        }),
+        execute: (args) => {
+          const obj = resolveObject(args);
+          const current = normalizeInteraction(obj.interaction);
+          const method = asString(args, "method");
+          if (method !== undefined && !["click", "proximity", "key", "hover"].includes(method)) {
+            fail(`Méthode d'interaction inconnue : « ${method} » (click, proximity, key, hover).`);
+          }
+          const keyRaw = asString(args, "key");
+          if (keyRaw !== undefined && !/^[A-Za-z0-9]$/.test(keyRaw.trim())) {
+            fail(`Touche invalide : « ${keyRaw} » (une lettre ou un chiffre).`);
+          }
+          const next: InteractionSettings = normalizeInteraction({
+            method: (method as InteractionMethod | undefined) ?? current.method,
+            functionName: asString(args, "functionName") ?? current.functionName,
+            text: asString(args, "text") ?? current.text,
+            maxDistance: typeof args.maxDistance === "number" ? args.maxDistance : current.maxDistance,
+            key: keyRaw ?? current.key,
+          });
+          A().updateObject(obj.id, { interaction: next });
+          const script = obj.scriptId
+            ? (A().scene.scripts ?? []).find((sc) => sc.id === obj.scriptId) : undefined;
+          return toolOk({
+            object: { id: obj.id, name: obj.name },
+            interaction: next,
+            resolvedFunction: script
+              ? resolveInteractionFunction(listScriptMethods(script), next) : null,
+            scriptMethods: script ? listScriptMethods(script) : [],
+          });
+        },
+      },
+      {
+        name: "interact_object",
+        description: "Déclenche en Play la fonction d'interaction choisie pour un objet (comme un clic dessus), quelle que soit sa méthode réglée. Exige le mode Play ; voir playInteractables dans get_editor_state.",
+        inputSchema: schema({ object: objProp }),
+        execute: (args) => {
+          if (A().playState === "edit") fail("Interaction impossible hors Play : lance d'abord Play (set_play_state).");
+          const obj = resolveObject(args);
+          const info = A().playInteractables().find((i) => i.objectId === obj.id);
+          if (!info) fail(`« ${obj.name} » n'est pas interactif en Play (script attaché ? fonction sans paramètre ? voir set_interaction).`);
+          A().triggerInteract(obj.id, "WebMCP");
+          return toolOk({ interacted: info });
         },
       },
       {
@@ -3996,8 +4169,24 @@ export function App() {
                   <div className="viewport-hint absolute bottom-2 left-2 z-10 pointer-events-none bg-black/55 text-white/90 text-[11px] leading-snug px-2.5 py-1.5 rounded max-w-[calc(100%-72px)]">
                     {playState === "edit"
                       ? "Alt + glisser gauche : orbiter · Alt + glisser droit, boutons +/− ou touches +/− : zoom · Outil Main (Q) + glisser : pan · Clic droit maintenu + WASD/QE : vol · F : cadrer"
-                      : "WASD/ZQSD : marcher · glisser : regarder · Espace : sauter · Shift : courir"}
+                      : "Clique sur un objet interactif · WASD/ZQSD : marcher · glisser : regarder · Espace : sauter · Shift : courir"}
                   </div>
+                  {playState !== "edit" && (
+                    <>
+                      {/* Réticule central + texte d'interaction façon VRChat */}
+                      <div aria-hidden="true" className="absolute left-1/2 top-1/2 z-10 -translate-x-1/2 -translate-y-1/2 pointer-events-none">
+                        <span className={`block w-1.5 h-1.5 rounded-full ${(playHover ?? playProximity) ? "bg-[var(--accent)]" : "bg-white/70"}`} />
+                      </div>
+                      {(playHover ?? playProximity) && (
+                        <div className="absolute inset-x-0 top-[calc(50%+18px)] z-10 flex justify-center pointer-events-none px-3">
+                          <span className="bg-black/70 text-white text-[13px] font-medium px-3.5 py-1.5 rounded-full border border-white/25 text-center">
+                            {(playHover ?? playProximity)?.label}
+                            {(playHover ?? playProximity)?.method === "click" ? " — clique pour interagir" : ""}
+                          </span>
+                        </div>
+                      )}
+                    </>
+                  )}
                   {playState === "edit" && (
                     <div className="absolute bottom-2 right-2 z-10 flex flex-col gap-1">
                       <button
@@ -5437,7 +5626,7 @@ export function App() {
                 ["Outil Main (Q) + glisser", "Pan sans clic milieu"],
                 ["Clic milieu glissé", "Pan (déplacer la vue)"],
                 ["Clic droit + WASD/QE", "Vol dans la Scene (Q : bas, E : haut, Shift : rapide)"],
-                ["Play + WASD", "Marcher avec ton avatar, glisser pour regarder, Espace sauter"],
+                ["Play + WASD", "Marcher avec ton avatar, glisser pour regarder, Espace sauter ; viser un objet interactif affiche son texte, clic (gâchette en VR) déclenche sa fonction"],
                 ["Glisser un bord de zone", "Redimensionner Hierarchy, Inspector, panneau du bas, arbre Project ou liste Scripts (souris ou tactile)"],
                 ["Double-clic sur un bord", "Réinitialiser la taille de cette zone ; Window > Réinitialiser la disposition (locale) pour tout remettre par défaut"],
                 ["Bord focalisé + flèches", "Redimensionner au clavier (Maj = pas plus grand, Origine = taille par défaut)"],
@@ -5506,10 +5695,11 @@ export function App() {
             <h3 className="font-semibold mt-4">Scripts TypeScript → Udon# et Udon# direct</h3>
             <ul className="list-disc pl-5 text-[var(--dim)] space-y-1 mt-1">
               <li>Onglet <strong>Scripts</strong> (panneau du bas) : crée des scripts <span className="mono">.ts</span> convertis en UdonSharp <span className="mono">.cs</span> à l'export, ou des scripts <span className="mono">.cs</span> Udon# directs exportés tels quels dans <span className="mono">Assets/Scripts/</span>. Attache un script à l'objet sélectionné : son Udon Behaviour référence le programme généré.</li>
+              <li><strong>Play simule les scripts</strong> : Start/Update tournent, vise un objet interactif pour voir son texte d'interaction et <strong>clique dessus</strong> (gâchette en VR) pour déclencher sa fonction — le cube d'exemple change de couleur. Méthode (clic, proximité, touche clavier, regard), fonction appelée (choisie parmi les méthodes du script), texte, distance max et touche se règlent <strong>par objet</strong> dans l'Inspector, section Udon Behaviour ; Stop restaure la scène d'avant Play. Ce qui n'est pas simulable (réseau, vidéo…) est signalé en Console en français.</li>
               <li>TypeScript supporté (sous-ensemble honnête) : une classe exportée, champs publics typés (number/int/float, string, boolean, Vector3, GameObject, Transform, AudioSource, Color…), méthodes Start/Update/Interact et méthodes propres, if/else, for/while, opérateurs, appels courants (Debug.Log, transform.position, gameObject.SetActive, Networking.LocalPlayer). Toute construction hors sous-ensemble (imports, async, fonctions fléchées, map/filter…) est signalée en français avec le numéro de ligne, jamais convertie en C# faux en silence.</li>
               <li>Udon# direct : validation de base seulement (classe : UdonSharpBehaviour, using attendus, accolades) — le navigateur ne compile pas le C#. La compilation Udon finale reste validée dans Unity avec le SDK Worlds, pour les deux langages.</li>
               <li>Quand choisir : TypeScript pour écrire vite avec les types de l'éditeur ; Udon# direct pour tout ce que le sous-ensemble ne couvre pas (API SDK avancées, attributs UdonSynced fins…).</li>
-              <li>Coloration syntaxique TypeScript et Udon# dans l'éditeur de scripts (mots-clés, types, méthodes, chaînes, commentaires, @UdonSynced / [UdonSynced]), et bouton <strong>Ouvrir dans VSCode</strong> (onglet Scripts, menu Window) : sur le serveur auto-hébergé, le clone de VS Code (Monaco) s'ouvre dans un nouvel onglet avec tous les scripts du projet courant dans Assets/Scripts, et les modifications reviennent automatiquement ici. Le clone embarque les déclarations de types TypeScript des APIs Udon# / Unity / VRChat (UdonSharpBehaviour, int, GameObject, Color, Debug, Networking, VRCPlayerApi, DataList…) : aucun soulignement rouge sur les identifiants légitimes, autocomplétion incluse, et une vraie erreur reste soulignée. Dans l'espace Muse hébergé, le bouton explique la limite au lieu d'ouvrir un lien mort. Le clone s'affiche sans frame (pleine surface de l'onglet) et ses boutons de fenêtre sont fonctionnels : — le réduit dans une barre des tâches en bas de la page (restauration par clic sur son icône, état conservé), □ bascule quasi plein écran / restauré, ✕ ferme la fenêtre (message clair si le navigateur refuse car l'onglet a été ouvert manuellement).</li>
+              <li>Coloration syntaxique TypeScript et Udon# dans l'éditeur de scripts (mots-clés, types, méthodes, chaînes, commentaires, @UdonSynced / [UdonSynced]), et bouton <strong>Ouvrir dans VSCode</strong> (onglet Scripts, menu Window) : sur le serveur auto-hébergé, le clone de VS Code (Monaco) s'ouvre dans un nouvel onglet avec tous les scripts du projet courant dans Assets/Scripts, et les modifications reviennent automatiquement ici. Le clone embarque les définitions de types des APIs Udon# / Unity / VRChat pour le TypeScript (types/udon.d.ts) ET pour le C# / Udon# direct (types/UdonSharp.cs, généré depuis la même source) : UdonSharpBehaviour, int, GameObject, Color, Debug, Networking, VRCPlayerApi, DataList, attributs [UdonSynced]… Complétion, survol, aide de signature et F12 vers la déclaration dans les deux langages, aucun soulignement sur un script valide typique, et une vraie erreur reste soulignée. L'onglet Scripts intégré offre la même aide (complétion Ctrl+Espace, survol, signature). Pas de compilateur C# dans le navigateur : contrôle des noms conservateur, compilation Udon finale dans Unity. Dans l'espace Muse hébergé, le bouton explique la limite au lieu d'ouvrir un lien mort. Le clone s'affiche sans frame (pleine surface de l'onglet) et ses boutons de fenêtre sont fonctionnels : — le réduit dans une barre des tâches en bas de la page (restauration par clic sur son icône, état conservé), □ bascule quasi plein écran / restauré, ✕ ferme la fenêtre (message clair si le navigateur refuse car l'onglet a été ouvert manuellement).</li>
             </ul>
             <h3 className="font-semibold mt-4">Limites honnêtes</h3>
             <ul className="list-disc pl-5 text-[var(--dim)] space-y-1 mt-1">
@@ -5858,6 +6048,90 @@ function InspectorBody(props: {
               ? "À l'export, ce composant référence le .cs du script dans Assets/Scripts/ (converti depuis TypeScript ou Udon# direct tel quel)."
               : "Aucun script attaché : placeholder documenté à l'export. Crée un script dans l'onglet Scripts puis attache-le ici."}
           </p>
+          {obj.scriptId && (() => {
+            // Interaction paramétrable : méthode, fonction du script
+            // appelée, texte, distance, touche — persistés dans le
+            // projet, synchronisés en room, reportés à l'export.
+            const attached = (scene.scripts ?? []).find((sc) => sc.id === obj.scriptId);
+            const settings = normalizeInteraction(obj.interaction);
+            const methods = attached ? listScriptMethods(attached).filter((m) => m.paramCount === 0) : [];
+            const resolved = attached ? resolveInteractionFunction(listScriptMethods(attached), settings) : null;
+            const patch = (partial: Partial<InteractionSettings>) =>
+              update({ interaction: { ...settings, ...partial } });
+            const methodHint = INTERACTION_METHODS.find((m) => m.id === settings.method)?.hint ?? "";
+            return (
+              <div className="mt-2 border-t border-[var(--border)] pt-2">
+                <p className="text-xs font-semibold mb-1">Interaction (simulation Play)</p>
+                {row("Méthode", (
+                  <select
+                    aria-label="Méthode d'interaction"
+                    className="field flex-1 min-w-0"
+                    value={settings.method}
+                    onChange={(e) => patch({ method: e.target.value as InteractionMethod })}
+                  >
+                    {INTERACTION_METHODS.map((m) => (
+                      <option key={m.id} value={m.id}>{m.label}</option>
+                    ))}
+                  </select>
+                ))}
+                {row("Fonction", (
+                  <select
+                    aria-label="Fonction du script appelée"
+                    className="field flex-1 min-w-0"
+                    value={settings.functionName}
+                    onChange={(e) => patch({ functionName: e.target.value })}
+                  >
+                    <option value="">Automatique{resolved ? ` (${resolved})` : ""}</option>
+                    {methods.map((m) => (
+                      <option key={m.name} value={m.name}>{m.name}()</option>
+                    ))}
+                    {settings.functionName && !methods.some((m) => m.name === settings.functionName) && (
+                      <option value={settings.functionName}>{settings.functionName}() — introuvable dans le script</option>
+                    )}
+                  </select>
+                ))}
+                {row("Texte", (
+                  <input
+                    aria-label="Texte d'interaction"
+                    className="field flex-1 min-w-0"
+                    placeholder="InteractionText du script si vide"
+                    value={settings.text}
+                    onChange={(e) => patch({ text: e.target.value })}
+                  />
+                ))}
+                {row("Distance", (
+                  <span className="flex items-center gap-1.5 flex-1 min-w-0">
+                    <input
+                      aria-label="Distance max d'interaction en mètres"
+                      className="field w-20"
+                      type="number" min={0.5} max={30} step={0.5}
+                      value={settings.maxDistance}
+                      onChange={(e) => patch({ maxDistance: Math.min(30, Math.max(0.5, Number(e.target.value) || 6)) })}
+                    />
+                    <span className="text-[11px] text-[var(--dim)]">m max</span>
+                  </span>
+                ))}
+                {settings.method === "key" && row("Touche", (
+                  <input
+                    aria-label="Touche d'interaction"
+                    className="field w-16 uppercase"
+                    maxLength={1}
+                    value={settings.key}
+                    onChange={(e) => {
+                      const key = e.target.value.trim().toUpperCase();
+                      if (/^[A-Z0-9]$/.test(key)) patch({ key });
+                    }}
+                  />
+                ))}
+                <p className="text-[11.5px] text-[var(--dim)] mt-1">{methodHint}</p>
+                {!resolved && (
+                  <p className="text-[11.5px] text-amber-300 mt-1">
+                    Aucune fonction sans paramètre trouvée dans le script : l'objet ne sera pas interactif en Play.
+                  </p>
+                )}
+              </div>
+            );
+          })()}
           <button type="button" className="btn !py-0.5 !px-2 text-[11px] mt-1" onClick={() => props.openScripts(obj.scriptId)}>
             Ouvrir l'onglet Scripts
           </button>

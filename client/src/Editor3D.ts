@@ -8,6 +8,7 @@ import * as THREE from "three";
 import { TransformControls } from "three/addons/controls/TransformControls.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { isLightKind, isMeshKind, type GameObjectData, type SceneData, type Vec3 } from "./model";
+import type { InteractableInfo } from "./playSim";
 
 export type ToolMode = "hand" | "translate" | "rotate" | "scale";
 export interface Presence { id: string; pseudo: string; color: string; pos: Vec3; yaw: number; mic: boolean }
@@ -19,7 +20,7 @@ export type EnterVRResult = "started" | "blocked" | "unsupported" | "refused";
 // chose. Mapping gamepad Quest vérifié (xr-standard) : gâchette = bouton 0,
 // grip = 1, clic stick = 3, A/X = 4, B/Y = 5, stick = axes 2/3.
 export const VR_CONTROL_LINES: [string, string][] = [
-  ["Gâchette", "Sélectionner l'objet pointé (vide = désélectionner)"],
+  ["Gâchette", "Sélectionner l'objet pointé (en Play : interagir avec l'objet visé)"],
   ["Grip maintenu", "Saisir l'objet pointé et le déplacer avec la main"],
   ["Stick gauche", "Se déplacer dans la map (selon le regard)"],
   ["Stick droit ← →", "Rotation crantée de 30° (snap turn)"],
@@ -70,6 +71,11 @@ interface Callbacks {
   onVrDelete: (selectedId: string | null) => void;
   onVrUndo: () => void;
   onLog: (msg: string, type: "log" | "warning" | "error") => void;
+  // Simulation Play : objet interactif visé (libellé à afficher) et
+  // déclenchement (clic bureau / gâchette VR). Méthode et fonction
+  // appelées sont réglées par objet (InteractionSettings), jamais ici.
+  onInteractHover: (info: InteractableInfo | null) => void;
+  onInteract: (objectId: string, via: string) => void;
 }
 
 type VrHand = "left" | "right" | "none";
@@ -483,6 +489,13 @@ export class Editor3D {
   } | null = null;
   private lastScene: SceneData | null = null;
   private lastSelectedId: string | null = null;
+  // Simulation Play : interactifs effectifs (fournis par App/playSim).
+  private interactables = new Map<string, InteractableInfo>();
+  private hoverInteractId: string | null = null;
+  private vrHoverInteractId: string | null = null;
+  private playPointer: { x: number; y: number } | null = null;
+  private playClick: { x: number; y: number; at: number; pointerId: number } | null = null;
+  private lastHoverCheck = 0;
 
   constructor(container: HTMLElement, cb: Callbacks) {
     this.container = container;
@@ -688,17 +701,59 @@ export class Editor3D {
   };
   private onKeyUp = (e: KeyboardEvent) => { this.keys.delete(e.code); };
 
-  private pickAt(clientX: number, clientY: number) {
+  private raycastAt(clientX: number, clientY: number): { id: string; distance: number } | null {
     const rect = this.renderer.domElement.getBoundingClientRect();
     const ndc = new THREE.Vector2(((clientX - rect.left) / rect.width) * 2 - 1, -((clientY - rect.top) / rect.height) * 2 + 1);
     this.raycaster.setFromCamera(ndc, this.camera);
+    this.raycaster.far = Infinity;
     const hits = this.raycaster.intersectObjects(this.root.children, true);
     for (const hit of hits) {
       let node: THREE.Object3D | null = hit.object;
-      while (node && !node.userData.goId) node = node.parent;
-      if (node?.userData.goId) { this.cb.onSelect(node.userData.goId as string); return; }
+      let hidden = false;
+      let found: THREE.Object3D | null = null;
+      while (node && node !== this.root) {
+        if (!node.visible) hidden = true;
+        if (!found && node.userData.goId) found = node;
+        node = node.parent;
+      }
+      if (!hidden && found?.userData.goId) {
+        return { id: found.userData.goId as string, distance: hit.distance };
+      }
     }
-    this.cb.onSelect(null);
+    return null;
+  }
+
+  private pickAt(clientX: number, clientY: number) {
+    this.cb.onSelect(this.raycastAt(clientX, clientY)?.id ?? null);
+  }
+
+  // ---- Simulation Play : visée + déclenchement des interactifs ----
+  setInteractables(infos: Map<string, InteractableInfo>) {
+    this.interactables = infos;
+    if (this.hoverInteractId && !infos.has(this.hoverInteractId)) {
+      this.hoverInteractId = null;
+      this.cb.onInteractHover(null);
+    }
+  }
+
+  private aimableAt(clientX: number, clientY: number): InteractableInfo | null {
+    const hit = this.raycastAt(clientX, clientY);
+    if (!hit) return null;
+    const info = this.interactables.get(hit.id);
+    if (!info || info.method === "proximity") return null;
+    return hit.distance <= info.maxDistance ? info : null;
+  }
+
+  private updatePlayHover() {
+    if (!this.playMode || this.vrSessionActive || this.paused) return;
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    const point = this.playPointer ?? { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+    const info = this.aimableAt(point.x, point.y);
+    const id = info?.objectId ?? null;
+    if (id !== this.hoverInteractId) {
+      this.hoverInteractId = id;
+      this.cb.onInteractHover(info);
+    }
   }
 
   // Gestes caméra Unity (vue Scene, hors Play) :
@@ -706,7 +761,14 @@ export class Editor3D {
   // droit maintenu = regard + vol WASD/QE · Hand Tool (Q) + glisser gauche = pan ·
   // tactile : 1 doigt = orbite (tap = sélection), 2 doigts = pincement zoom + pan.
   private onPointerDown = (e: PointerEvent) => {
-    if (this.playMode || this.vrSessionActive) return;
+    if (this.playMode && !this.vrSessionActive) {
+      this.playPointer = { x: e.clientX, y: e.clientY };
+      if (e.button === 0 || e.pointerType === "touch") {
+        this.playClick = { x: e.clientX, y: e.clientY, at: performance.now(), pointerId: e.pointerId };
+      }
+      return;
+    }
+    if (this.vrSessionActive) return;
     if ((this.gizmo as unknown as { dragging: boolean }).dragging) return;
     this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (this.pointers.size === 2) {
@@ -733,7 +795,12 @@ export class Editor3D {
   };
 
   private onPointerMove = (e: PointerEvent) => {
-    if (this.playMode || this.vrSessionActive) return;
+    if (this.playMode && !this.vrSessionActive) {
+      this.playPointer = { x: e.clientX, y: e.clientY };
+      this.updatePlayHover();
+      return;
+    }
+    if (this.vrSessionActive) return;
     const prev = this.pointers.get(e.pointerId);
     if (prev) this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (this.pointers.size === 2 && prev) {
@@ -759,6 +826,21 @@ export class Editor3D {
   };
 
   private onPointerUp = (e: PointerEvent) => {
+    if (this.playMode && !this.vrSessionActive) {
+      const click = this.playClick;
+      this.playClick = null;
+      this.playPointer = { x: e.clientX, y: e.clientY };
+      // Clic (pas un glisser-regard) sur un interactif en méthode clic :
+      // déclenche la fonction choisie pour cet objet.
+      if (click && click.pointerId === e.pointerId && !this.paused
+        && Math.hypot(e.clientX - click.x, e.clientY - click.y) < 7
+        && performance.now() - click.at < 800) {
+        const info = this.aimableAt(e.clientX, e.clientY);
+        if (info && info.method === "click") this.cb.onInteract(info.objectId, "clic");
+      }
+      this.updatePlayHover();
+      return;
+    }
     this.pointers.delete(e.pointerId);
     if (this.pointers.size < 2) this.pinchDist = 0;
     if (e.button === 2) this.rightHeld = false;
@@ -1338,6 +1420,21 @@ export class Editor3D {
     }
     const hit = this.vrRaycast(state);
     state.hoverId = hit?.id ?? null;
+    if (this.playMode) {
+      const info = hit ? this.interactables.get(hit.id) : undefined;
+      const aimable = info && info.method !== "proximity" && hit && hit.distance <= info.maxDistance ? info : null;
+      const aimId = aimable?.objectId ?? null;
+      if (aimId !== this.vrHoverInteractId) {
+        this.vrHoverInteractId = aimId;
+        this.cb.onInteractHover(aimable);
+        if (aimable) {
+          this.showVrToast(
+            aimable.method === "click" ? `${aimable.label} — gâchette pour interagir` : aimable.label,
+            2400,
+          );
+        }
+      }
+    }
     const grabbingThis = this.vrGrab?.controllerIndex === state.index;
     const length = hit ? Math.max(hit.distance, 0.05) : 10;
     state.ray.scale.z = length;
@@ -1366,6 +1463,14 @@ export class Editor3D {
       return;
     }
     const hit = this.vrRaycast(state);
+    if (this.playMode && hit) {
+      const info = this.interactables.get(hit.id);
+      if (info && info.method === "click" && hit.distance <= info.maxDistance && !this.paused) {
+        this.cb.onInteract(info.objectId, "gâchette VR");
+        this.showVrToast(info.label, 1600);
+        return;
+      }
+    }
     this.cb.onSelect(hit?.id ?? null);
     this.showVrToast(hit ? "Objet sélectionné — grip pour le saisir" : "Sélection effacée", 1800);
   }
@@ -1625,6 +1730,13 @@ export class Editor3D {
   }
   stopPlay() {
     this.playMode = false;
+    this.interactables = new Map();
+    this.playClick = null;
+    if (this.hoverInteractId || this.vrHoverInteractId) {
+      this.hoverInteractId = null;
+      this.vrHoverInteractId = null;
+      this.cb.onInteractHover(null);
+    }
     if (this.vrSessionActive) return; // la caméra bureau sera restaurée à la sortie VR
     this.camera.position.set(6, 5, -8);
     this.camTarget.set(0, 0.6, 0);
@@ -1647,6 +1759,11 @@ export class Editor3D {
       if (this.vrSessionActive) this.updateVr(dt);
       if (this.playMode && !this.paused) {
         this.physicsStep?.(dt);
+        // Visée Play rafraîchie même souris immobile (déplacement WASD).
+        if (now - this.lastHoverCheck > 120) {
+          this.lastHoverCheck = now;
+          this.updatePlayHover();
+        }
         // En VR, la locomotion vient des manettes (updateVr), pas du clavier.
         if (!this.vrSessionActive) this.movePlayer(dt);
       }

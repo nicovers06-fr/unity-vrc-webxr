@@ -16,7 +16,7 @@ sequenceDiagram
     participant WM as webmcp.ts
     participant NAV as Navigateur
     participant AG as Agent WebMCP
-    UI->>WM: registerWebMcpTools(67 outils, log)
+    UI->>WM: registerWebMcpTools(69 outils, log)
     WM->>NAV: document.modelContext ?? navigator.modelContext
     alt API absente
         WM-->>UI: available=false, log Console discret<br/>éditeur inchangé, liste dans Help
@@ -24,7 +24,7 @@ sequenceDiagram
         loop chaque outil
             WM->>NAV: registerTool({name, description, inputSchema,<br/>annotations readOnlyHint/consequentialHint, execute})
         end
-        WM-->>UI: registered n/67, échecs éventuels loggés
+        WM-->>UI: registered n/69, échecs éventuels loggés
         AG->>NAV: découverte des outils
         AG->>UI: execute(args) via le navigateur
         UI-->>AG: {content:[{type:"text", text: JSON {ok, …}}], isError?}
@@ -35,7 +35,7 @@ sequenceDiagram
 - Enveloppe `wrapTool` : toute mutation ferme l'écran d'accueil (l'utilisateur voit le résultat) ; exceptions converties en erreurs françaises structurées, jamais brutes.
 - Résultats : JSON lisible `{ok:true, …}` ou `{ok:false, error}` avec `isError`.
 
-## 3. Inventaire (67 outils)
+## 3. Inventaire (69 outils)
 
 - **Lecture readOnly (13)** : `get_editor_state`, `list_objects`, `get_object`, `validate_vrchat`, `list_prefabs`, `list_sdk_prefabs` (recherche optionnelle, catalogue `SDK_PREFABS`), `list_materials`, `get_preferences`, `get_room_state`, `get_console_logs`, `list_scripts`, `get_script`, `compile_script`.
 - **Objets** : `create_object`, `delete_object`†, `duplicate_object`, `rename_object`, `set_parent`, `set_object_active`, `set_tag_layer`.
@@ -46,6 +46,7 @@ sequenceDiagram
 - **Multi** : `create_room`† (paramètres `projectSource` copy/new, `projectName`, `template` : projet propre à la room), `join_room`† (charge le projet de la room, solo mis de côté), `leave_room`† (flush room + restauration solo), `set_microphone`†. `get_editor_state`/`get_room_state` exposent le contexte (`context` solo/room, `roomCode`, `soloProjectName`) ; aucun outil ne peut écrire dans l'autre contexte (ADR-0013).
 - **Prefabs** : `create_prefab`, `instantiate_prefab`, `delete_prefab`† (prefabs du projet courant) ; `instantiate_sdk_prefab` (prefabs officiels du SDK, énumération = ids de `SDK_PREFABS`, parent/position optionnels, racine forcée pour VRCWorld/VRCPortalMarker). `list_objects`/`get_object`/`get_editor_state` exposent `sdkPrefab`/`sdkPrefabCount`/`sdkPrefabInstances` ; `set_editor_view.projectFolder` accepte `Packages`, `VRChat SDK - Worlds`, `SDK Prefabs`.
 - **Scripts** : `create_script`, `update_script`, `delete_script`†, `attach_script`, `open_vscode`† (clone VS Code /vscode avec les scripts du projet courant, aller-retour des modifications ; repli explicatif hors standalone, URL de session renvoyée si l'onglet est bloqué).
+- **Interaction Play** : `set_interaction` (méthode click/proximity/key/hover, fonction du script appelée, texte, distance max, touche — par objet, persisté/synchronisé/exporté en placeholder), `interact_object` (déclenche en Play la fonction choisie). `get_editor_state` expose `playInteractables`/`playHover` ; `get_object` expose script, méthodes et réglages d'interaction.
 
 † = `consequential` (17 au total). Descriptions et schémas d'entrée en français, `additionalProperties:false`, énumérations fermées (kinds, tags, layers, composants…).
 
@@ -58,7 +59,7 @@ sequenceDiagram
 
 ## 5. Vérification
 
-Découverte et appels réels effectués avec le CLI WebMCP du propriétaire contre le serveur local (2026-12-26) : 63 outils découverts à l'époque (67 depuis l'ajout des prefabs SDK, de `open_vscode` puis de `import_project_zip` — ce dernier couvert côté modèle par `client/test-project-zip.ts`, `list_sdk_prefabs`/`instantiate_sdk_prefab` par `client/test-catalog.ts`), lectures et mutations appelées, refus des consequential sans confirmation vérifié (`delete_object`). Non vérifié par ce canal : room réelle complète et entrée VR casque (dépendent de l'environnement).
+Découverte et appels réels effectués avec le CLI WebMCP du propriétaire contre le serveur local (2026-12-26) : 63 outils découverts à l'époque (69 depuis l'ajout des prefabs SDK, de `open_vscode`, de `import_project_zip`, puis de `set_interaction`/`interact_object` (ADR-0019, couverts par `client/test-play-sim.ts`) — ce dernier couvert côté modèle par `client/test-project-zip.ts`, `list_sdk_prefabs`/`instantiate_sdk_prefab` par `client/test-catalog.ts`), lectures et mutations appelées, refus des consequential sans confirmation vérifié (`delete_object`). Non vérifié par ce canal : room réelle complète et entrée VR casque (dépendent de l'environnement).
 
 ## 6. Limites connues
 

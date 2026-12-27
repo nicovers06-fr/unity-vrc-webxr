@@ -24,9 +24,11 @@
 //                       l'éditeur. /vscode redirige vers /vscode/ en
 //                       conservant la query (?session=…).
 //                       /vscode/udon.d.ts sert les déclarations de
-//                       types des APIs Udon# (copie embarquée dans le
-//                       clone, chargée par Monaco en extraLib) ; aucun
-//                       autre fichier de vscode/ n'est exposé.
+//                       types TypeScript des APIs Udon# et
+//                       /vscode/UdonSharp.cs les stubs C# équivalents
+//                       pour l'Udon# direct (copies embarquées dans le
+//                       clone, générées depuis le même catalogue) ;
+//                       aucun autre fichier de vscode/ n'est exposé.
 //   GET  /docs          documentation utilisateur (docs/utilisateur/*.md,
 //                       rendue en HTML, navigation incluse ; /docs/<page>
 //                       pour chaque page, /docs/<page>.md pour le Markdown
@@ -133,9 +135,11 @@ const DIST_DIR = path.join(rootDir, 'client', 'dist');
 // (repo seulement) ne sont référencés nulle part dans ce serveur.
 const DOCS_DIR = path.join(rootDir, 'docs', 'utilisateur');
 // Clone de VS Code (Monaco) : fichier unique exporté, servi sur /vscode,
-// plus les déclarations de types Udon# canoniques (vscode/udon.d.ts).
+// plus les déclarations de types Udon# canoniques : vscode/udon.d.ts
+// (TypeScript) et vscode/UdonSharp.cs (stubs C#, générés du même catalogue).
 const VSCODE_INDEX = path.join(rootDir, 'vscode', 'index.html');
 const VSCODE_UDON_DTS = path.join(rootDir, 'vscode', 'udon.d.ts');
+const VSCODE_UDON_CS = path.join(rootDir, 'vscode', 'UdonSharp.cs');
 const startedAt = Date.now();
 
 const PEER_TTL_MS = 20_000;
@@ -691,6 +695,16 @@ const server = http.createServer((req, res) => {
     res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-cache' });
     if (req.method === 'HEAD') return res.end();
     return fs.createReadStream(VSCODE_UDON_DTS).pipe(res);
+  }
+  if (pathname === '/vscode/UdonSharp.cs' && (req.method === 'GET' || req.method === 'HEAD')) {
+    if (!fs.existsSync(VSCODE_UDON_CS)) {
+      res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
+      return res.end(req.method === 'HEAD' ? undefined
+        : 'Définitions C# Udon# absentes de ce déploiement (vscode/UdonSharp.cs manquant).\n');
+    }
+    res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-cache' });
+    if (req.method === 'HEAD') return res.end();
+    return fs.createReadStream(VSCODE_UDON_CS).pipe(res);
   }
   if (pathname === '/vscode' && (req.method === 'GET' || req.method === 'HEAD')) {
     res.writeHead(302, { location: `/vscode/${url.search}` });

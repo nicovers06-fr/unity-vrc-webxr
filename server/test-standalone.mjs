@@ -192,8 +192,15 @@ async function checkVsCode(health) {
       && html.includes('vscode-scripts-updated')
       && html.includes('UDON_TYPES_LIB')
       && html.includes("addTypeLib(udonTypesContent(), 'file:///types/udon.d.ts', false, true)")
+      && html.includes('UDON_CSHARP_LIB')
+      && html.includes('UDON_CSHARP_CATALOG')
+      && html.includes("registerCompletionItemProvider('csharp'")
+      && html.includes("registerHoverProvider('csharp'")
+      && html.includes("registerSignatureHelpProvider('csharp'")
+      && html.includes("registerDefinitionProvider('csharp'")
       && html.includes('monaco.editor.registerEditorOpener({')
-      && html.includes('declare class UdonSharpBehaviour'),
+      && html.includes('declare class UdonSharpBehaviour')
+      && html.includes('public abstract class UdonSharpBehaviour'),
     `HTTP ${page.status}, ${html.length} caractères`);
   const dts = await fetch(`${BASE}/vscode/udon.d.ts`);
   const dtsBody = await dts.text();
@@ -202,6 +209,14 @@ async function checkVsCode(health) {
       && dtsBody.includes('declare class Networking')
       && dtsBody.includes('declare type int = number;'),
     `HTTP ${dts.status}, ${dtsBody.length} caractères`);
+  const cs = await fetch(`${BASE}/vscode/UdonSharp.cs`);
+  const csBody = await cs.text();
+  check('GET /vscode/UdonSharp.cs sert les stubs C# Udon# (200)',
+    cs.status === 200 && csBody.includes('public abstract class UdonSharpBehaviour')
+      && csBody.includes('namespace VRC.SDKBase')
+      && csBody.includes('public sealed class UdonSyncedAttribute')
+      && csBody.includes('out RaycastHit hitInfo'),
+    `HTTP ${cs.status}, ${csBody.length} caractères`);
   const readme = await fetch(`${BASE}/vscode/README.md`);
   check('GET /vscode/README.md = 404 (README repo uniquement)',
     readme.status === 404, `HTTP ${readme.status}`);

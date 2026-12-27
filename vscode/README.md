@@ -7,9 +7,10 @@ d'origine, plus une section d'intégration clairement délimitée.
 
 Le serveur auto-hébergé (`server/standalone.mjs`) le sert sur **`/vscode`**
 (même origine que l'éditeur, même port), avec `udon.d.ts` sur
-`/vscode/udon.d.ts`. Le bundle de déploiement (`scripts/bundle.mjs`)
-embarque `vscode/index.html` et `vscode/udon.d.ts` ; ce README reste dans
-le repo et n'est pas servi sur le web.
+`/vscode/udon.d.ts` et les définitions C# `UdonSharp.cs` sur
+`/vscode/UdonSharp.cs`. Le bundle de déploiement (`scripts/bundle.mjs`)
+embarque `vscode/index.html`, `vscode/udon.d.ts` et `vscode/UdonSharp.cs` ;
+ce README reste dans le repo et n'est pas servi sur le web.
 
 ## Bouton « Ouvrir dans VSCode »
 
@@ -17,8 +18,8 @@ Dans l'éditeur (onglet Scripts, menu Window, outil WebMCP `open_vscode`),
 le bouton ouvre `/vscode/?session=<id opaque>` dans un nouvel onglet avec
 **tous les scripts du projet courant** — projet solo ou projet de la room
 selon le contexte — importés comme fichiers `Assets/Scripts/*.ts|*.cs`
-dans l'arborescence du clone (Monaco : coloration et IntelliSense
-TypeScript, coloration C# pour l'Udon#).
+dans l'arborescence du clone (Monaco : IntelliSense TypeScript et
+C# / Udon# — complétion, hover, signature, F12, diagnostics).
 
 Transfert sans URL en clair : ni les scripts ni le code de room ne passent
 par l'URL. La session vit dans le `localStorage` de la même origine
@@ -87,6 +88,27 @@ l'éditeur, jamais exporté dans le zip VRChat. Approximations du typage
 (alias `number`, opérateurs C# non typables, paramètres `out`…) :
 voir l'en-tête de `udon.d.ts` et `docs/utilisateur/scripts.md`.
 
+## Définitions de types C# / Udon# direct (`UdonSharp.cs`)
+
+Le pendant C# de `udon.d.ts`, **généré depuis la même source** par
+`scripts/generate-udon-types.mjs` (`bun run generate:udon-types`,
+`--check` pour vérifier) : `UdonSharp.cs` (stubs lisibles, namespaces
+réels, ~200 types / ~1 600 membres, signatures C# réelles avec
+`out`/`ref`, surcharges entières et opérateurs) et le catalogue
+structuré consommé par les providers Monaco C# maison du clone
+(copies embarquées `UDON_CSHARP_LIB` / `UDON_CSHARP_CATALOG` dans
+`index.html`, régénérées, jamais éditées à la main). Ouvert dans le
+clone comme fichier virtuel lecture seule `types/UdonSharp.cs` :
+complétion, hover, aide de signature, F12/Ctrl+clic vers la
+déclaration (ligne exacte du catalogue) ou vers la vraie classe d'un
+autre script, soulignement conservateur des noms inconnus (script
+Udon# valide typique = aucun soulignement). Jamais synchronisé comme
+script, jamais exporté dans le zip, jamais à ajouter à un projet
+Unity. Pas de compilateur C# dans le navigateur : résolution de noms
+conservatrice, compilation Udon finale dans Unity. Tests :
+`client/test-udon-csharp.ts`, `server/test-standalone.mjs`
+(`GET /vscode/UdonSharp.cs`).
+
 ## Aller-retour des modifications
 
 Le clone surveille `Assets/Scripts/*.ts|*.cs` (fichiers directs du
@@ -128,8 +150,11 @@ le reste de l'espace de travail du clone est préservé.
   éditeur de map VRChat » de `vscode/index.html` (clone). Toute
   évolution se répercute des deux côtés ; tests :
   `client/test-vscode-sync.ts` et `server/test-standalone.mjs`.
-- Les déclarations Udon# vivent en deux copies identiques :
-  `vscode/udon.d.ts` (canonique, versionné, servi sur
-  `/vscode/udon.d.ts`) et `UDON_TYPES_LIB` embarqué dans
-  `vscode/index.html` (le clone est un fichier unique). Toute évolution
-  se répercute des deux côtés ; test : `client/test-udon-types.ts`.
+- Les déclarations Udon# vivent en copies identiques/générées :
+  `vscode/udon.d.ts` (canonique, source unique, servi sur
+  `/vscode/udon.d.ts`) + `UDON_TYPES_LIB` embarqué, et
+  `vscode/UdonSharp.cs` (généré, servi sur `/vscode/UdonSharp.cs`) +
+  `UDON_CSHARP_LIB`/`UDON_CSHARP_CATALOG` embarqués (le clone est un
+  fichier unique). Toute évolution passe par `udon.d.ts` puis
+  `bun run generate:udon-types` ; tests : `client/test-udon-types.ts`,
+  `client/test-udon-csharp.ts`.

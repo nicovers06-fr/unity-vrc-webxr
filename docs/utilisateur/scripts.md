@@ -40,13 +40,24 @@ Le clone s'ouvre **sans frame** : il occupe toute la surface de l'onglet, sans f
 - **—** réduit le clone dans une **barre des tâches en bas de la page** — une page web ne peut pas se minimiser dans la barre des tâches de Windows/macOS, c'est donc simulé dans la page. Tes onglets et scripts restent intacts : clique l'icône du clone dans cette barre pour le restaurer à l'identique.
 - **□** agrandit en quasi plein écran, et recliquer restaure (l'icône devient « restaurer » quand c'est agrandi ; Échap sort aussi du plein écran). Si le navigateur refuse le vrai plein écran, la fenêtre occupe toute la surface de l'onglet. Double-clic sur la barre de titre = même bascule.
 
-### Déclarations de types Udon# intégrées (plus de soulignements rouges)
+### Déclarations de types Udon# intégrées, TypeScript et C# (plus de soulignements rouges)
 
 Le clone embarque les **déclarations de types TypeScript des APIs Udon# / Unity / VRChat** (`vscode/udon.d.ts` dans le repo, copie ouverte dans Monaco comme fichier lecture seule `types/udon.d.ts`, aussi servie sur `/vscode/udon.d.ts` pour un vrai VS Code). Les identifiants du dialecte sont donc connus de l'éditeur : `UdonSharpBehaviour` et ses événements (`Interact`, `OnPlayerJoined`, `OnDeserialization`…), types primitifs (`int`, `float`, `bool`…), `Debug.Log/LogWarning/LogError`, `GameObject`, `Transform`, `Vector2/3/4`, `Quaternion`, `Color`, `Time`, `Mathf`, `Random`, `Input`, `Physics`, `RaycastHit`, `Collider`, `Rigidbody`, `Renderer`, `Material`, `AudioSource`, `Animator`, composants UI et TextMeshPro, `Networking`, `VRCPlayerApi`, `VRCUrl`, `DataToken/DataList/DataDictionary`, `VRCJson`, `SendCustomEvent`, `SendCustomEventDelayedSeconds`, `RequestSerialization`, décorateur `@UdonSynced`… L'autocomplétion et le survol Monaco en profitent aussi.
 
 En session éditeur de map (ou dès qu'un `Assets/Scripts/*.ts` existe), le clone applique en plus les options du dialecte : décorateurs expérimentaux (`@UdonSynced`), champs publics sans initialiseur acceptés (ils sont réglés dans l'Inspector Unity, ex. `public target: GameObject;`), références nullables comme en C#. **Les autres diagnostics restent actifs** : un identifiant inconnu, un mauvais type de champ ou d'argument sont toujours soulignés en rouge — c'est une vraie erreur à corriger.
 
 Ce fichier de déclarations n'est **pas** un script du projet : il n'est ni synchronisé vers l'éditeur, ni exporté dans le zip VRChat. Dans le clone, il apparaît en lecture seule sous `types/udon.d.ts` : **« Atteindre la définition »** (F12 ou Ctrl+clic sur `UdonSharpBehaviour`, `Debug`, `Vector3`… ou sur un symbole d'un autre script du projet) ouvre l'onglet à la déclaration, et **Alt+←** revient en arrière (Alt+→ pour avancer, menu **Aller**).
+
+**Le même catalogue existe pour le C# / Udon# direct.** Les définitions C# sont générées depuis la même source (`vscode/UdonSharp.cs`, stubs lisibles avec les vrais namespaces, servis sur `/vscode/UdonSharp.cs`, fichier lecture seule `types/UdonSharp.cs` dans le clone — jamais synchronisé, jamais exporté, et à ne jamais ajouter à un projet Unity : il redéclare les types réels du SDK). Pour un fichier `.cs`, le clone offre donc aussi :
+
+- **complétion** après le point (`Debug.` → `Log`, `LogWarning`…), dans les attributs (`[Udon…]` → `UdonSynced`, `UdonBehaviourSyncMode`…), après `new`, dans les `using`, et squelettes d'événements (`Interact`, `OnPlayerJoined`…) au niveau de la classe ;
+- **survol** avec signature et documentation, **aide de signature** pendant un appel (paramètre actif surligné) ;
+- **F12 / Ctrl+clic** vers la déclaration dans `types/UdonSharp.cs` (ou vers la vraie classe d'un autre script du projet) ;
+- **soulignement des vraies erreurs** : attribut, type ou membre inconnu (`Debug.Logg`, `[UdonSyncd]`…) — un script Udon# valide typique n'a aucun soulignement.
+
+Les signatures C# sont les vraies : paramètres `out`/`ref` (`Physics.Raycast(..., out RaycastHit hit)`, `TryGetValue(..., out DataToken token)`), surcharges entières (`Random.Range(int, int)`), opérateurs (`Vector3 + Vector3`), attributs (`[UdonSynced(UdonSyncMode.Smooth)]`, `[FieldChangeCallback(nameof(X))]`).
+
+**L'onglet Scripts intégré offre la même aide**, pour `.cs` comme `.ts` : complétion à la frappe (point, `[`, `@`) et **Ctrl+Espace**, navigation aux flèches, acceptation Tab/Entrée, survol différé avec signature, barre de signature pendant un appel. Limite honnête, dans les deux éditeurs : il n'y a **pas de compilateur C# dans le navigateur** — c'est une résolution de noms conservatrice (ce qui est inconnu sur un type connu est signalé, le reste est laissé tranquille), et la compilation Udon finale se valide dans Unity.
 
 Approximations du typage, dites honnêtement :
 
@@ -108,9 +119,22 @@ Le `.cs` est exporté tel quel. L'éditeur ne compile pas le C# dans le navigate
 - une classe déclarée, héritant de `UdonSharpBehaviour` (sinon erreur) ;
 - `using UdonSharp;` et `using UnityEngine;` présents (sinon avertissement) ;
 - accolades équilibrées (sinon erreur) ;
-- classe et fichier du même nom (sinon avertissement : le zip contiendra `<Classe>.cs`, comme l'exige Unity).
+- classe et fichier du même nom (sinon avertissement : le zip contiendra `<Classe>.cs`, comme l'exige Unity) ;
+- noms inconnus du catalogue de définitions C# (attribut, type, membre) en **avertissements non bloquants** : ils n'empêchent jamais l'export, Unity reste juge final.
 
 Le template fourni montre la forme attendue, avec `public override void Interact()`.
+
+## Tester en Play : interaction paramétrable
+
+Appuie sur **Play** : les scripts attachés tournent en simulation (sous-ensemble honnête, TypeScript et Udon# direct : champs, `Start`/`Update`, `Random.Range`, `Color`, `material.color`, `Debug.Log` en Console, `SetActive`, `transform`…). Vise un objet interactif : son **texte d'interaction** s'affiche (réticule + libellé, comme VRChat) ; **clique dessus** pour déclencher — le CubeInteractif du projet de base change de couleur à chaque clic. En VR, c'est la gâchette. **Stop restaure la scène** d'avant Play (couleur d'origine comprise), comme Unity.
+
+Rien n'est codé en dur : dans l'**Inspector > Udon Behaviour > Interaction**, chaque objet règle :
+
+- la **méthode** : clic/gâchette (façon Interact VRChat), **proximité** (déclenche quand tu entres dans le rayon, réarmée à la sortie), **touche clavier** configurable (vise l'objet puis appuie sur la touche), ou **regard** (déclenche dès que tu vises l'objet) ;
+- la **fonction appelée**, choisie dans la liste des méthodes sans paramètre de ton script (par défaut automatique : `Interact()` si elle existe) ;
+- le **texte d'interaction** affiché (vide = `InteractionText` du script), la **distance max** en mètres, et la **touche** si méthode clavier.
+
+Ces réglages sont sauvegardés dans le projet, synchronisés en room, et reportés dans le placeholder exporté (`interactionText` = Interaction Text du SDK, `proximity` = Proximity, avec la marche à suivre Unity pour les méthodes sans équivalent direct). Ce qui n'est pas simulable en Play (réseau, vidéo, persistance, `Input`…) est **signalé en Console en français**, jamais simulé en silence : le comportement réel se vérifie dans VRChat/Unity.
 
 ## Quand choisir quel langage ?
 

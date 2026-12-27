@@ -1,6 +1,6 @@
 # Piloter l'éditeur avec WebMCP
 
-**WebMCP** permet à un agent compatible de découvrir et d'appeler des outils structurés exposés par une page web. Cet éditeur expose **67 outils** qui couvrent **tout ce qui se fait à la main** : objets, Transform, matériaux, composants VRChat, scripts, projet, Play, rooms, prefabs, export.
+**WebMCP** permet à un agent compatible de découvrir et d'appeler des outils structurés exposés par une page web. Cet éditeur expose **69 outils** qui couvrent **tout ce qui se fait à la main** : objets, Transform, matériaux, composants VRChat, scripts, projet, Play, rooms, prefabs, export.
 
 Chaque outil appelle exactement les mêmes fonctions que l'interface manuelle : Undo/Redo, diffusion multi-joueurs, sauvegarde du projet et validations VRChat s'appliquent à l'identique. Tu vois le résultat dans l'éditeur, en direct.
 
@@ -18,7 +18,7 @@ Sans l'API, rien ne casse : l'éditeur fonctionne exactement comme avant, un mes
 
 Les identifiants et le mot de passe **TURN ne transitent jamais par WebMCP**, ni en lecture ni en écriture. Les préférences exposées sont limitées au pseudo, à la couleur, à l'URL du relais et à l'état propriétaire/standalone.
 
-## Les 67 outils
+## Les 69 outils
 
 ### Lecture (readOnly)
 
@@ -129,6 +129,8 @@ Les identifiants et le mot de passe **TURN ne transitent jamais par WebMCP**, ni
 | `update_script` | Remplacer la source, renommer |
 | `delete_script` | Supprimer et détacher — **consequential** |
 | `attach_script` | Attacher / détacher via l'Udon Behaviour |
+| `set_interaction` | Régler l'interaction d'un objet (méthode clic/proximité/touche/regard, fonction du script, texte, distance, touche) |
+| `interact_object` | Déclencher en Play la fonction d'interaction choisie pour un objet |
 | `open_vscode` | Ouvrir le clone VS Code (Monaco) avec les scripts du projet, retour automatique des modifications — **consequential** (auto-hébergé uniquement, explication sinon) |
 
 ## Exemples d'enchaînements pour un agent

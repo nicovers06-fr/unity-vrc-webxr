@@ -10,6 +10,8 @@
 // erreur française avec numéro de ligne — jamais de C# silencieusement faux.
 // La compilation Udon finale reste validée dans Unity + SDK Worlds.
 
+import { checkCSharp } from "./udonAssist";
+
 export type ScriptLanguage = "typescript" | "udonsharp";
 
 export interface ScriptAsset {
@@ -464,7 +466,9 @@ export function compileTypeScript(script: ScriptAsset): CompileResult {
 }
 
 // Validation de base d'un Udon# direct : pas de compilation C# dans le
-// navigateur, seulement les contrôles structurels honnêtes.
+// navigateur, seulement les contrôles structurels honnêtes, plus le
+// contrôle conservateur des noms contre les définitions C# générées
+// (avertissements non bloquants, voir udonAssist.ts).
 export function validateUdonSharp(script: ScriptAsset): CompileResult {
   const issues: ScriptIssue[] = [];
   const src = script.source;
@@ -496,6 +500,13 @@ export function validateUdonSharp(script: ScriptAsset): CompileResult {
   });
   if (balance !== 0 || minBalance < 0) {
     issues.push({ line: 0, level: "error", message: `Accolades déséquilibrées (solde ${balance}) : vérifie les { } du script.` });
+  }
+  // Contrôle conservateur des noms contre les définitions C# / Udon#
+  // générées depuis le catalogue (udonAssist.ts) : attribut, type ou
+  // membre certainement inconnu. Avertissements seulement — jamais
+  // bloquants pour l'export, la compilation finale reste dans Unity.
+  for (const issue of checkCSharp(src)) {
+    issues.push({ line: issue.line, level: "warning", message: issue.message });
   }
   const hasError = issues.some((i) => i.level === "error");
   return {
