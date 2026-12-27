@@ -123,6 +123,9 @@ jobs:
       - name: Générer le .env depuis les secrets
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          # Optionnel (agent IA, repli Gemini) : secret à créer par le
+          # propriétaire ; absent = ligne vide, repli désactivé proprement.
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
           case "$DATABASE_URL" in
             *$'\n'*|*$'\r'*)
@@ -130,10 +133,16 @@ jobs:
               exit 1
               ;;
           esac
+          case "$GEMINI_API_KEY" in
+            *$'\n'*|*$'\r'*)
+              echo "::error::GEMINI_API_KEY contient un saut de ligne : secret invalide."
+              exit 1
+              ;;
+          esac
           umask 077
-          printf 'PORT=18765\nHOST=127.0.0.1\nDATABASE_URL=%s\n' "$DATABASE_URL" > .env
+          printf 'PORT=18765\nHOST=127.0.0.1\nDATABASE_URL=%s\nGEMINI_API_KEY=%s\n' "$DATABASE_URL" "$GEMINI_API_KEY" > .env
           chmod 600 .env
-          echo ".env généré (PORT/HOST fixes, DATABASE_URL depuis le secret ; contenu jamais affiché)."
+          echo ".env généré (PORT/HOST fixes, DATABASE_URL et GEMINI_API_KEY depuis les secrets ; contenu jamais affiché)."
 
       - name: Build du front
         run: bun run build:client
