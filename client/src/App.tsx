@@ -11,9 +11,13 @@ import {
 } from "lucide-react";
 import { Editor3D, VR_CONTROL_LINES, xrBlockedByPermissionsPolicy, type Presence, type ToolMode } from "./Editor3D";
 import {
-  LAYERS, TAGS, UNITY_REFERENCE_LABEL, buildUnityExport, cleanProjectName, defaultScene, descendants, downloadBlob, emptyScene, isLightKind,
-  isMeshKind, kindLabel, makeObject, materialName, newId, parseSceneJson, parseUnityYaml,
-  validateVRChat, vrcBudgets, zipFiles, type GameObjectData, type Kind, type SceneData, type Vec3,
+  ALL_KINDS, LAYERS, READY_TO_PLACE_GROUPS, TAGS, UNITY_REFERENCE_LABEL,
+  VRC_COMPONENT_CATALOG, applyVrcSettings, buildUnityExport, cleanProjectName,
+  defaultScene, descendants, downloadBlob, emptyScene, isLightKind,
+  isMeshKind, isVrcComponentEnabled, kindLabel, makeReadyObjects, materialName,
+  newId, normalizeVrc, parseSceneJson, parseUnityYaml, setVrcComponentEnabled,
+  validateVRChat, vrcBudgets, zipFiles, type GameObjectData, type Kind,
+  type SceneData, type Vec3, type VrcComponentKey,
 } from "./model";
 import { RoomNetwork, type DataMessage, type PeerInfo } from "./network";
 import { applyProjectOps, diffProject } from "./projectSync";
@@ -39,10 +43,12 @@ function parsePrefabsJson(json: string): Prefab[] {
   try {
     const parsed: unknown = JSON.parse(json);
     if (!Array.isArray(parsed)) return [];
-    return parsed.filter(
-      (pf): pf is Prefab => Boolean(pf) && typeof pf === "object"
-        && typeof (pf as Prefab).name === "string" && Boolean((pf as Prefab).data),
-    );
+    return parsed
+      .filter(
+        (pf): pf is Prefab => Boolean(pf) && typeof pf === "object"
+          && typeof (pf as Prefab).name === "string" && Boolean((pf as Prefab).data),
+      )
+      .map((pf) => ({ ...pf, data: { ...pf.data, vrc: normalizeVrc(pf.data.vrc) } }));
   } catch { return []; }
 }
 const cloneProject = (project: ProjectSnapshot): ProjectSnapshot => structuredClone(project);
@@ -57,7 +63,7 @@ const PLAYER_COLORS = ["#ff7a1a", "#2dd4ee", "#4ade80", "#f472b6", "#facc15", "#
 // Aucun stockage navigateur : c'était lui qui bloquait la publication du
 // lien public de l'espace.
 
-function NumField({ label, value, onCommit, step = 0.1 }: { label: string; value: number; onCommit: (v: number) => void; step?: number }) {
+function NumField({ label, value, onCommit, step = 0.1, ariaLabel }: { label: string; value: number; onCommit: (v: number) => void; step?: number; ariaLabel?: string }) {
   const [text, setText] = useState<string | null>(null);
   const commit = () => {
     if (text === null) return;
@@ -69,7 +75,7 @@ function NumField({ label, value, onCommit, step = 0.1 }: { label: string; value
     <label className="flex items-center gap-1 min-w-0 flex-1">
       <span className="text-[11px] text-[var(--dim)] w-3 flex-none">{label}</span>
       <input
-        aria-label={label}
+        aria-label={ariaLabel ?? label}
         className="field mono w-full"
         type="number"
         step={step}
@@ -126,7 +132,10 @@ function MenuList({ items, close }: { items: MenuItem[]; close: () => void }) {
               </span>
             </button>
             {item.children && openSub === item.label && (
-              <div className="absolute left-full top-0 z-50 bg-[var(--surface)] border border-[var(--border)] shadow-xl rounded-sm">
+              // Défilement seulement si la liste est terminale : un
+              // overflow sur un niveau intermédiaire clipperait le
+              // sous-menu suivant (groupes prêts à poser).
+              <div className={`menu-sub absolute left-full top-0 z-50 bg-[var(--surface)] border border-[var(--border)] shadow-xl rounded-sm${item.children.some((c) => c.children) ? "" : " menu-sub-scroll"}`}>
                 <MenuList items={item.children} close={close} />
               </div>
             )}
@@ -584,14 +593,24 @@ export function App() {
 
   // ---- Actions d'édition (DX Unity) ----
   const createObject = useCallback((kind: Kind, parentId: string | null = null, pos?: Vec3, name?: string) => {
-    const obj = makeObject(kind, sceneRef.current, parentId);
-    if (pos) obj.pos = pos;
-    if (name?.trim()) obj.name = name.trim();
-    mutate((s) => ({ ...s, objects: [...s.objects, obj] }));
-    setSelectedId(obj.id);
-    if (parentId) setExpanded((prev) => new Set(prev).add(parentId));
-    log(`GameObject créé : ${obj.name} (${kindLabel(kind)}).`);
-    return obj;
+    // Prêts à poser UI : hiérarchie Canvas > élément(s) créée d'un bloc.
+    const created = makeReadyObjects(kind, sceneRef.current, parentId);
+    const root = created[0] as GameObjectData;
+    if (pos) root.pos = pos;
+    if (name?.trim()) root.name = name.trim();
+    mutate((s) => ({ ...s, objects: [...s.objects, ...created] }));
+    // Sélection : l'élément UI lui-même quand il y en a un, sinon la racine.
+    setSelectedId((created[1] ?? root).id);
+    setExpanded((prev) => {
+      const next = new Set(prev);
+      if (parentId) next.add(parentId);
+      next.add(root.id);
+      return next;
+    });
+    log(created.length > 1
+      ? `GameObject créé : ${root.name} (${kindLabel(kind)}) avec ${created.length - 1} enfant(s) UI.`
+      : `GameObject créé : ${root.name} (${kindLabel(kind)}).`);
+    return root;
   }, [mutate, log]);
 
   const deleteObject = useCallback((id: string) => {
@@ -1431,11 +1450,8 @@ export function App() {
   const webMcpTools = useMemo<WebMcpTool[]>(() => {
     type Args = Record<string, unknown>;
     const A = () => wmRef.current;
-    const KINDS: Kind[] = [
-      "empty", "cube", "sphere", "capsule", "cylinder", "plane", "quad",
-      "dirLight", "pointLight", "spotLight", "camera", "spawn",
-      "mirror", "video", "portal", "pedestal", "chair",
-    ];
+    const KINDS: Kind[] = ALL_KINDS;
+    const COMPONENT_KEYS = VRC_COMPONENT_CATALOG.map((c) => c.key);
     const objProp = {
       type: "string",
       description: "GameObject visé : son id (voir list_objects) ou son nom exact. Omis = objet sélectionné dans l'éditeur.",
@@ -1522,6 +1538,10 @@ export function App() {
     const summary = (o: GameObjectData) => ({
       id: o.id, name: o.name, kind: o.kind, kindLabel: kindLabel(o.kind),
       parentId: o.parentId, active: o.active, pos: o.pos, rot: o.rot, scale: o.scale,
+      childIds: A().scene.objects.filter((x) => x.parentId === o.id).map((x) => x.id),
+      components: VRC_COMPONENT_CATALOG
+        .filter((c) => isVrcComponentEnabled(o.vrc, c.key))
+        .map((c) => c.key),
     });
     const roomState = () => {
       const a = A();
@@ -1675,7 +1695,7 @@ export function App() {
       // ---------- Objets ----------
       {
         name: "create_object",
-        description: "Crée un GameObject comme le menu GameObject : Empty, primitives 3D (cube, sphere, capsule, cylinder, plane, quad), lumières (dirLight, pointLight, spotLight), camera, et objets VRChat (spawn + Scene Descriptor, mirror, video ProTV, portal, pedestal, chair Station). L'objet créé devient la sélection.",
+        description: "Crée un GameObject comme le menu GameObject : Empty, primitives 3D (cube, sphere, capsule, cylinder, plane, quad), lumières (dirLight, pointLight, spotLight), camera, et tous les objets VRChat prêts à poser (spawn + Scene Descriptor, mirror, video, portal, pedestal, chair, interactButton, door, teleportPad, teleportDestination, respawnZone, launchPad, movingPlatform, pickupProp, objectPoolSpawner, textPanel, billboardSign, imageFrame, urlInputPanel, bigVideoScreen, audioZone, placementZoneBox, sofa, bed, table, stairs, wall, floor, ceiling, ramp, barrier, decorativeLight) et UI Canvas World Space (uiCanvas, uiPanel, uiButton, uiToggle, uiSlider, uiInputField, uiText, uiImage, uiScrollView, uiDropdown — créés sous un Canvas parent avec VRC UI Shape, hiérarchie Canvas > élément), chacun avec ses composants préconfigurés. L'objet créé devient la sélection.",
         inputSchema: schema({
           kind: { type: "string", enum: KINDS, description: "Type d'objet à créer." },
           name: { type: "string", description: "Nom personnalisé (défaut : nom Unity du type, numéroté si déjà pris)." },
@@ -2017,57 +2037,56 @@ export function App() {
       },
       {
         name: "set_vrc_component",
-        description: "Active/désactive un composant VRChat SDK Worlds sur un objet (menu Component > VRChat SDK Worlds / Add Component) et règle ses champs d'Inspector : sceneDescriptor (capacity, respawnHeight), objectSync, pickup (proximity, orientation Any/Grip/Gun), station, mirror (bascule aussi le layer MirrorReflection à l'activation, comme le menu), videoPlayer (ProTV), portalMarker, audioSource, spatialAudio, avatarPedestal, uiShape, udonBehaviour (placeholder).",
+        description: "Active/désactive un composant sur un objet (menu Component / Add Component, catalogue complet) et règle ses champs d'Inspector via « settings » : "
+          + VRC_COMPONENT_CATALOG.map((c) => c.fields.length
+            ? `${c.key} (${c.fields.map((fld) => fld.key).join(", ")})`
+            : c.key).join(", ")
+          + ". mirror bascule aussi le layer MirrorReflection à l'activation, comme le menu. Les anciens paramètres capacity/respawnHeight/proximity/orientation restent acceptés.",
         inputSchema: schema({
           object: objProp,
           component: {
             type: "string",
-            enum: ["sceneDescriptor", "objectSync", "pickup", "station", "mirror", "videoPlayer", "portalMarker", "audioSource", "spatialAudio", "avatarPedestal", "uiShape", "udonBehaviour"],
-            description: "Composant VRChat visé.",
+            enum: COMPONENT_KEYS,
+            description: "Composant visé (clé du catalogue, voir description).",
           },
           enabled: { type: "boolean", description: "Activer (true) ou retirer (false) le composant. Omis = régler seulement les champs fournis (et activer si des champs sont fournis)." },
-          capacity: { type: "integer", minimum: 1, description: "Scene Descriptor : capacité du monde." },
-          respawnHeight: { type: "number", description: "Scene Descriptor : hauteur Y de respawn." },
-          proximity: { type: "number", minimum: 0, description: "Pickup : distance de saisie en mètres." },
-          orientation: { type: "string", enum: ["Any", "Grip", "Gun"], description: "Pickup : orientation de saisie." },
+          settings: {
+            type: "object",
+            additionalProperties: true,
+            description: "Réglages du composant, clés selon le composant (voir description) : nombres, booléens, chaînes ou valeurs d'énumération de l'Inspector.",
+          },
+          capacity: { type: "integer", minimum: 1, description: "Scene Descriptor : capacité du monde (alias de settings.capacity)." },
+          respawnHeight: { type: "number", description: "Scene Descriptor : hauteur Y de respawn (alias de settings.respawnHeight)." },
+          proximity: { type: "number", minimum: 0, description: "Pickup : distance de saisie en mètres (alias de settings.proximity)." },
+          orientation: { type: "string", enum: ["Any", "Grip", "Gun"], description: "Pickup : orientation de saisie (alias de settings.orientation)." },
         }, ["component"]),
         execute: (args) => {
           const obj = resolveObject(args);
-          const component = reqEnum(args, "component", [
-            "sceneDescriptor", "objectSync", "pickup", "station", "mirror", "videoPlayer",
-            "portalMarker", "audioSource", "spatialAudio", "avatarPedestal", "uiShape", "udonBehaviour",
-          ] as const);
+          const component = reqEnum(args, "component", COMPONENT_KEYS) as VrcComponentKey;
+          const settings: Record<string, unknown> = {};
+          if (args.settings !== undefined) {
+            if (!args.settings || typeof args.settings !== "object" || Array.isArray(args.settings)) {
+              fail("Paramètre « settings » : un objet de réglages { champ: valeur } est attendu.");
+            }
+            Object.assign(settings, args.settings as Record<string, unknown>);
+          }
           const capacity = asNum(args, "capacity");
           const respawnHeight = asNum(args, "respawnHeight");
           const proximity = asNum(args, "proximity");
           const orientation = asEnum(args, "orientation", ["Any", "Grip", "Gun"] as const);
-          const hasSettings = capacity !== undefined || respawnHeight !== undefined || proximity !== undefined || orientation !== undefined;
+          if (capacity !== undefined) settings.capacity = capacity;
+          if (respawnHeight !== undefined) settings.respawnHeight = respawnHeight;
+          if (proximity !== undefined) settings.proximity = proximity;
+          if (orientation !== undefined) settings.orientation = orientation;
+          const hasSettings = Object.keys(settings).length > 0;
           const enabled = asBool(args, "enabled") ?? (hasSettings ? true : undefined);
-          if (enabled === undefined) fail("Fournis « enabled » (true/false) ou un réglage du composant (capacity, respawnHeight, proximity, orientation).");
-          if (component === "sceneDescriptor" && (proximity !== undefined || orientation !== undefined)) {
-            fail("proximity/orientation règlent le Pickup, pas le Scene Descriptor (capacity/respawnHeight).");
-          }
-          if (component === "pickup" && (capacity !== undefined || respawnHeight !== undefined)) {
-            fail("capacity/respawnHeight règlent le Scene Descriptor, pas le Pickup (proximity/orientation).");
-          }
-          if (component !== "sceneDescriptor" && component !== "pickup" && hasSettings) {
-            fail(`Le composant ${component} n'a pas de réglage dans l'Inspector : seul « enabled » s'applique.`);
-          }
-          const vrc = structuredClone(obj.vrc);
-          if (component === "sceneDescriptor") {
-            vrc.sceneDescriptor = {
-              enabled: enabled as boolean,
-              capacity: capacity !== undefined ? Math.max(1, Math.round(capacity)) : vrc.sceneDescriptor.capacity,
-              respawnHeight: respawnHeight ?? vrc.sceneDescriptor.respawnHeight,
-            };
-          } else if (component === "pickup") {
-            vrc.pickup = {
-              enabled: enabled as boolean,
-              proximity: proximity ?? vrc.pickup.proximity,
-              orientation: orientation ?? vrc.pickup.orientation,
-            };
-          } else {
-            vrc[component] = enabled as boolean;
+          if (enabled === undefined) fail("Fournis « enabled » (true/false) ou un réglage du composant dans « settings ».");
+          let vrc = normalizeVrc(obj.vrc);
+          try {
+            if (hasSettings) vrc = applyVrcSettings(vrc, component, settings);
+            vrc = setVrcComponentEnabled(vrc, component, enabled as boolean);
+          } catch (e) {
+            fail(e instanceof Error ? e.message : String(e));
           }
           A().updateObject(obj.id, {
             vrc,
@@ -2076,8 +2095,7 @@ export function App() {
           return toolOk({
             object: {
               id: obj.id, name: obj.name, component, enabled,
-              ...(component === "sceneDescriptor" ? { sceneDescriptor: vrc.sceneDescriptor } : {}),
-              ...(component === "pickup" ? { pickup: vrc.pickup } : {}),
+              state: vrc[component],
               ...(component === "mirror" && enabled ? { layer: "MirrorReflection" } : {}),
             },
           });
@@ -2740,15 +2758,17 @@ export function App() {
     },
     { label: "Camera", action: () => createObject("camera", parentId) },
     {
-      label: "VRChat",
-      children: [
-        { label: "Spawn Point + VRC Scene Descriptor", action: () => createObject("spawn", parentId) },
-        { label: "Mirror (VRC Mirror Reflection)", action: () => createObject("mirror", parentId) },
-        { label: "Video Player / ProTV", action: () => createObject("video", parentId) },
-        { label: "Portal Marker", action: () => createObject("portal", parentId) },
-        { label: "Avatar Pedestal", action: () => createObject("pedestal", parentId) },
-        { label: "Chair (VRC Station)", action: () => createObject("chair", parentId) },
-      ],
+      label: "VRChat (prêts à poser)",
+      children: READY_TO_PLACE_GROUPS.map((g) => ({
+        label: g.group,
+        children: g.kinds.map((k) => ({
+          label: k === "spawn" ? "Spawn Point + VRC Scene Descriptor"
+            : k === "mirror" ? "Mirror (VRC Mirror Reflection)"
+            : k === "video" ? "Video Player / ProTV"
+            : kindLabel(k),
+          action: () => createObject(k, parentId),
+        })),
+      })),
     },
   ];
 
@@ -2809,23 +2829,19 @@ export function App() {
           { label: "Mesh Renderer (matériau)", disabled: !selected || !isMeshKind(selected.kind), action: () => log("Mesh Renderer déjà présent sur les primitives : règle couleur/roughness/metalness dans l'Inspector.") },
         ],
       },
-      {
-        label: "VRChat SDK Worlds",
-        children: [
-          { label: "VRC Scene Descriptor", disabled: !selected, action: () => selected && updateObject(selected.id, { vrc: { ...selected.vrc, sceneDescriptor: { ...selected.vrc.sceneDescriptor, enabled: true } } }) },
-          { label: "VRC Object Sync", disabled: !selected, action: () => selected && updateObject(selected.id, { vrc: { ...selected.vrc, objectSync: true } }) },
-          { label: "VRC Pickup", disabled: !selected, action: () => selected && updateObject(selected.id, { vrc: { ...selected.vrc, pickup: { ...selected.vrc.pickup, enabled: true } } }) },
-          { label: "VRC Station", disabled: !selected, action: () => selected && updateObject(selected.id, { vrc: { ...selected.vrc, station: true } }) },
-          { label: "VRC Mirror Reflection", disabled: !selected, action: () => selected && updateObject(selected.id, { vrc: { ...selected.vrc, mirror: true }, layer: "MirrorReflection" }) },
-          { label: "VRC Video Player / ProTV", disabled: !selected, action: () => selected && updateObject(selected.id, { vrc: { ...selected.vrc, videoPlayer: true } }) },
-          { label: "VRC Portal Marker", disabled: !selected, action: () => selected && updateObject(selected.id, { vrc: { ...selected.vrc, portalMarker: true } }) },
-          { label: "VRC Audio Source", disabled: !selected, action: () => selected && updateObject(selected.id, { vrc: { ...selected.vrc, audioSource: true } }) },
-          { label: "VRC Spatial Audio Source", disabled: !selected, action: () => selected && updateObject(selected.id, { vrc: { ...selected.vrc, spatialAudio: true } }) },
-          { label: "VRC Avatar Pedestal", disabled: !selected, action: () => selected && updateObject(selected.id, { vrc: { ...selected.vrc, avatarPedestal: true } }) },
-          { label: "VRC UI Shape", disabled: !selected, action: () => selected && updateObject(selected.id, { vrc: { ...selected.vrc, uiShape: true } }) },
-          { label: "Udon Behaviour (script .ts / .cs)", disabled: !selected, action: () => selected && updateObject(selected.id, { vrc: { ...selected.vrc, udonBehaviour: true } }) },
-        ],
-      },
+      ...(["VRChat SDK Worlds", "Dynamics (PhysBones / Contacts / Constraints)", "UI (Unity + VRChat)", "Unity"] as const).map((group) => ({
+        label: group,
+        children: VRC_COMPONENT_CATALOG
+          .filter((c) => c.group === group)
+          .map((c) => ({
+            label: c.label,
+            disabled: !selected,
+            action: () => selected && updateObject(selected.id, {
+              vrc: setVrcComponentEnabled(selected.vrc, c.key, true),
+              ...(c.key === "mirror" ? { layer: "MirrorReflection" } : {}),
+            }),
+          })),
+      })),
     ],
     Window: [
       { label: "Hierarchy", checked: showHierarchy, action: () => setShowHierarchy(!showHierarchy) },
@@ -3469,6 +3485,13 @@ export function App() {
                       <dt className="text-[var(--dim)]">Lumières temps réel</dt><dd className="mono text-right">{budgets.realtimeLights}</dd>
                       <dt className="text-[var(--dim)]">Audio sources</dt><dd className="mono text-right">{budgets.audioSources}</dd>
                       <dt className="text-[var(--dim)]">Pickups</dt><dd className="mono text-right">{budgets.pickups}</dd>
+                      <dt className="text-[var(--dim)]">PhysBones + Colliders</dt><dd className="mono text-right">{budgets.physBones} / 1024</dd>
+                      <dt className="text-[var(--dim)]">Contacts</dt><dd className="mono text-right">{budgets.contacts} / 1024</dd>
+                      <dt className="text-[var(--dim)]">Object Sync</dt><dd className="mono text-right">{budgets.objectSyncs}</dd>
+                      <dt className="text-[var(--dim)]">Udon Behaviours</dt><dd className="mono text-right">{budgets.udonBehaviours}</dd>
+                      <dt className="text-[var(--dim)]">Canvas UI</dt><dd className="mono text-right">{budgets.canvases}</dd>
+                      <dt className="text-[var(--dim)]">Éléments UI</dt><dd className="mono text-right">{budgets.uiElements}</dd>
+                      <dt className="text-[var(--dim)]">Particules max</dt><dd className="mono text-right">{budgets.particles.toLocaleString("fr-FR")}</dd>
                       <dt className="text-[var(--dim)]">Rang PC (est.)</dt><dd className="text-right font-semibold">{budgets.rankPC}</dd>
                       <dt className="text-[var(--dim)]">Rang Quest (est.)</dt><dd className="text-right font-semibold">{budgets.rankQuest}</dd>
                     </dl>
@@ -4094,8 +4117,8 @@ export function App() {
             <h3 className="font-semibold mt-4">Limites honnêtes</h3>
             <ul className="list-disc pl-5 text-[var(--dim)] space-y-1 mt-1">
               <li>Référence du projet : {UNITY_REFERENCE_LABEL} (versions supportées par VRChat / Creator Companion, pas Unity 6). L'export zip porte ProjectSettings/ProjectVersion.txt aligné dessus.</li>
-              <li>Ce n'est pas tout Unity : primitives, lumières, caméra, colliders, rigidbody, prefabs. Pas de scripts C#, d'Animator, de terrain sculpté ni de meshes importés.</li>
-              <li>Export VRChat : scène .unity YAML (Force Text) + .meta + matériaux + README. Les composants VRChat (VRC_SceneDescriptor, Udon, pickups…) s'ajoutent dans Unity via le SDK Worlds ; seul un placeholder documenté marque le spawn. Build &amp; Publish obligatoirement dans Unity.</li>
+              <li>Ce n'est pas tout Unity : primitives, lumières, caméra, colliders, rigidbody, prefabs, 42 objets prêts à poser (dont 10 UI Canvas) et 42 composants attachables à tout objet (SDK Worlds, Dynamics, Unity allowlistés). Pas de terrain sculpté ni de meshes importés ; l'Animator est un placeholder (contrôleur à créer dans Unity).</li>
+              <li>Export VRChat : scène .unity YAML (Force Text) + .meta + matériaux + README. Chaque composant VRChat/Dynamics/Unity actif (VRC_SceneDescriptor, Udon, pickups, Object Pool, PlayerObject, PhysBones, Contacts, Constraints, Canvas, TextMeshPro…) est un placeholder documenté à l'emplacement de l'objet, réglages reportés, à brancher dans Unity. Build &amp; Publish obligatoirement dans Unity.</li>
               <li>Multi : mesh P2P WebRTC, ~8 joueurs max. Sans TURN, certains NAT stricts bloquent le P2P direct (présence et scène restent synchronisées via le serveur, le vocal peut échouer).</li>
               <li>WebXR : bouton « Entrer en VR » si le navigateur/casque supporte immersive-vr, avec les deux manettes (rayons, sélection, saisie au grip, déplacement aux sticks). Dans une fenêtre intégrée sans permission WebXR, l'entrée VR est bloquée par le navigateur : ouvre l'espace en plein écran dans le navigateur du casque pour l'activer, sinon bureau complet.</li>
               <li>Import .unity : YAML texte uniquement ; un .unity binaire est refusé avec explication.</li>
@@ -4122,6 +4145,8 @@ function InspectorBody(props: {
   openScripts: (scriptId: string | null) => void;
 }) {
   const { obj, scene, update } = props;
+  const vrc = normalizeVrc(obj.vrc);
+  const [addCompSearch, setAddCompSearch] = useState("");
   const isOpen = (name: string) => props.compOpen[name] !== false;
   const toggle = (name: string) => props.setCompOpen({ ...props.compOpen, [name]: !isOpen(name) });
   const forbidden = new Set([obj.id, ...descendants(scene, obj.id)]);
@@ -4306,50 +4331,98 @@ function InspectorBody(props: {
         </div>
       ))}
 
-      {obj.vrc.sceneDescriptor.enabled && section("vrc-desc", "VRC Scene Descriptor", (
+      {vrc.sceneDescriptor.enabled && section("vrc-desc", "VRC Scene Descriptor", (
         <>
           <div className="flex items-center gap-2 py-0.5">
             <span className="text-xs text-[var(--dim)] w-[74px] flex-none">Capacity</span>
-            <NumField label="👥" value={obj.vrc.sceneDescriptor.capacity} step={1} onCommit={(capacity) => update({ vrc: { ...obj.vrc, sceneDescriptor: { ...obj.vrc.sceneDescriptor, capacity } } })} />
+            <NumField label="👥" value={vrc.sceneDescriptor.capacity} step={1} onCommit={(capacity) => update({ vrc: { ...vrc, sceneDescriptor: { ...vrc.sceneDescriptor, capacity } } })} />
           </div>
           <div className="flex items-center gap-2 py-0.5">
             <span className="text-xs text-[var(--dim)] w-[74px] flex-none">Respawn Y</span>
-            <NumField label="m" value={obj.vrc.sceneDescriptor.respawnHeight} step={1} onCommit={(respawnHeight) => update({ vrc: { ...obj.vrc, sceneDescriptor: { ...obj.vrc.sceneDescriptor, respawnHeight } } })} />
+            <NumField label="m" value={vrc.sceneDescriptor.respawnHeight} step={1} onCommit={(respawnHeight) => update({ vrc: { ...vrc, sceneDescriptor: { ...vrc.sceneDescriptor, respawnHeight } } })} />
           </div>
           <p className="text-[11.5px] text-[var(--dim)]">Spawns : ce Transform. Placeholder exporté, vrai composant à brancher dans Unity (SDK Worlds).</p>
         </>
-      ), [{ label: "Remove Component", action: () => update({ vrc: { ...obj.vrc, sceneDescriptor: { ...obj.vrc.sceneDescriptor, enabled: false } } }) }])}
+      ), [{ label: "Remove Component", action: () => update({ vrc: { ...vrc, sceneDescriptor: { ...vrc.sceneDescriptor, enabled: false } } }) }])}
 
-      {obj.vrc.pickup.enabled && section("vrc-pickup", "VRC Pickup", (
+      {vrc.pickup.enabled && section("vrc-pickup", "VRC Pickup", (
         <>
           <div className="flex items-center gap-2 py-0.5">
             <span className="text-xs text-[var(--dim)] w-[74px] flex-none">Proximity</span>
-            <NumField label="m" value={obj.vrc.pickup.proximity} step={0.05} onCommit={(proximity) => update({ vrc: { ...obj.vrc, pickup: { ...obj.vrc.pickup, proximity } } })} />
+            <NumField label="m" value={vrc.pickup.proximity} step={0.05} onCommit={(proximity) => update({ vrc: { ...vrc, pickup: { ...vrc.pickup, proximity } } })} />
           </div>
           {row("Orientation", (
-            <select aria-label="Orientation du pickup" className="field flex-1" value={obj.vrc.pickup.orientation} onChange={(e) => update({ vrc: { ...obj.vrc, pickup: { ...obj.vrc.pickup, orientation: e.target.value as "Any" | "Grip" | "Gun" } } })}>
+            <select aria-label="Orientation du pickup" className="field flex-1" value={vrc.pickup.orientation} onChange={(e) => update({ vrc: { ...vrc, pickup: { ...vrc.pickup, orientation: e.target.value as "Any" | "Grip" | "Gun" } } })}>
               <option value="Any">Any</option><option value="Grip">Grip</option><option value="Gun">Gun</option>
             </select>
           ))}
           <p className="text-[11.5px] text-[var(--dim)]">Requiert VRC Object Sync + Rigidbody + Collider.</p>
         </>
-      ), [{ label: "Remove Component", action: () => update({ vrc: { ...obj.vrc, pickup: { ...obj.vrc.pickup, enabled: false } } }) }])}
+      ), [{ label: "Remove Component", action: () => update({ vrc: { ...vrc, pickup: { ...vrc.pickup, enabled: false } } }) }])}
 
-      {([
-        ["objectSync", "VRC Object Sync", "Synchronise ce GameObject entre joueurs."],
-        ["station", "VRC Station", "Station assise : Player Mobility à régler dans Unity."],
-        ["mirror", "VRC Mirror Reflection", "Miroir VRChat (layer MirrorReflection)."],
-        ["videoPlayer", "VRC Video Player / ProTV", "Écran vidéo : importer ProTV dans Unity et brancher."],
-        ["portalMarker", "VRC Portal Marker", "Portail : World ID à renseigner dans Unity."],
-        ["audioSource", "VRC Audio Source", "Source audio VRChat."],
-        ["spatialAudio", "VRC Spatial Audio Source", "Audio spatialisé (Gain/Near/Far dans Unity)."],
-        ["avatarPedestal", "VRC Avatar Pedestal", "Avatar ID (blueprint) à renseigner dans Unity."],
-        ["uiShape", "VRC UI Shape", "Canvas interactif au laser VRChat."],
-      ] as const).map(([key, title, desc]) => obj.vrc[key] && section(`vrc-${key}`, title, (
-        <p className="text-[12px] text-[var(--dim)]">{desc} Placeholder documenté à l'export.</p>
-      ), [{ label: "Remove Component", action: () => update({ vrc: { ...obj.vrc, [key]: false } }) }]))}
+      {VRC_COMPONENT_CATALOG
+        .filter((spec) => !["sceneDescriptor", "pickup", "udonBehaviour"].includes(spec.key))
+        .map((spec) => {
+          if (!isVrcComponentEnabled(vrc, spec.key)) return null;
+          const state = vrc[spec.key];
+          const setField = (fieldKey: string, value: unknown) => {
+            try {
+              update({ vrc: applyVrcSettings(vrc, spec.key, { [fieldKey]: value }) });
+            } catch (e) {
+              props.log(e instanceof Error ? e.message : String(e), "warning");
+            }
+          };
+          return section(`vrc-${spec.key}`, spec.label, (
+            <>
+              {spec.fields.map((field) => {
+                const value = typeof state === "object"
+                  ? (state as Record<string, unknown>)[field.key] : undefined;
+                if (field.type === "number") {
+                  return (
+                    <div key={field.key} className="flex items-center gap-2 py-0.5">
+                      <span className="text-xs text-[var(--dim)] w-[110px] flex-none">{field.label}</span>
+                      <NumField label="·" ariaLabel={`${spec.label} ${field.label}`} value={typeof value === "number" ? value : 0}
+                        step={field.step ?? 0.1}
+                        onCommit={(v) => setField(field.key, v)} />
+                    </div>
+                  );
+                }
+                if (field.type === "boolean") {
+                  return (
+                    <div key={field.key}>{row(field.label, (
+                      <input aria-label={`${spec.label} ${field.label}`} type="checkbox" className="w-4 h-4"
+                        checked={value === true}
+                        onChange={(e) => setField(field.key, e.target.checked)} />
+                    ))}</div>
+                  );
+                }
+                if (field.type === "select") {
+                  return (
+                    <div key={field.key}>{row(field.label, (
+                      <select aria-label={`${spec.label} ${field.label}`} className="field flex-1 min-w-0"
+                        value={typeof value === "string" ? value : (field.options?.[0] ?? "")}
+                        onChange={(e) => setField(field.key, e.target.value)}>
+                        {(field.options ?? []).map((opt) => <option key={opt} value={opt}>{opt}</option>)}
+                      </select>
+                    ))}</div>
+                  );
+                }
+                return (
+                  <div key={field.key}>{row(field.label, (
+                    <input aria-label={`${spec.label} ${field.label}`} className="field flex-1 min-w-0"
+                      key={typeof value === "string" ? value : ""}
+                      defaultValue={typeof value === "string" ? value : ""}
+                      onBlur={(e) => { if (e.target.value !== value) setField(field.key, e.target.value); }}
+                      onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); }} />
+                  ))}</div>
+                );
+              })}
+              <p className="text-[11.5px] text-[var(--dim)]">{spec.description} Placeholder documenté à l'export.</p>
+            </>
+          ), [{ label: "Remove Component", action: () => update({ vrc: setVrcComponentEnabled(vrc, spec.key, false) }) }]);
+        })}
 
-      {(obj.vrc.udonBehaviour || obj.scriptId) && section("udon", "Udon Behaviour", (
+      {(vrc.udonBehaviour || obj.scriptId) && section("udon", "Udon Behaviour", (
         <>
           {row("Script", (
             <select
@@ -4375,7 +4448,7 @@ function InspectorBody(props: {
             Ouvrir l'onglet Scripts
           </button>
         </>
-      ), [{ label: "Remove Component", action: () => { props.attachScript(null); update({ vrc: { ...obj.vrc, udonBehaviour: false } }); } }])}
+      ), [{ label: "Remove Component", action: () => { props.attachScript(null); update({ vrc: { ...vrc, udonBehaviour: false } }); } }])}
 
       {/* Add Component, comme Unity */}
       <div className="p-3 relative">
@@ -4384,27 +4457,34 @@ function InspectorBody(props: {
         </button>
         {props.addCompOpen && (
           <div className="absolute left-3 right-3 bottom-full z-50 bg-[var(--surface)] border border-[var(--border)] shadow-xl rounded-sm" onClick={(e) => e.stopPropagation()}>
-            <MenuList
-              close={() => props.setAddCompOpen(false)}
-              items={[
-                { label: "Box Collider", disabled: !isMeshKind(obj.kind), action: () => update({ collider: "box" }) },
-                { label: "Sphere Collider", disabled: !isMeshKind(obj.kind), action: () => update({ collider: "sphere" }) },
-                { label: "Capsule Collider", disabled: !isMeshKind(obj.kind), action: () => update({ collider: "capsule" }) },
-                { label: "Rigidbody", action: () => update({ rigidbody: { ...obj.rigidbody, enabled: true } }) },
-                { label: "VRC Scene Descriptor", action: () => update({ vrc: { ...obj.vrc, sceneDescriptor: { ...obj.vrc.sceneDescriptor, enabled: true } } }) },
-                { label: "VRC Object Sync", action: () => update({ vrc: { ...obj.vrc, objectSync: true } }) },
-                { label: "VRC Pickup", action: () => update({ vrc: { ...obj.vrc, pickup: { ...obj.vrc.pickup, enabled: true } } }) },
-                { label: "VRC Station", action: () => update({ vrc: { ...obj.vrc, station: true } }) },
-                { label: "VRC Mirror Reflection", action: () => update({ vrc: { ...obj.vrc, mirror: true }, layer: "MirrorReflection" }) },
-                { label: "VRC Video Player / ProTV", action: () => update({ vrc: { ...obj.vrc, videoPlayer: true } }) },
-                { label: "VRC Portal Marker", action: () => update({ vrc: { ...obj.vrc, portalMarker: true } }) },
-                { label: "VRC Audio Source", action: () => update({ vrc: { ...obj.vrc, audioSource: true } }) },
-                { label: "VRC Spatial Audio Source", action: () => update({ vrc: { ...obj.vrc, spatialAudio: true } }) },
-                { label: "VRC Avatar Pedestal", action: () => update({ vrc: { ...obj.vrc, avatarPedestal: true } }) },
-                { label: "VRC UI Shape", action: () => update({ vrc: { ...obj.vrc, uiShape: true } }) },
-                { label: "Udon Behaviour (script .ts / .cs)", action: () => update({ vrc: { ...obj.vrc, udonBehaviour: true } }) },
-              ]}
-            />
+            <div className="p-2 border-b border-[var(--border)]">
+              <input
+                aria-label="Rechercher un composant"
+                className="field w-full"
+                placeholder="Rechercher un composant… (physbone, pool, canvas…)"
+                value={addCompSearch}
+                onChange={(e) => setAddCompSearch(e.target.value)}
+              />
+            </div>
+            <div className="max-h-[55dvh] overflow-y-auto">
+              <MenuList
+                close={() => props.setAddCompOpen(false)}
+                items={[
+                  { label: "Box Collider", disabled: !isMeshKind(obj.kind), action: () => update({ collider: "box" }) },
+                  { label: "Sphere Collider", disabled: !isMeshKind(obj.kind), action: () => update({ collider: "sphere" }) },
+                  { label: "Capsule Collider", disabled: !isMeshKind(obj.kind), action: () => update({ collider: "capsule" }) },
+                  { label: "Rigidbody", action: () => update({ rigidbody: { ...obj.rigidbody, enabled: true } }) },
+                  ...VRC_COMPONENT_CATALOG.map((spec) => ({
+                    label: `${spec.label}${isVrcComponentEnabled(vrc, spec.key) ? " ✓" : ""}`,
+                    action: () => update({
+                      vrc: setVrcComponentEnabled(vrc, spec.key, true),
+                      ...(spec.key === "mirror" ? { layer: "MirrorReflection" } : {}),
+                    }),
+                  })),
+                ].filter((item) => !addCompSearch.trim()
+                  || item.label.toLowerCase().includes(addCompSearch.trim().toLowerCase()))}
+              />
+            </div>
           </div>
         )}
         <button

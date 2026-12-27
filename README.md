@@ -323,6 +323,7 @@ client/                  Frontend React + Three.js (éditeur, WebXR)
   src/network.ts         Mesh WebRTC P2P (DataChannel + vocal), signalisation
   src/projectSync.ts     Ops incrémentales du projet remote (diff/apply)
   test-project-sync.ts   Test sync fluide + isolation solo (bun)
+  test-catalog.ts        Test catalogue 42 prêts à poser + 42 composants (bun)
   src/api.ts             Client RPC typé vers les actions serveur
 server/
   standalone.mjs         Serveur auto-hébergé : FRONT + BACK, une commande

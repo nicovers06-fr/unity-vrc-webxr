@@ -276,14 +276,104 @@ function applyDeadzone(value: number, deadzone = 0.18): number {
 
 function geometryFor(kind: GameObjectData["kind"]): THREE.BufferGeometry {
   switch (kind) {
-    case "sphere": return new THREE.SphereGeometry(0.5, 32, 20);
-    case "capsule": return new THREE.CapsuleGeometry(0.5, 1, 8, 20);
-    case "cylinder": return new THREE.CylinderGeometry(0.5, 0.5, 1, 28);
-    case "plane": return new THREE.PlaneGeometry(10, 10);
-    case "quad": case "mirror": case "video": return new THREE.PlaneGeometry(1, 1);
+    case "sphere": case "audioZone": return new THREE.SphereGeometry(0.5, 32, 20);
+    case "capsule": case "pickupProp": return new THREE.CapsuleGeometry(0.5, 1, 8, 20);
+    case "cylinder": case "teleportPad": case "teleportDestination":
+      return new THREE.CylinderGeometry(0.5, 0.5, 1, 28);
+    case "plane": case "floor": case "ceiling": return new THREE.PlaneGeometry(10, 10);
+    case "quad": case "mirror": case "video": case "textPanel":
+    case "billboardSign": case "imageFrame": case "urlInputPanel":
+    case "bigVideoScreen": case "uiCanvas": case "uiPanel": case "uiButton":
+    case "uiToggle": case "uiSlider": case "uiInputField": case "uiText":
+    case "uiImage": case "uiScrollView": case "uiDropdown":
+      return new THREE.PlaneGeometry(1, 1);
     case "pedestal": return new THREE.CylinderGeometry(0.5, 0.6, 1, 28);
     default: return new THREE.BoxGeometry(1, 1, 1);
   }
+}
+
+// Prêts à poser composites : reconnaissables dans la vue Scene (l'export
+// .unity reste une primitive simple aux dimensions de l'objet).
+// Chaque pièce est un mesh "mesh-part" avec un facteur d'ombrage relatif
+// à la couleur de l'objet (userData.shade), recalculé à chaque sync.
+const COMPOSITE_PARTS: Partial<Record<GameObjectData["kind"], {
+  size: [number, number, number]; at: [number, number, number]; shade: number;
+}[]>> = {
+  stairs: [0, 1, 2, 3, 4].map((i) => ({
+    size: [1, 0.2 + i * 0.2, 0.2] as [number, number, number],
+    at: [0, -0.4 + i * 0.1, -0.4 + i * 0.2] as [number, number, number],
+    shade: 0.85 + i * 0.06,
+  })),
+  sofa: [
+    { size: [1, 0.45, 1], at: [0, -0.28, 0], shade: 1 },
+    { size: [1, 0.75, 0.22], at: [0, 0.05, 0.39], shade: 0.85 },
+    { size: [0.16, 0.55, 1], at: [-0.42, -0.1, 0], shade: 0.9 },
+    { size: [0.16, 0.55, 1], at: [0.42, -0.1, 0], shade: 0.9 },
+  ],
+  bed: [
+    { size: [1, 0.55, 1], at: [0, -0.22, 0], shade: 1 },
+    { size: [1, 0.9, 0.12], at: [0, 0.05, 0.44], shade: 0.75 },
+    { size: [0.7, 0.22, 0.3], at: [0, 0.12, 0.28], shade: 1.35 },
+  ],
+  table: [
+    { size: [1, 0.12, 1], at: [0, 0.44, 0], shade: 1.1 },
+    { size: [0.09, 0.88, 0.09], at: [-0.42, -0.06, -0.42], shade: 0.8 },
+    { size: [0.09, 0.88, 0.09], at: [0.42, -0.06, -0.42], shade: 0.8 },
+    { size: [0.09, 0.88, 0.09], at: [-0.42, -0.06, 0.42], shade: 0.8 },
+    { size: [0.09, 0.88, 0.09], at: [0.42, -0.06, 0.42], shade: 0.8 },
+  ],
+  door: [
+    { size: [1, 1, 1], at: [0, 0, 0], shade: 1 },
+    { size: [0.1, 0.06, 0.5], at: [0.38, 0, -0.4], shade: 1.8 },
+  ],
+  barrier: [
+    { size: [1, 0.3, 1], at: [0, 0.25, 0], shade: 1 },
+    { size: [0.06, 1, 1.6], at: [-0.45, 0, 0], shade: 0.55 },
+    { size: [0.06, 1, 1.6], at: [0.45, 0, 0], shade: 0.55 },
+  ],
+  interactButton: [
+    { size: [1, 1, 0.6], at: [0, 0, 0.2], shade: 0.45 },
+    { size: [0.62, 0.62, 0.7], at: [0, 0, -0.25], shade: 1.15 },
+  ],
+};
+
+// Libellé affiché sur les panneaux/éléments UI dans la vue Scene.
+function panelTextOf(o: GameObjectData): string {
+  const v = o.vrc;
+  if (!v) return "";
+  if (v.textMeshPro?.enabled && v.textMeshPro.text) return v.textMeshPro.text;
+  if (v.uiText?.enabled && v.uiText.text) return v.uiText.text;
+  if (v.uiButton?.enabled && v.uiButton.text) return v.uiButton.text;
+  if (v.uiToggle?.enabled && v.uiToggle.label) return v.uiToggle.label;
+  if (v.uiInputField?.enabled) return v.uiInputField.text || v.uiInputField.placeholder;
+  if (v.uiDropdown?.enabled) {
+    const options = v.uiDropdown.options.split(",").map((x) => x.trim()).filter(Boolean);
+    return `${options[v.uiDropdown.value] ?? ""} ▾`;
+  }
+  if (v.urlInputField) return "https://…";
+  return "";
+}
+
+function textSprite(text: string): THREE.Sprite {
+  const canvas = document.createElement("canvas");
+  canvas.width = 1024; canvas.height = 256;
+  const ctx = canvas.getContext("2d");
+  if (ctx) {
+    ctx.fillStyle = "#ffffff";
+    ctx.font = "bold 92px system-ui, sans-serif";
+    ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    const lines = text.split("\n").slice(0, 3);
+    lines.forEach((line, i) => {
+      ctx.fillText(line, 512, 128 + (i - (lines.length - 1) / 2) * 100, 980);
+    });
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false }));
+  sprite.scale.set(0.92, 0.23, 1);
+  sprite.position.z = -0.06;
+  sprite.renderOrder = 5;
+  return sprite;
 }
 
 function nametagSprite(pseudo: string, color: string): THREE.Sprite {
@@ -774,7 +864,8 @@ export class Editor3D {
     for (const o of sceneData.objects) {
       seen.add(o.id);
       let group = this.objects.get(o.id);
-      if (!group || group.userData.kind !== o.kind) {
+      const panelText = panelTextOf(o);
+      if (!group || group.userData.kind !== o.kind || group.userData.panelText !== panelText) {
         if (group) { group.parent?.remove(group); }
         group = this.buildObject(o);
         this.objects.set(o.id, group);
@@ -829,15 +920,66 @@ export class Editor3D {
     const group = new THREE.Group();
     group.userData.goId = o.id;
     group.userData.kind = o.kind;
-    if (isMeshKind(o.kind)) {
+    group.userData.panelText = panelTextOf(o);
+    const parts = COMPOSITE_PARTS[o.kind];
+    if (parts) {
+      for (const part of parts) {
+        const piece = new THREE.Mesh(
+          new THREE.BoxGeometry(...part.size),
+          new THREE.MeshStandardMaterial({ color: o.color, roughness: o.roughness, metalness: o.metalness }),
+        );
+        piece.position.set(...part.at);
+        piece.castShadow = true; piece.receiveShadow = true;
+        piece.name = "mesh-part";
+        piece.userData.shade = part.shade;
+        group.add(piece);
+      }
+    } else if (isMeshKind(o.kind)) {
       const mesh = new THREE.Mesh(
         geometryFor(o.kind),
         new THREE.MeshStandardMaterial({ color: o.color, roughness: o.roughness, metalness: o.metalness, side: THREE.DoubleSide }),
       );
-      mesh.castShadow = o.kind !== "plane";
+      mesh.castShadow = o.kind !== "plane" && o.kind !== "floor" && o.kind !== "ceiling";
       mesh.receiveShadow = true;
-      if (o.kind === "plane") mesh.rotation.x = -Math.PI / 2;
-      if (o.kind === "video") (mesh.material as THREE.MeshStandardMaterial).emissive = new THREE.Color("#1d4ed8");
+      if (o.kind === "plane" || o.kind === "floor" || o.kind === "ceiling") mesh.rotation.x = -Math.PI / 2;
+      const mat = mesh.material as THREE.MeshStandardMaterial;
+      if (o.kind === "video" || o.kind === "bigVideoScreen") mat.emissive = new THREE.Color("#1d4ed8");
+      if (["teleportPad", "teleportDestination", "launchPad", "interactButton"].includes(o.kind)) {
+        mat.emissive = new THREE.Color(o.color); mat.emissiveIntensity = 0.35;
+      }
+      if (["respawnZone", "audioZone", "placementZoneBox"].includes(o.kind)) {
+        mat.transparent = true; mat.opacity = 0.22; mat.depthWrite = false;
+        mesh.castShadow = false;
+      }
+      const label = panelTextOf(o);
+      if (label) group.add(textSprite(label));
+      if (o.kind === "uiCanvas" || o.kind === "uiPanel" || o.kind === "uiScrollView") {
+        mat.transparent = true; mat.opacity = 0.85;
+      }
+      if (o.kind === "uiToggle") {
+        const box = new THREE.Mesh(
+          new THREE.BoxGeometry(0.14, 0.5, 0.05),
+          new THREE.MeshBasicMaterial({ color: o.vrc?.uiToggle?.isOn ? "#4ade80" : "#64748b" }),
+        );
+        box.position.set(-0.4, 0, -0.04);
+        group.add(box);
+      }
+      if (o.kind === "uiSlider") {
+        const v = o.vrc?.uiSlider;
+        const ratio = v && v.maxValue > v.minValue
+          ? Math.min(1, Math.max(0, (v.value - v.minValue) / (v.maxValue - v.minValue))) : 0.5;
+        const track = new THREE.Mesh(
+          new THREE.BoxGeometry(0.9, 0.12, 0.03),
+          new THREE.MeshBasicMaterial({ color: "#94a3b8" }),
+        );
+        track.position.set(0, 0, -0.03);
+        const handle = new THREE.Mesh(
+          new THREE.SphereGeometry(0.09, 16, 12),
+          new THREE.MeshBasicMaterial({ color: "#facc15" }),
+        );
+        handle.position.set(-0.45 + ratio * 0.9, 0, -0.06);
+        group.add(track, handle);
+      }
       if (o.kind === "mirror") {
         const m = mesh.material as THREE.MeshStandardMaterial;
         m.metalness = 1; m.roughness = 0.05;
@@ -913,13 +1055,15 @@ export class Editor3D {
   }
 
   private updateObjectVisual(group: THREE.Group, o: GameObjectData) {
-    const mesh = group.getObjectByName("mesh") as THREE.Mesh | undefined;
-    if (mesh) {
-      const mat = mesh.material as THREE.MeshStandardMaterial;
-      mat.color.set(o.color);
+    group.traverse((child) => {
+      if (!(child instanceof THREE.Mesh)) return;
+      if (child.name !== "mesh" && child.name !== "mesh-part") return;
+      const mat = child.material as THREE.MeshStandardMaterial;
+      const shade = typeof child.userData.shade === "number" ? child.userData.shade : 1;
+      mat.color.set(o.color).multiplyScalar(shade);
       mat.roughness = o.roughness;
       mat.metalness = o.metalness;
-    }
+    });
     const light = group.getObjectByName("light") as THREE.Light | undefined;
     if (light) {
       light.color.set(o.light.color);

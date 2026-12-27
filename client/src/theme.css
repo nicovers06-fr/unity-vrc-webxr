@@ -106,3 +106,10 @@ select.field { padding: 2px 4px; }
 ::-webkit-scrollbar { width: 10px; height: 10px; }
 ::-webkit-scrollbar-thumb { background: #4a505a; border-radius: 5px; border: 2px solid var(--panel); }
 ::-webkit-scrollbar-track { background: transparent; }
+
+/* Sous-menus longs (catalogues prêts à poser / composants) : défilants,
+   et dépliés en place sur mobile pour ne pas sortir de l'écran. */
+.menu-sub-scroll { max-height: calc(100dvh - 48px); overflow-y: auto; }
+@media (max-width: 820px) {
+  .menu-sub { position: static; box-shadow: none; margin-left: 14px; max-height: 50dvh; }
+}
