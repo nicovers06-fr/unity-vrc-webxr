@@ -153,7 +153,8 @@ async function checkVsCode(health) {
       && html.includes('monaco-editor') && html.includes('unity-vrc-webxr:vscode-sessions')
       && html.includes('vscode-scripts-updated')
       && html.includes('UDON_TYPES_LIB')
-      && html.includes("addTypeLib(UDON_TYPES_LIB, 'file:///types/udon.d.ts')")
+      && html.includes("addTypeLib(udonTypesContent(), 'file:///types/udon.d.ts', false, true)")
+      && html.includes('monaco.editor.registerEditorOpener({')
       && html.includes('declare class UdonSharpBehaviour'),
     `HTTP ${page.status}, ${html.length} caractères`);
   const dts = await fetch(`${BASE}/vscode/udon.d.ts`);

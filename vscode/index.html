@@ -921,8 +921,50 @@ function normalizePath(p) {
   return parts.join('/');
 }
 function isSpecial(p) { return p === WELCOME || p === SETTINGS; }
+/* Déclarations Udon# : vrai fichier du workspace Monaco
+   (types/udon.d.ts, lecture seule, visible dans l'explorateur) et non
+   simple extraLib invisible — sinon « Atteindre la définition » (F12,
+   Ctrl+clic) n'a aucun modèle où sauter et ne fait rien. Le fichier est
+   virtuel : jamais écrit dans IndexedDB, jamais synchronisé comme
+   script utilisateur (seuls Assets/Scripts/*.ts|*.cs le sont), jamais
+   exporté dans le zip (fileList l'exclut). Son contenu est la copie
+   embarquée UDON_TYPES_LIB, identique à vscode/udon.d.ts. */
+var UDON_TYPES_PATH = 'types/udon.d.ts';
+function isVirtualPath(p) {
+  var rec = p && state.files.get(p);
+  return !!(rec && rec.virtual);
+}
+function udonTypesContent() {
+  return typeof UDON_TYPES_LIB !== 'undefined'
+    ? UDON_TYPES_LIB.replace(/^\n/, '') : '';
+}
+function ensureUdonTypesFile() {
+  var content = udonTypesContent();
+  if (!content) return null;
+  if (!state.files.has('types')) {
+    state.files.set('types', {
+      path: 'types', type: 'folder', content: '', virtual: true,
+      createdAt: Date.now(), updatedAt: Date.now()
+    });
+  }
+  var rec = state.files.get(UDON_TYPES_PATH);
+  if (!rec || !rec.virtual) {
+    rec = {
+      path: UDON_TYPES_PATH, type: 'file', content: content,
+      virtual: true, readonly: true,
+      createdAt: Date.now(), updatedAt: Date.now()
+    };
+    state.files.set(UDON_TYPES_PATH, rec);
+  } else {
+    rec.content = content;
+  }
+  state.savedContent.set(UDON_TYPES_PATH, content);
+  state.dirty.delete(UDON_TYPES_PATH);
+  return rec;
+}
 function fileList() {
-  return Array.from(state.files.values()).filter(function (r) { return r.type === 'file'; })
+  return Array.from(state.files.values())
+    .filter(function (r) { return r.type === 'file' && !r.virtual; })
     .sort(function (a, b) { return a.path.localeCompare(b.path); });
 }
 function logOutput(msg) {
@@ -1009,6 +1051,10 @@ function createEntry(path, type, content) {
 function saveFile(path) {
   var rec = state.files.get(path);
   if (!rec || rec.type !== 'file') return Promise.resolve();
+  if (rec.virtual) {
+    toast('Lecture seule', path + ' est intégré au clone, il n’est pas enregistré dans IndexedDB.', ICONS.info);
+    return Promise.resolve();
+  }
   var model = state.models.get(path);
   if (model) rec.content = model.getValue();
   rec.updatedAt = Date.now();
@@ -1033,6 +1079,20 @@ function deleteEntry(path) {
   state.files.forEach(function (r, p) {
     if (p === path || p.indexOf(path + '/') === 0) doomed.push(p);
   });
+  // Fichier virtuel lecture seule (types/udon.d.ts) et son dossier :
+  // jamais supprimés, le reste du dossier peut l'être.
+  doomed = doomed.filter(function (p) {
+    if (isVirtualPath(p)) return false;
+    var containsVirtual = false;
+    state.files.forEach(function (r, q) {
+      if (r.virtual && q.indexOf(p + '/') === 0) containsVirtual = true;
+    });
+    return !containsVirtual;
+  });
+  if (!doomed.length) {
+    toast('Lecture seule', path + ' est intégré au clone et ne peut pas être supprimé.', ICONS.info);
+    return Promise.resolve();
+  }
   doomed.forEach(function (p) {
     state.files.delete(p);
     state.dirty.delete(p); state.savedContent.delete(p);
@@ -1050,6 +1110,11 @@ function deleteEntry(path) {
 function renameEntry(oldPath, newPath) {
   newPath = normalizePath(newPath);
   if (!newPath || newPath === oldPath) return Promise.resolve();
+  if (isVirtualPath(oldPath) || UDON_TYPES_PATH.indexOf(oldPath + '/') === 0) {
+    toast('Lecture seule', oldPath + ' est intégré au clone et ne peut pas être renommé.', ICONS.info);
+    renderSidebar();
+    return Promise.resolve();
+  }
   if (state.files.has(newPath)) { toast('Renommage impossible', '« ' + baseName(newPath) + ' » existe déjà.', ICONS.warning); return Promise.resolve(); }
   var moves = [];
   state.files.forEach(function (r, p) {
@@ -1120,6 +1185,18 @@ function getOrCreateModel(path) {
   if (!state.savedContent.has(path)) state.savedContent.set(path, content);
   var autosaveTimer = null;
   model.onDidChangeContent(function () {
+    if (isVirtualPath(path)) {
+      // Lecture seule : l'éditeur est en readOnly, mais un renommage de
+      // symbole ou un formatage global peut écrire dans le modèle via
+      // le service d'édition en lot — on restaure le contenu canonique.
+      var canonical = state.savedContent.get(path);
+      if (canonical != null && model.getValue() !== canonical) {
+        model.setValue(canonical);
+        toast('Lecture seule', path + ' est intégré au clone et ne peut pas être modifié.', ICONS.info);
+      }
+      state.dirty.delete(path);
+      return;
+    }
     if (typeof scheduleMirrorUpdate === 'function') scheduleMirrorUpdate(path);
     if (typeof scheduleTypeScan === 'function' &&
         (isScriptPath(path) || /(^|\/)(tsconfig|jsconfig|package)\.json$/.test(path))) {
@@ -1177,6 +1254,8 @@ function showActive() {
   if (path && !isSpecial(path) && state.editor) {
     var model = getOrCreateModel(path);
     if (state.editor.getModel() !== model) state.editor.setModel(model);
+    var readOnly = isVirtualPath(path);
+    state.editor.updateOptions({ readOnly: readOnly, domReadOnly: readOnly });
     state.editor.layout();
   }
   renderBreadcrumb(); updateTitle(); updateStatusBar();
@@ -1187,7 +1266,8 @@ function renderTabs() {
   state.openTabs.forEach(function (path) {
     var tab = document.createElement('div');
     tab.className = 'tab' + (path === state.active ? ' active' : '') + (state.dirty.has(path) ? ' dirty' : '');
-    tab.title = isSpecial(path) ? baseName(path) : path;
+    tab.title = isSpecial(path) ? baseName(path)
+      : path + (isVirtualPath(path) ? ' (lecture seule)' : '');
     var icon, label;
     if (path === WELCOME) { icon = '<span style="color:var(--link)">' + ICONS.home + '</span>'; label = 'Bienvenue'; }
     else if (path === SETTINGS) { icon = '<span style="color:var(--fg-dim)">' + ICONS.gear + '</span>'; label = 'Paramètres'; }
@@ -1213,7 +1293,7 @@ function renderTabs() {
             state.openTabs.slice().forEach(function (p) { closeTab(p, true); });
           } },
         { sep: true },
-        { label: 'Enregistrer', disabled: isSpecial(path), run: function () { saveFile(path); } },
+        { label: 'Enregistrer', disabled: isSpecial(path) || isVirtualPath(path), run: function () { saveFile(path); } },
         { label: 'Télécharger', disabled: isSpecial(path), run: function () { downloadFile(path); } }
       ]);
     });
@@ -1223,7 +1303,7 @@ function renderTabs() {
 }
 function renderTabActions() {
   var box = $('tab-actions');
-  var path = state.active, isFile = path && !isSpecial(path);
+  var path = state.active, isFile = path && !isSpecial(path) && !isVirtualPath(path);
   var lang = isFile ? langForPath(path) : '';
   var canPreview = isFile && (lang === 'html' || lang === 'markdown' || lang === 'mdx');
   box.innerHTML =
@@ -1481,11 +1561,12 @@ function renderTreeNode(container, node, depth) {
       items.push({ label: 'Télécharger', run: function () { downloadFile(node.path); } });
       items.push({ sep: true });
     }
-    items.push({ label: 'Renommer…', kbd: 'F2', run: function () { inlineRename(node.path); } });
+    var isVirtual = isVirtualPath(node.path);
+    items.push({ label: 'Renommer…', kbd: 'F2', disabled: isVirtual, run: function () { inlineRename(node.path); } });
     items.push({ label: 'Copier le chemin', run: function () { copyText(node.path); } });
-    items.push({ label: 'Dupliquer', disabled: isFolder, run: function () { duplicateFile(node.path); } });
+    items.push({ label: 'Dupliquer', disabled: isFolder || isVirtual, run: function () { duplicateFile(node.path); } });
     items.push({ sep: true });
-    items.push({ label: 'Supprimer', danger: true, run: function () { confirmDelete(node.path); } });
+    items.push({ label: 'Supprimer', danger: true, disabled: isVirtual, run: function () { confirmDelete(node.path); } });
     showContextMenu(e.clientX, e.clientY, items);
   });
   container.appendChild(row);
@@ -1553,6 +1634,10 @@ function inlineCreate(type, parentDir) {
   input.addEventListener('blur', commit);
 }
 function inlineRename(path) {
+  if (isVirtualPath(path)) {
+    toast('Lecture seule', path + ' est intégré au clone et ne peut pas être renommé.', ICONS.info);
+    return;
+  }
   setView('explorer');
   var row = document.querySelector('.tree-row[data-path="' + CSS.escape(path) + '"]');
   if (!row) { renderSidebar(); row = document.querySelector('.tree-row[data-path="' + CSS.escape(path) + '"]'); }
@@ -1583,6 +1668,10 @@ function inlineRename(path) {
 function confirmDelete(path) {
   var rec = state.files.get(path);
   if (!rec) return;
+  if (rec.virtual) {
+    toast('Lecture seule', path + ' est intégré au clone et ne peut pas être supprimé.', ICONS.info);
+    return;
+  }
   var count = 0;
   state.files.forEach(function (r, p) { if (p === path || p.indexOf(path + '/') === 0) count++; });
   confirmModal('Supprimer ' + (rec.type === 'folder' ? 'le dossier' : 'le fichier'),
@@ -1595,7 +1684,7 @@ function confirmDelete(path) {
 }
 function duplicateFile(path) {
   var rec = state.files.get(path);
-  if (!rec || rec.type !== 'file') return;
+  if (!rec || rec.type !== 'file' || rec.virtual) return;
   var model = state.models.get(path);
   var content = model ? model.getValue() : rec.content;
   var dir = dirName(path), name = baseName(path);
@@ -1619,6 +1708,7 @@ function newFileFlow() {
 function reloadFromDB() {
   FilesDB.all().then(function (recs) {
     state.files = new Map(recs.map(function (r) { return [r.path, r]; }));
+    ensureUdonTypesFile();
     renderSidebar(); updateStatusBar();
     if (typeof syncProjectModels === 'function') syncProjectModels();
     if (typeof scheduleTypeScan === 'function') scheduleTypeScan(300);
@@ -1638,6 +1728,8 @@ function resetWorkspace() {
         return FilesDB.all();
       }).then(function (recs) {
         state.files = new Map(recs.map(function (r) { return [r.path, r]; }));
+        ensureUdonTypesFile();
+        if (window.monaco) getOrCreateModel(UDON_TYPES_PATH);
         renderSidebar(); renderTabs(); showActive(); updateStatusBar(); persistSession();
         if (typeof syncProjectModels === 'function') syncProjectModels();
         if (typeof scheduleTypeScan === 'function') scheduleTypeScan(300);
@@ -1930,6 +2022,8 @@ function menuDefs() {
       { label: 'Aller au symbole…', kbd: 'Ctrl+Maj+O', run: function () { runEditorAction('editor.action.quickOutline'); } },
       { label: 'Aller à la ligne…', kbd: 'Ctrl+G', run: function () { runEditorAction('editor.action.gotoLine'); } },
       { label: 'Aller à la définition', kbd: 'F12', run: function () { runEditorAction('editor.action.revealDefinition'); } },
+      { label: 'Retour', kbd: 'Alt+←', run: function () { navigateBack(); } },
+      { label: 'Avancer', kbd: 'Alt+→', run: function () { navigateForward(); } },
       { label: 'Renommer le symbole', kbd: 'F2', run: function () { runEditorAction('editor.action.rename'); } }
     ]},
     { label: 'Exécuter', optional: true, items: [
@@ -2021,6 +2115,8 @@ function commandList() {
         scheduleTypeScan(200);
         toast('Serveur de langage TypeScript', 'tsconfig relu, fichiers resynchronisés.', ICONS.check);
       } },
+    { label: 'Aller : Retour', hint: 'Alt+←', run: function () { navigateBack(); } },
+    { label: 'Aller : Avancer', hint: 'Alt+→', run: function () { navigateForward(); } },
     { label: 'Explorateur : Actualiser depuis IndexedDB', run: reloadFromDB },
     { label: 'Espace de travail : Réinitialiser le projet d’exemple', run: resetWorkspace },
     { label: 'Aide : Bienvenue', run: function () { openFile(WELCOME); } }
@@ -2641,7 +2737,8 @@ function updateStatusBar() {
   var path = state.active;
   if (path && !isSpecial(path)) {
     var model = state.models.get(path);
-    $('sb-lang').textContent = langLabel(model ? model.getLanguageId() : langForPath(path));
+    $('sb-lang').textContent = langLabel(model ? model.getLanguageId() : langForPath(path)) +
+      (isVirtualPath(path) ? ' · lecture seule' : '');
   } else $('sb-lang').textContent = path === SETTINGS ? 'Paramètres' : 'Bienvenue';
   updateTitle();
 }
@@ -2653,7 +2750,7 @@ $('sb-bell').onclick = function () {
 };
 $('sb-lang').onclick = function () {
   var path = state.active;
-  if (!path || isSpecial(path) || !window.monaco) return;
+  if (!path || isSpecial(path) || isVirtualPath(path) || !window.monaco) return;
   var langs = monaco.languages.getLanguages()
     .sort(function (a, b) { return langLabel(a.id).localeCompare(langLabel(b.id)); });
   paletteMode = 'languages'; paletteSel = 0;
@@ -2784,8 +2881,11 @@ document.addEventListener('keydown', function (e) {
     done();
     if (e.shiftKey) saveAll();
     else if (state.active && !isSpecial(state.active)) {
-      saveFile(state.active).then(function () {
-        toast('Enregistré', baseName(state.active) + ' → IndexedDB', ICONS.check);
+      var activePath = state.active;
+      saveFile(activePath).then(function () {
+        if (!isVirtualPath(activePath)) {
+          toast('Enregistré', baseName(activePath) + ' → IndexedDB', ICONS.check);
+        }
       });
     }
   } else if (mod && e.shiftKey && key === 'p') { done(); openPalette('commands'); }
@@ -3807,19 +3907,23 @@ declare module 'react/jsx-dev-runtime' {
    TypeScript -> UdonSharp. Copie embarquée, identique au fichier
    canonique vscode/udon.d.ts du repo (client/test-udon-types.ts le
    vérifie) : le clone est un fichier unique servi tel quel, il ne peut
-   pas charger le .d.ts à côté. Chargée via addExtraLib dans
-   setupTypeDefinitions ; ce n'est ni un script du projet (jamais
-   synchronisée vers l'éditeur), ni un fichier exporté dans le zip. */
+   pas charger le .d.ts à côté. Ouverte comme vrai modèle Monaco
+   lecture seule (types/udon.d.ts) dans setupTypeDefinitions, pour que
+   « Atteindre la définition » y saute ; ce n'est ni un script du
+   projet (jamais synchronisée vers l'éditeur), ni un fichier exporté
+   dans le zip. */
 var UDON_TYPES_LIB = `
 // Déclarations de types TypeScript pour les APIs Udon# / Unity / VRChat,
 // utilisées par le dialecte TypeScript -> UdonSharp de l'éditeur de map.
 //
 // Ce fichier est la source canonique, versionnée dans le repo. Le clone de
-// VS Code (vscode/index.html) en embarque une copie identique, chargée dans
-// Monaco via addExtraLib (file:///types/udon.d.ts) : les identifiants
-// légitimes (UdonSharpBehaviour, int, GameObject, Color, Debug.Log,
-// Networking.LocalPlayer...) ne sont plus soulignés en rouge, et
-// l'autocomplétion / le survol Monaco profitent des mêmes déclarations.
+// VS Code (vscode/index.html) en embarque une copie identique, ouverte
+// dans Monaco comme vrai fichier du workspace en lecture seule
+// (types/udon.d.ts) : les identifiants légitimes (UdonSharpBehaviour,
+// int, GameObject, Color, Debug.Log, Networking.LocalPlayer...) ne sont
+// plus soulignés en rouge, l'autocomplétion / le survol Monaco profitent
+// des mêmes déclarations, et « Atteindre la définition » (F12,
+// Ctrl+clic) saute dans ce fichier à la déclaration visée.
 // Un test (client/test-udon-types.ts) vérifie que la copie embarquée est
 // identique à ce fichier et que des scripts types ne produisent aucun
 // diagnostic, alors qu'une vraie erreur utilisateur en produit toujours.
@@ -6361,7 +6465,7 @@ var typeState = {
 var TYPE_CDN = 'https://cdn.jsdelivr.net/npm/';
 var TYPE_LIMITS = { packages: 48, filesPerPackage: 160, fileBytes: 2000000, totalBytes: 16000000 };
 
-function addTypeLib(content, uri, isShim) {
+function addTypeLib(content, uri, isShim, onlyJavascript) {
   var ts = monaco.languages.typescript;
   var existing = typeState.libRegistry.get(uri);
   if (existing) {
@@ -6372,10 +6476,17 @@ function addTypeLib(content, uri, isShim) {
       return false; // un vrai fichier prime sur un shim
     }
   }
-  var disposables = [
-    ts.typescriptDefaults.addExtraLib(content, uri),
-    ts.javascriptDefaults.addExtraLib(content, uri)
-  ];
+  // onlyJavascript : la bibliothèque existe aussi comme vrai modèle
+  // Monaco (types/udon.d.ts) synchronisé au worker TypeScript ; l'y
+  // ajouter en extraLib doublerait chaque déclaration. Le worker
+  // JavaScript, qui ne synchronise que les modèles JS, la reçoit en
+  // extraLib sous la même URI (F12 depuis un .js ouvre le même onglet).
+  var disposables = onlyJavascript
+    ? [ts.javascriptDefaults.addExtraLib(content, uri)]
+    : [
+        ts.typescriptDefaults.addExtraLib(content, uri),
+        ts.javascriptDefaults.addExtraLib(content, uri)
+      ];
   typeState.libRegistry.set(uri, { disposables: disposables, shim: !!isShim, content: content });
   return true;
 }
@@ -6614,7 +6725,13 @@ function setupTypeDefinitions() {
   // sont soulignés en rouge dans les scripts du projet. Copie identique
   // de vscode/udon.d.ts (vérifiée par client/test-udon-types.ts), jamais
   // synchronisée comme script ni exportée dans le zip VRChat.
-  addTypeLib(UDON_TYPES_LIB, 'file:///types/udon.d.ts');
+  // Vrai modèle Monaco (fichier virtuel lecture seule types/udon.d.ts,
+  // synchronisé au worker TS par setEagerModelSync) plutôt qu'extraLib
+  // invisible : « Atteindre la définition » peut alors ouvrir l'onglet
+  // à la déclaration. ExtraLib seulement pour le worker JavaScript.
+  ensureUdonTypesFile();
+  getOrCreateModel(UDON_TYPES_PATH);
+  addTypeLib(udonTypesContent(), 'file:///types/udon.d.ts', false, true);
   installJsxStub();
   typeState.ready = true;
   logOutput('Définitions de type : Node, assets (CSS/images/Vue…), Vite/import.meta, JSX et APIs Udon#/Unity/VRChat (udon.d.ts) intégrés.');
@@ -6682,6 +6799,58 @@ function syncProjectModels() {
   Array.from(typeState.mirrors.keys()).forEach(function (path) {
     if (!state.files.has(path)) updateMirrorLib(path);
   });
+  refreshProjectScriptTypes();
+}
+
+/* Classes des scripts du projet (Assets/Scripts/*.ts) : le dialecte
+   interdit les import (les using sont générés à l'export), un script
+   référence donc la classe d'un autre script par un champ typé
+   (public helper: Helper;). Or chaque fichier « export class » est un
+   module TypeScript : sans déclaration ambiante, Helper est souligné
+   en rouge (« Cannot find name ») et F12 ne saute nulle part. On génère
+   donc une déclaration ambiante par classe de script, régénérée à
+   chaque synchronisation/édition ; l'opener de définitions redirige
+   le saut vers le vrai fichier (voir registerDefinitionOpener).
+   Les membres passent par une signature d'index any : l'accès
+   this.helper.compteur n'est pas souligné, mais son type n'est pas
+   vérifié finement — limite assumée, la vraie déclaration reste dans
+   le script d'origine. */
+var projectScriptTypesTimer = null;
+function refreshProjectScriptTypes() {
+  if (!window.monaco || !typeState.ready) return;
+  var udonNames = {};
+  var udonRe = /declare (?:class|enum|type|function|const|namespace) ([A-Za-z_$][\w$]*)/g;
+  var m;
+  var udonContent = udonTypesContent();
+  while ((m = udonRe.exec(udonContent))) udonNames[m[1]] = true;
+  var seen = {};
+  var lines = [
+    '// Classes des scripts du projet (Assets/Scripts/*.ts), généré par le clone.',
+    '// Ne pas éditer : régénéré depuis les scripts, F12 redirige vers le vrai fichier.'
+  ];
+  var defs = [];
+  fileList()
+    .filter(function (rec) { return /^Assets\/Scripts\/[^/]+\.ts$/i.test(rec.path); })
+    .forEach(function (rec) {
+      var content = projectFileContent(rec.path) || '';
+      var classRe = /^[ \t]*(?:export[ \t]+)?(?:default[ \t]+)?(?:abstract[ \t]+)?class[ \t]+([A-Za-z_$][\w$]*)([ \t]+extends[ \t]+UdonSharpBehaviour)?/gm;
+      var cm;
+      while ((cm = classRe.exec(content))) {
+        var name = cm[1];
+        if (seen[name] || udonNames[name]) continue;
+        seen[name] = true;
+        lines.push('declare class ' + name +
+          (cm[2] ? ' extends UdonSharpBehaviour' : '') +
+          ' { [key: string]: any; }');
+        defs.push({ line: lines.length, path: rec.path, name: name });
+      }
+    });
+  typeState.projectScriptDefs = defs;
+  addTypeLib(lines.join('\n') + '\n', 'file:///types/project-scripts.d.ts');
+}
+function scheduleProjectScriptTypes() {
+  clearTimeout(projectScriptTypesTimer);
+  projectScriptTypesTimer = setTimeout(refreshProjectScriptTypes, 400);
 }
 
 /* ---------- Acquisition automatique des types (ATA) ---------- */
@@ -7235,6 +7404,7 @@ function scheduleTypeScan(delay) {
   // évite tout travail si rien n'a changé), même si l'acquisition
   // automatique des types npm est désactivée.
   applyCompilerOptions(false);
+  scheduleProjectScriptTypes();
   clearTimeout(typeState.scanTimer);
   typeState.scanTimer = setTimeout(function () { acquireTypeDefinitions({}); }, delay == null ? 900 : delay);
 }
@@ -7337,9 +7507,132 @@ function configureMonaco() {
   ]);
 }
 
+/* ---------------- Navigation (définitions, retour) ----------------
+   Monaco standalone n'a pas de service d'ouverture de fichier : sans
+   registerEditorOpener, « Atteindre la définition » (F12, Ctrl+clic,
+   clic dans l'aperçu) vers un autre fichier — autre script du projet
+   ou types/udon.d.ts — ne fait strictement rien. L'opener ci-dessous
+   ouvre l'onglet cible à la position demandée, et l'historique
+   Alt+← / Alt+→ (menu Aller) permet de revenir, comme VS Code. */
+var navBackStack = [], navForwardStack = [];
+function pathFromModelUri(uri) {
+  if (!uri || uri.scheme !== 'file') return null;
+  try {
+    return decodeURIComponent(uri.path.replace(/^\//, ''));
+  } catch (e) {
+    return uri.path.replace(/^\//, '');
+  }
+}
+function currentNavLocation() {
+  if (!state.editor || !state.active || isSpecial(state.active)) return null;
+  var pos = state.editor.getPosition();
+  if (!pos) return null;
+  return { path: state.active, lineNumber: pos.lineNumber, column: pos.column };
+}
+function openNavLocation(loc) {
+  if (!loc || !state.files.has(loc.path)) return false;
+  openFile(loc.path, { lineNumber: loc.lineNumber, column: loc.column });
+  return true;
+}
+function navigateBack() {
+  while (navBackStack.length) {
+    var loc = navBackStack.pop();
+    if (!state.files.has(loc.path)) continue;
+    var current = currentNavLocation();
+    if (current) navForwardStack.push(current);
+    openNavLocation(loc);
+    return;
+  }
+  toast('Retour', 'Aucun emplacement précédent dans l’historique de navigation.', ICONS.info);
+}
+function navigateForward() {
+  while (navForwardStack.length) {
+    var loc = navForwardStack.pop();
+    if (!state.files.has(loc.path)) continue;
+    var current = currentNavLocation();
+    if (current) navBackStack.push(current);
+    openNavLocation(loc);
+    return;
+  }
+  toast('Avancer', 'Aucun emplacement suivant dans l’historique de navigation.', ICONS.info);
+}
+function pushNavFrom(source, targetPath, targetLine) {
+  var fromModel = source && source.getModel ? source.getModel() : null;
+  var fromPath = fromModel ? pathFromModelUri(fromModel.uri) : null;
+  var fromPos = source && source.getPosition ? source.getPosition() : null;
+  if (fromPath && fromPos && state.files.has(fromPath) &&
+      (fromPath !== targetPath || (targetLine && fromPos.lineNumber !== targetLine))) {
+    navBackStack.push({
+      path: fromPath, lineNumber: fromPos.lineNumber, column: fromPos.column
+    });
+    navForwardStack = [];
+  }
+}
+function registerDefinitionOpener() {
+  monaco.editor.registerEditorOpener({
+    openCodeEditor: function (source, resource, selectionOrPosition) {
+      var path = pathFromModelUri(resource);
+      if (!path) return false;
+      if (path === UDON_TYPES_PATH) ensureUdonTypesFile();
+      if (path === 'types/project-scripts.d.ts') {
+        // Déclaration ambiante générée d'une classe de script du
+        // projet : rediriger vers la classe dans son vrai fichier.
+        var defLine = selectionOrPosition
+          ? (selectionOrPosition.startLineNumber || selectionOrPosition.lineNumber || 0) : 0;
+        var def = null;
+        (typeState.projectScriptDefs || []).forEach(function (d) {
+          if (d.line <= defLine) def = d;
+        });
+        if (def && state.files.has(def.path)) {
+          var content = projectFileContent(def.path) || '';
+          var classMatch = new RegExp(
+            '^[ \\t]*(?:export[ \\t]+)?(?:default[ \\t]+)?(?:abstract[ \\t]+)?class[ \\t]+' +
+            def.name + '\\b', 'm').exec(content);
+          var before = classMatch ? content.slice(0, classMatch.index) : '';
+          var lineNumber = before ? before.split('\n').length : 1;
+          var lineText = content.split('\n')[lineNumber - 1] || '';
+          var column = lineText.indexOf(def.name) + 1 || 1;
+          pushNavFrom(source, def.path, lineNumber);
+          openFile(def.path, { lineNumber: lineNumber, column: column });
+          return true;
+        }
+        return false;
+      }
+      var rec = state.files.get(path);
+      if (!rec || rec.type !== 'file') {
+        // Bibliothèque de types intégrée sans modèle ouvrable (Node,
+        // assets, paquets npm acquis…) : le dire plutôt que ne rien
+        // faire en silence.
+        if (typeState.libRegistry.has(resource.toString())) {
+          toast('Définition dans une bibliothèque de types',
+            path + ' est une bibliothèque intégrée, non ouvrable comme fichier du projet.',
+            ICONS.info);
+          return true;
+        }
+        return false;
+      }
+      var target = null;
+      if (selectionOrPosition) {
+        target = selectionOrPosition.startLineNumber
+          ? { lineNumber: selectionOrPosition.startLineNumber, column: selectionOrPosition.startColumn }
+          : { lineNumber: selectionOrPosition.lineNumber, column: selectionOrPosition.column };
+      }
+      pushNavFrom(source, path, target ? target.lineNumber : 0);
+      openFile(path, target);
+      if (selectionOrPosition && selectionOrPosition.endLineNumber && state.editor) {
+        state.editor.setSelection(selectionOrPosition);
+        state.editor.revealLineInCenter(selectionOrPosition.startLineNumber);
+        state.editor.focus();
+      }
+      return true;
+    }
+  });
+}
+
 function createEditor() {
   defineCustomThemes();
   configureMonaco();
+  registerDefinitionOpener();
   var s = state.settings;
   state.editor = monaco.editor.create($('editor'), {
     theme: s.theme,
@@ -7418,6 +7711,13 @@ function createEditor() {
     if (state.active && !isSpecial(state.active)) saveFile(state.active);
   });
   state.editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyP, function () { openPalette('files'); });
+  // Retour / Avancer après un saut « Atteindre la définition ».
+  state.editor.addCommand(monaco.KeyMod.Alt | monaco.KeyCode.LeftArrow, navigateBack);
+  state.editor.addCommand(monaco.KeyMod.Alt | monaco.KeyCode.RightArrow, navigateForward);
+  state.editor.getDomNode().addEventListener('mousedown', function (e) {
+    if (e.button === 3) { e.preventDefault(); navigateBack(); }
+    else if (e.button === 4) { e.preventDefault(); navigateForward(); }
+  });
   // Tous les fichiers script du projet vers les workers TS/JS, puis
   // acquisition des définitions de type des paquets importés.
   syncProjectModels();
@@ -7667,6 +7967,9 @@ function boot() {
       }
       return chain.then(function () {
         state.files = new Map(recs.map(function (r) { return [r.path, r]; }));
+        // Fichier virtuel lecture seule, avant la restauration des
+        // onglets (un onglet types/udon.d.ts rouvert doit survivre).
+        ensureUdonTypesFile();
         if (settings) state.settings = Object.assign(state.settings, settings);
         if (session) {
           state.view = session.view || 'explorer';
@@ -7690,6 +7993,7 @@ function boot() {
     })
     .catch(function (err) {
       toast('IndexedDB indisponible', String(err && err.message || err), ICONS.error);
+      ensureUdonTypesFile();
       state.openTabs = [WELCOME]; state.active = WELCOME;
     });
 

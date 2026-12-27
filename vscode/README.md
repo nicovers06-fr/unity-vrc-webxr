@@ -34,9 +34,22 @@ primitifs (`int`, `float`, `bool`…), `Debug`, `GameObject`, `Transform`,
 `Networking`, `VRCPlayerApi`, `VRCUrl`, Data Containers, `@UdonSynced`…
 
 Le clone en embarque une copie identique (`UDON_TYPES_LIB` dans
-`index.html`, vérifiée par `client/test-udon-types.ts`) chargée dans
-Monaco via `addExtraLib` : aucun soulignement rouge sur les identifiants
-légitimes, autocomplétion et survol inclus. En session éditeur de map
+`index.html`, vérifiée par `client/test-udon-types.ts`) ouverte dans
+Monaco comme vrai fichier du workspace en lecture seule
+(`types/udon.d.ts`, visible dans l'explorateur, jamais écrit dans
+IndexedDB) : aucun soulignement rouge sur les identifiants légitimes,
+autocomplétion et survol inclus, et « Atteindre la définition »
+(F12, Ctrl+clic — ou vers un autre script du projet) ouvre l'onglet à
+la déclaration visée, avec retour Alt+← / Avancer Alt+→ (menu Aller).
+Monaco standalone n'ayant pas de service d'ouverture de fichier, le
+clone enregistre un `registerEditorOpener` qui ouvre l'onglet cible.
+Les classes des scripts du projet (`Assets/Scripts/*.ts`) sont en plus
+déclarées en ambiant généré (`types/project-scripts.d.ts`, régénéré à
+l'édition) : le dialecte interdit les `import`, donc un champ typé
+vers un autre script (`public helper: Helper;`) ne doit être ni
+souligné en rouge ni sans définition — F12 redirige vers la vraie
+classe dans son fichier (membres via signature d'index `any`, type
+non vérifié finement). En session éditeur de map
 (ou dès qu'un `Assets/Scripts/*.ts` existe), les options du dialecte
 s'appliquent aussi (décorateurs, champs Inspector sans initialiseur,
 références nullables) ; les autres diagnostics restent actifs, une vraie

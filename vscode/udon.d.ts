@@ -2,11 +2,13 @@
 // utilisées par le dialecte TypeScript -> UdonSharp de l'éditeur de map.
 //
 // Ce fichier est la source canonique, versionnée dans le repo. Le clone de
-// VS Code (vscode/index.html) en embarque une copie identique, chargée dans
-// Monaco via addExtraLib (file:///types/udon.d.ts) : les identifiants
-// légitimes (UdonSharpBehaviour, int, GameObject, Color, Debug.Log,
-// Networking.LocalPlayer...) ne sont plus soulignés en rouge, et
-// l'autocomplétion / le survol Monaco profitent des mêmes déclarations.
+// VS Code (vscode/index.html) en embarque une copie identique, ouverte
+// dans Monaco comme vrai fichier du workspace en lecture seule
+// (types/udon.d.ts) : les identifiants légitimes (UdonSharpBehaviour,
+// int, GameObject, Color, Debug.Log, Networking.LocalPlayer...) ne sont
+// plus soulignés en rouge, l'autocomplétion / le survol Monaco profitent
+// des mêmes déclarations, et « Atteindre la définition » (F12,
+// Ctrl+clic) saute dans ce fichier à la déclaration visée.
 // Un test (client/test-udon-types.ts) vérifie que la copie embarquée est
 // identique à ce fichier et que des scripts types ne produisent aucun
 // diagnostic, alors qu'une vraie erreur utilisateur en produit toujours.

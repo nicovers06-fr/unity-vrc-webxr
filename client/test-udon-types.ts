@@ -7,7 +7,8 @@
 // le clone de VS Code en workspace VRChat (strict, champs Inspector sans
 // initialiseur, références nullables, décorateurs @UdonSynced) :
 // - la copie embarquée dans vscode/index.html (UDON_TYPES_LIB, chargée
-//   dans Monaco via addExtraLib) est identique au fichier canonique
+//   dans Monaco comme fichier virtuel lecture seule types/udon.d.ts)
+//   est identique au fichier canonique
 //   vscode/udon.d.ts ;
 // - le script exact du template InteractExample (celui de la capture :
 //   UdonSharpBehaviour, int, GameObject, Color, Debug.Log) ne produit
@@ -43,8 +44,18 @@ check(
   embeddedMatch?.[1] === dts.replace(/\n$/, ""),
 );
 check(
-  "déclarations chargées dans Monaco via addExtraLib",
-  cloneHtml.includes("addTypeLib(UDON_TYPES_LIB, 'file:///types/udon.d.ts')"),
+  "déclarations ouvertes comme vrai modèle Monaco lecture seule (types/udon.d.ts)",
+  cloneHtml.includes("var UDON_TYPES_PATH = 'types/udon.d.ts';")
+    && cloneHtml.includes("getOrCreateModel(UDON_TYPES_PATH)")
+    // extraLib seulement pour le worker JavaScript : côté TypeScript le
+    // modèle suffit, sinon chaque déclaration serait doublée.
+    && cloneHtml.includes("addTypeLib(udonTypesContent(), 'file:///types/udon.d.ts', false, true)"),
+);
+check(
+  "« Atteindre la définition » : opener Monaco + retour Alt+←",
+  cloneHtml.includes("monaco.editor.registerEditorOpener({")
+    && cloneHtml.includes("function registerDefinitionOpener()")
+    && cloneHtml.includes("monaco.KeyMod.Alt | monaco.KeyCode.LeftArrow, navigateBack"),
 );
 check(
   "options du dialecte limitées au workspace VRChat",
