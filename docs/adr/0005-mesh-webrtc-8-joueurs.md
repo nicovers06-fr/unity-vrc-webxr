@@ -79,4 +79,8 @@ La scène voyage entière (`sceneJson`, même format que le snapshot serveur de 
 
 - **SFU (mediasoup, LiveKit…)** : rejeté, exploitation disproportionnée, dépendances lourdes, contraire à l'auto-hébergement une-commande.
 - **Édition via serveur uniquement (pas de P2P)** : rejeté, pas de vocal et latence d'édition ; le snapshot serveur seul reste le filet de sécurité.
+
+## Addendum (2026-12-27, audit documentation)
+
+La partie « la scène voyage entière, pas d'opérations incrémentales » ci-dessus est remplacée par l'ADR-0013 : ops incrémentales P2P throttlées à 50 ms + snapshot serveur en filet, 1 projet par room et solo jamais synchronisé. Le mesh complet, le plafond de 8 joueurs et l'absence de SFU restent la décision en vigueur. De même, aucun pseudo n'est rediffusé aux clients (ADR-0021).
 - **Plafond plus élevé en mesh** : rejeté, dégradation audio/CPU prévisible ; mieux vaut un refus clair.

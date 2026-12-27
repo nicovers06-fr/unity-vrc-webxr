@@ -10,7 +10,7 @@ Menu **GameObject** (ou Assets > Create, ou clic droit dans la Hierarchy pour cr
 | 3D Object | Cube, Sphere, Capsule, Cylinder, Plane, Quad |
 | Light | Directional Light, Point Light, Spot Light |
 | — | Camera (tag MainCamera) |
-| VRChat (prêts à poser) | 42 objets groupés : Essentiels VRChat, Interaction, Téléportation & zones, Écrans & panneaux, Mobilier, Architecture (détail plus bas) |
+| VRChat (prêts à poser) | 42 objets en 7 groupes : Essentiels VRChat, Interaction, Téléportation & zones, Écrans & panneaux, Mobilier, Architecture, UI (Canvas World Space) (détail plus bas) |
 
 Les noms sont uniques automatiquement (`Cube`, `Cube (2)`…). Chaque objet naît avec des réglages sensés : les primitives mesh ont un Box Collider, le miroir est sur le layer MirrorReflection avec un matériau très lisse et métallique, le spawn porte déjà le VRC Scene Descriptor, etc.
 
@@ -113,7 +113,7 @@ Note : **Object Pool, Pickup, Player Object, Udon Behaviour, VRC UI Shape / Canv
 
 ## Ajouter des composants à n'importe quel objet (42)
 
-Sélectionne l'objet, puis menu **Component** (groupes VRChat SDK Worlds / Dynamics / Unity) ou bouton **Add Component** en bas de l'Inspector — avec **recherche** (« physbone », « pool », « canvas »…). Chaque composant présent apparaît en section dans l'Inspector avec ses réglages, retirable via **⋮ > Remove Component** (les réglages sont conservés si tu le rajoutes).
+Sélectionne l'objet, puis menu **Component** (groupes Physics / Mesh / VRChat SDK Worlds / Dynamics / UI / Unity) ou bouton **Add Component** en bas de l'Inspector — avec **recherche** (« physbone », « pool », « canvas »…). Chaque composant présent apparaît en section dans l'Inspector avec ses réglages, retirable via **⋮ > Remove Component** (les réglages sont conservés si tu le rajoutes).
 
 ### VRChat SDK Worlds
 

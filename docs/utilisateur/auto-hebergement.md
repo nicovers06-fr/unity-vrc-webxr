@@ -8,11 +8,13 @@ Sur le même port :
 
 | Route | Rôle |
 | --- | --- |
-| `GET /` | L'éditeur buildé |
+| `GET /` | L'éditeur buildé (avec logo, favicons et Open Graph : `/logo.png`, `/og-image.png`…) |
 | `GET /docs` | Cette documentation utilisateur |
+| `GET /vscode/` | Le clone de VS Code (Monaco) et ses définitions Udon# (`/vscode/udon.d.ts`, `/vscode/UdonSharp.cs`) |
 | `POST /actions` | L'API des rooms, de la signalisation intégrée et du workspace |
+| `POST /ai/chat` | Le proxy Gemini streaming de l'agent IA (clé `GEMINI_API_KEY` côté serveur, optionnelle ; `GET /ai/status` pour son état) |
 | `WS /relay` | Le relais WebSocket de signalisation WebRTC |
-| `GET /health` | Santé du serveur : front, base de données, documentation, relais |
+| `GET /health` | Santé du serveur : front, base de données, documentation, clone VS Code, IA, relais |
 
 ## Prérequis, une seule fois
 
@@ -34,6 +36,7 @@ Le fichier `.env` contient notamment :
 PORT=18765
 HOST=127.0.0.1
 DATABASE_URL=postgres://utilisateur:motdepasse@localhost:5432/unity_vrc_webxr
+GEMINI_API_KEY=          # optionnelle : repli Gemini de l'agent IA (voir page IA)
 ```
 
 Sans PostgreSQL installé, la base locale fournie se lance en une commande :

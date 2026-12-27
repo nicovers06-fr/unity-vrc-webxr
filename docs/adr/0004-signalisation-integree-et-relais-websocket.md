@@ -126,3 +126,7 @@ Points de structure à retenir :
 - **Relais WebSocket uniquement** : impossible dans l'espace hébergé (pas d'endpoint public).
 - **Polling uniquement** : plus simple, mais latence et charge inutiles en production auto-hébergée où le relais même origine est gratuit.
 - **Service de signalisation tiers** : dépendance et confidentialité rejetées ; le code de room ne doit pas partir chez un tiers.
+
+## Addendum (2026-12-27, audit documentation)
+
+Depuis l'ADR-0021, le diagramme ci-dessus est corrigé sur un point : le `pseudo` du message `join` sert uniquement à reconnaître le créateur côté relais pendant la session ; il n'est **jamais rediffusé** — `welcome` (`peers` = `{peerId}`), `peers` (`PeerInfo` sans pseudo), `peer-joined`/`peer-left` (`{peerId}`), `signal` et `broadcast` (`{from, payload}`) ne contiennent aucun pseudo. Aucun client ne reçoit le pseudo de qui que ce soit.

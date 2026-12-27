@@ -35,15 +35,18 @@ Actions (11) : `createRoom`, `joinRoom`, `heartbeat`, `postSignal`, `pollSignals
 | --- | --- |
 | `GET /` et assets | Front buildé `client/dist` (cache immutable assets, no-cache HTML) ; absent = tentative de build bun si `node_modules` présent, sinon page d'instructions 503 |
 | `GET /docs`, `/docs/<page>`, `/docs/<page>.md` | Documentation utilisateur rendue / Markdown brut, liste blanche `DOC_PAGES` sur `docs/utilisateur/` uniquement |
+| `GET /vscode`, `/vscode/`, `/vscode/udon.d.ts`, `/vscode/UdonSharp.cs` | Clone VS Code (Monaco) et définitions de types Udon# TS/C# (ADR-0014/0018) ; `/vscode/README.md` = 404 |
+| `GET /ai/status`, `POST /ai/chat` | Statut et proxy Gemini streaming de l'agent IA (ADR-0015), clé `GEMINI_API_KEY` côté serveur uniquement |
+| `GET /logo.png`, `/favicon*.png`, `/icon-*.png`, `/og-image.png`, `/manifest.webmanifest` (+ `/assets/…`) | Logo transparent, icônes et Open Graph buildés dans `client/dist` (ADR-0017) |
 | `POST /actions` | API ci-dessus ; corps ≤ 1 Mio ; erreurs JSON françaises (400 args, 404 action inconnue, 503 base absente) |
 | `WS /relay` | Relais de signalisation (upgrade du même serveur HTTP) |
-| `GET /health` | `{ok, service, front, database: absent|ok|erreur, docs, relay:{rooms,peers}, uptimeSec}` ; mot de passe DB jamais exposé |
+| `GET /health` | `{ok, service, front, database: absent|ok|erreur, docs, vscode, ai:{geminiConfigured, models, firstChunkTimeoutMs}, relay:{rooms,peers}, uptimeSec}` ; mot de passe DB et clé Gemini jamais exposés |
 | `/specs*`, `/adr*`, `*.md` hors `/docs` | **404 explicite** (garde-fou non-exposition, avant le repli SPA) |
 | Autres GET | Repli SPA (index.html) |
 
-Configuration : `PORT` (défaut 18765), `HOST`/`IP` (défaut 127.0.0.1) ; les variables de la plateforme d'hébergement, capturées avant chargement du `.env`, ont priorité sur le `.env`. `DATABASE_URL` obligatoire pour rooms/workspace. En-têtes `x-content-type-options: nosniff`, `referrer-policy: same-origin`. Arrêt propre SIGTERM/SIGINT.
+Configuration : `PORT` (défaut 18765), `HOST`/`IP` (défaut 127.0.0.1) ; les variables de la plateforme d'hébergement, capturées avant chargement du `.env`, ont priorité sur le `.env`. `DATABASE_URL` obligatoire pour rooms/workspace. `GEMINI_API_KEY` optionnelle (repli Gemini de l'agent IA, ADR-0015 ; absente = repli désactivé proprement), `GEMINI_INTERACTIONS_URL` pour surcharger l'endpoint. En-têtes `x-content-type-options: nosniff`, `referrer-policy: same-origin`. Arrêt propre SIGTERM/SIGINT.
 
-Mode dégradé sans base : front + docs + relais + health actifs, `loadWorkspace` invité standalone, actions rooms en 503 français ; nouvelle tentative DB au plus toutes les 10 s, reprise sans redémarrage.
+Mode dégradé sans base : front + docs + clone VS Code + proxy IA + relais + health actifs, `loadWorkspace` invité standalone, actions rooms en 503 français ; nouvelle tentative DB au plus toutes les 10 s, reprise sans redémarrage.
 
 ## 3. Propriétaire / invité
 
@@ -72,7 +75,7 @@ erDiagram
     peers {
         text id PK "peerId client"
         text room_hash "FK logique → rooms"
-        text pseudo "héritée, toujours vide (ADR-0021)"
+        text pseudo "session uniquement : reconnaître le créateur synchronisé, jamais rediffusé ni persisté en préférence (ADR-0021)"
         text color
         text pos "JSON [x,y,z]"
         real yaw
@@ -112,7 +115,7 @@ Deux systèmes, même numérotation, même intention : `drizzle/NNNN_*.sql` (SQL
 
 ## 6. Documentation /docs et non-exposition
 
-- Source publique : `docs/utilisateur/*.md` (13 pages, ordre `DOC_PAGES` dans `server/docs.mjs`). Rendu Markdown maison sans dépendance (titres, listes, tableaux, code, citations, liens ; HTML échappé, href en liste blanche, liens `.md` relatifs réécrits en `/docs/<slug>`), navigation latérale, précédent/suivant, lien Markdown brut.
+- Source publique : `docs/utilisateur/*.md` (14 pages dont l'accueil `index`, ordre `DOC_PAGES` dans `server/docs.mjs`). Rendu Markdown maison sans dépendance (titres, listes, tableaux, code, citations, liens ; HTML échappé, href en liste blanche, liens `.md` relatifs réécrits en `/docs/<slug>`), navigation latérale, précédent/suivant, lien Markdown brut.
 - Bundle : `docs/utilisateur/` + `server/docs.mjs` inclus ; `docs/specs/` et `docs/adr/` **jamais copiés**, garde-fou d'assemblage dans `scripts/bundle.mjs`.
 - Serveur : seules les pages de la liste blanche sont lues (aucun parcours de dossier, slug `[a-z0-9-]+`) ; tout le reste sous `/docs/` = 404 ; garde-fou `/specs*`, `/adr*`, `*.md` hors docs = 404.
 - Test : `checkDocs` dans `server/test-standalone.mjs` (200 rendu/brut, 404 sur 14 formes d'URL internes et traversées encodées).
@@ -123,4 +126,4 @@ Deux systèmes, même numérotation, même intention : `drizzle/NNNN_*.sql` (SQL
 - Miroir manuel des actions espace/standalone : risque de divergence, mitigé par le contrat typé `api.ts` et les tests standalone.
 - Workspace mono-utilisateur (une ligne `main`, projet solo) ; pas de comptes. Les projets de room, eux, sont multiples (un par room, ADR-0013).
 - Rooms/projets de room non purgés automatiquement.
-- Rendu Markdown volontairement partiel (sous-ensemble de la doc utilisateur) ; pas d'images dans les pages publiques.
+- Rendu Markdown volontairement partiel (sous-ensemble de la doc utilisateur) ; seules les images même origine à la racine (logo de la page d'accueil) ou https sont rendues.

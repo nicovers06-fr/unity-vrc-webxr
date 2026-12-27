@@ -37,3 +37,7 @@ flowchart TB
 
 - **Front statique + back séparé + relais séparé** : rejeté, trois déploiements et configurations d'origine pour aucun bénéfice à cette échelle.
 - **Framework web (Express/Fastify)** : rejeté, dépendance et surface supplémentaires ; `node:http` suffit et garde le bundle minimal.
+
+## Addendum (2026-12-27, audit documentation)
+
+Le même port sert depuis aussi le clone VS Code (`GET /vscode`, `/vscode/udon.d.ts`, `/vscode/UdonSharp.cs`, ADR-0014/0018), le proxy Gemini de l'agent IA (`GET /ai/status`, `POST /ai/chat`, ADR-0015) et les assets logo/icônes/Open Graph du front buildé (ADR-0017). La décision « un processus, un port » est inchangée ; la table des routes courante est dans la spec 07.

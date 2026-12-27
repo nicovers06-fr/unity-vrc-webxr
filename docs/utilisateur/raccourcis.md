@@ -22,7 +22,7 @@ Les raccourcis suivent ceux d'Unity. Ils sont inactifs pendant que tu écris dan
 | Geste | Action |
 | --- | --- |
 | **Petit bouton détaché d'un panneau** (desktop/tablette) | Fermer/rouvrir le panneau gauche/droite (bouton vertical) ou du bas (bouton horizontal) en swipe ; visible panneau fermé, réouverture à la taille précédente, état local |
-| **Glisser le bord d'une zone** (souris/tactile) | Redimensionner Hierarchy, Inspector, panneau du bas, arbre Project, liste Scripts ; sur mobile, bord supérieur du panneau ouvert |
+| **Glisser le bord d'une zone** (souris/tactile) | Redimensionner Hierarchy, Inspector, panneau du bas, arbre Project, liste Scripts (desktop/tablette ; sur téléphone, aucun panneau, vue 3D seule en spectateur) |
 | **Double-clic sur un bord** | Réinitialiser la taille de cette zone |
 | **Bord focalisé + flèches** | Ajuster la taille au clavier (Maj = pas plus grand) |
 | **Bord focalisé + PageUp/PageDown** | Grand pas |

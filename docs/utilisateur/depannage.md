@@ -5,7 +5,7 @@ Les erreurs ci-dessous sont celles que l'éditeur affiche réellement, en franç
 ## Démarrage et sauvegarde
 
 **Le bouton « Créer une room » est désactivé.**
-Le pseudo est vide. Choisis un pseudo (24 caractères maximum) : il s'affiche au-dessus de ton avatar.
+Le pseudo est vide. Choisis un pseudo (24 caractères maximum) : il est mémorisé dans ton navigateur pour la prochaine fois, et aucun autre client ne le reçoit (les autres créateurs s'affichent en « Créateur » avec leur couleur).
 
 **« Sauvegarde du projet réservée au propriétaire » / mon projet n'est pas retrouvé.**
 Tu es en session invité (lien public, ou visiteur distant d'une instance auto-hébergée) : ton travail vit dans la session. Exporte-le avant de fermer l'onglet : **File > Save As…** (JSON réimportable) ou **Builder pour VRChat** (zip). Voir [Démarrage](demarrage.md).
@@ -53,7 +53,7 @@ Vérifie que les manettes sont éveillées, suivies par le casque et dans le cha
 ## Objets, validations, export
 
 **Les boutons Build sont désactivés.**
-Une erreur bloquante subsiste dans l'onglet **VRChat SDK** : le plus souvent aucun Spawn Point ou aucun VRC Scene Descriptor. Ajoute **GameObject > VRChat > Spawn Point + VRC Scene Descriptor**, corrige les erreurs ✕, puis réessaie.
+Une erreur bloquante subsiste dans l'onglet **VRChat SDK** : le plus souvent aucun Spawn Point ou aucun VRC Scene Descriptor. Ajoute **GameObject > VRChat (prêts à poser) > Essentiels VRChat > Spawn Point + VRC Scene Descriptor**, corrige les erreurs ✕, puis réessaie.
 
 **« … : pas de Collider — les joueurs passeront au travers. »**
 Ajoute un collider via Component > Physics, ou le champ Type de collider dans l'Inspector. Miroir et écran vidéo sont exemptés volontairement.

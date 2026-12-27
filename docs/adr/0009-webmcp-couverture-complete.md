@@ -23,3 +23,7 @@ Règle de maintenance : toute nouvelle fonction manuelle ajoute ou étend un out
 - **Sous-ensemble d'outils « principaux »** : rejeté, contraire à l'exigence de parité.
 - **API REST agent séparée** : rejeté, WebMCP est le canal demandé et l'agent agit dans la session visible de l'utilisateur.
 - **Tout marquer consequential / rien marquer** : rejeté, annotations mensongères dans les deux sens ; la distinction lecture / réversible / conséquent est l'information utile au client.
+
+## Addendum (2026-12-27, audit documentation)
+
+Le compte a suivi la règle de parité : **70 outils** au 2026-12-27 (14 `readOnly`, 17 `consequential`), après `open_vscode` (ADR-0014), `import_project_zip` (ADR-0016), `set_interaction`/`interact_object` (ADR-0019) et `get_room_link` (ADR-0022). Les chiffres de la décision ci-dessus (65/13/15) sont ceux du moment de la décision ; l'inventaire courant fait foi dans la spec 06 et la page utilisateur WebMCP.

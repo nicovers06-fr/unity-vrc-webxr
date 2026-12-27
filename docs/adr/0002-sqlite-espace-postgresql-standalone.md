@@ -63,7 +63,7 @@ erDiagram
         text scene_json "SceneData du propriétaire en JSON, voir ADR-0001"
         text prefabs_json "tableau Prefab en JSON, défaut []"
         text blueprint_id "blueprint VRChat du monde"
-        text pseudo "préférence propriétaire"
+        text pseudo "héritée, toujours vide depuis 0005 (ADR-0021)"
         text color "couleur d avatar, défaut #ff7a1a"
         text relay_url "URL wss du relais, seule valeur lue par un invité"
         text turn_url "serveur TURN, propriétaire uniquement"
@@ -89,6 +89,7 @@ Correspondance des deux jeux de migrations, même numéro, même intention :
 | 0002 | `0002_rooms_peers_signals.sql` : supprime l'échafaudage, crée `rooms`, `peers`, `signals` | `0002_rooms_peers_signals.sql` : crée les mêmes tables + index `peers_room_hash_idx`, `signals_room_to_idx` |
 | 0003 | `0003_workspace_state.sql` : crée `workspace_state` | `0003_workspace_state.sql` : crée la même table |
 | 0004 | `0004_room_project_blueprint_prefabs.sql` : `rooms.blueprint_id` + `rooms.prefabs_json` (projet complet par room, ADR-0013) | `0004_room_project_blueprint_prefabs.sql` : mêmes colonnes |
+| 0005 | `0005_purge_pseudo_workspace.sql` : purge du pseudo partagé de `workspace_state` (ADR-0021) | `0005_purge_pseudo_workspace.sql` : même purge |
 
 Correspondance des types : epoch ms `INTEGER` (SQLite) → `BIGINT` (PostgreSQL), `REAL` → `DOUBLE PRECISION`, `INTEGER PRIMARY KEY AUTOINCREMENT` → `BIGSERIAL`, `TEXT` inchangé. Toute évolution future ajoute la paire `NNNN` suivante dans les deux systèmes, jamais un seul.
 

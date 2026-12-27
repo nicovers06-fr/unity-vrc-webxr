@@ -2,7 +2,7 @@
 
 ![Logo de l'éditeur : cube low-poly surmonté d'un casque VR, trois avatars boule-à-2-yeux en orbite](/logo.png)
 
-Bienvenue ! Cet éditeur te permet de construire des **maps compatibles VRChat** directement dans ton navigateur, avec une interface calquée sur celle de l'éditeur **Unity** : menus File / Edit / Assets / GameObject / Component / Window / Help, Hierarchy à gauche, vue Scene au centre, Inspector à droite, Project et Console en bas.
+Bienvenue ! Cet éditeur te permet de construire des **maps compatibles VRChat** directement dans ton navigateur, avec une interface calquée sur celle de l'éditeur **Unity** : menus File / Edit / Assets / GameObject / Component / Window / Multi / IA / Help, Hierarchy à gauche, vue Scene au centre, Inspector à droite, Project et Console en bas.
 
 Tu peux éditer **seul**, ou **à plusieurs** dans une room protégée par un code, avec avatars et canal vocal. Tu peux aussi entrer **en VR** depuis un casque Quest, écrire des **scripts TypeScript convertis en Udon#** (ou de l'Udon# direct), piloter l'éditeur avec un **agent WebMCP**, puis **exporter ta map en zip Unity** pour la builder et la publier dans VRChat.
 
@@ -39,7 +39,7 @@ Tu peux éditer **seul**, ou **à plusieurs** dans une room protégée par un co
 
 ## Limites honnêtes, dès le départ
 
-- Ce n'est **pas tout Unity** : primitives, lumières, caméra, colliders, Rigidbody, prefabs et scripts Udon. Pas d'Animator, pas de terrain sculpté, pas de meshes importés, pas de textures.
+- Ce n'est **pas tout Unity** : primitives, lumières, caméra, colliders, Rigidbody, prefabs et scripts Udon. Pas d'éditeur Animator/Canvas dédié (ce sont des composants placeholders documentés), pas de terrain sculpté, pas de meshes importés, pas de textures. Sur **téléphone**, l'éditeur est en mode spectateur (vue 3D seule, aucun panneau, édition des autres visible) ; sur tablette et PC, interface complète et mêmes droits.
 - L'export n'est **pas un build VRChat prêt à publier** : le Build & Publish se fait obligatoirement dans Unity avec le SDK Worlds. Les composants VRChat sont exportés en placeholders documentés à brancher dans Unity (voir [Exporter vers VRChat](export-vrchat.md)).
 - Le multi est un **mesh P2P limité à 8 joueurs** ; sans serveur TURN, certains réseaux stricts (NAT) peuvent bloquer le vocal direct.
 - La VR exige un navigateur et un casque compatibles **WebXR immersive-vr**, en pleine page (voir [VR sur Quest](vr-quest.md)).

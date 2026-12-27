@@ -174,4 +174,6 @@ actions avant la réponse finale.
   arguments de confirmation sont tronqués (un zip base64 de
   `import_project_zip`, ADR-0016, n'est jamais affiché en entier).
 - Le registre d'outils de l'agent suit WebMCP : **67 outils** depuis
-  `import_project_zip` (ADR-0016).
+  `import_project_zip` (ADR-0016), **70 outils** depuis
+  `set_interaction`/`interact_object` (ADR-0019) et `get_room_link`
+  (ADR-0022) — addendum d'audit documentation, 2026-12-27.

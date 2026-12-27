@@ -2536,7 +2536,7 @@ export function App() {
     setPseudo, setPlayerColor, setRelayUrl, setBlueprintId, setPlatform,
     setCenterTab, setBottomTab, setShowHierarchy, setShowInspector, setShowBottom,
     setProjectFolder, setHierSearch, setLogs, setHelpOpen, setSettingsOpen,
-    setVrHelpOpen, openNewProject, openDocumentation, openVsCode, log,
+    setVrHelpOpen, openNewProject, openDocumentation, openVsCode, reopenWelcome, log,
     editor: () => editorRef.current,
     selfPeerId: () => networkRef.current?.peerId ?? null,
   };
@@ -3634,7 +3634,7 @@ export function App() {
           platform: { type: "string", enum: ["pc", "quest"], description: "Plateforme cible VRChat (onglet SDK)." },
           projectFolder: { type: "string", enum: ["Assets", "Scenes", "Materials", "Prefabs", "Scripts", "Packages", "VRChat SDK - Worlds", "SDK Prefabs"], description: "Dossier affiché dans Project (SDK Prefabs = Packages > VRChat SDK - Worlds > Prefabs, prefabs officiels du SDK)." },
           hierarchySearch: { type: "string", description: "Recherche dans la Hierarchy (chaîne vide pour effacer)." },
-          dialog: { type: "string", enum: ["none", "help", "settings", "vrHelp", "newProject", "documentation"], description: "Dialogue à ouvrir (none = fermer Aide/Preferences/aide VR ; documentation = Help > Documentation, ouvre /docs dans un nouvel onglet)." },
+          dialog: { type: "string", enum: ["none", "help", "settings", "vrHelp", "newProject", "documentation", "startup"], description: "Dialogue à ouvrir (none = fermer Aide/Preferences/aide VR ; documentation = Help > Documentation, ouvre /docs dans un nouvel onglet ; startup = Window > Popup de démarrage, créer/rejoindre une room, hors room uniquement comme le menu)." },
         }),
         execute: (args) => {
           const a = A();
@@ -3642,7 +3642,7 @@ export function App() {
           const bottomTab = asEnum(args, "bottomTab", ["project", "console", "vrcsdk", "room", "scripts"] as const);
           const platform = asEnum(args, "platform", ["pc", "quest"] as const);
           const projectFolder = asEnum(args, "projectFolder", ["Assets", "Scenes", "Materials", "Prefabs", "Scripts", "Packages", "VRChat SDK - Worlds", "SDK Prefabs"] as const);
-          const dialog = asEnum(args, "dialog", ["none", "help", "settings", "vrHelp", "newProject", "documentation"] as const);
+          const dialog = asEnum(args, "dialog", ["none", "help", "settings", "vrHelp", "newProject", "documentation", "startup"] as const);
           const aiEnabledArg = asBool(args, "aiEnabled");
           const aiPanelArg = asBool(args, "aiPanel");
           const dockTab = asEnum(args, "dockTab", ["hierarchy", "scene", "game", "inspector", "ai", "project", "console", "vrcsdk", "room", "scripts"] as const);
@@ -3689,6 +3689,10 @@ export function App() {
           else if (dialog === "vrHelp") a.setVrHelpOpen(true);
           else if (dialog === "newProject") a.openNewProject();
           else if (dialog === "documentation") a.openDocumentation();
+          else if (dialog === "startup") {
+            if (a.roomCode) throw new Error("Popup de démarrage indisponible en room (comme Window > Popup de démarrage, grisé) : quitte la room d'abord avec leave_room.");
+            a.reopenWelcome();
+          }
           else if (dialog === "none") { a.setHelpOpen(false); a.setSettingsOpen(false); a.setVrHelpOpen(false); }
           return toolOk({
             view: {

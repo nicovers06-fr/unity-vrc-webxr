@@ -78,7 +78,7 @@ Déplace par exemple Scripts ou Project dans la zone de droite (étroite) : le c
 
 ### GameObject
 
-Créer des objets : **Create Empty** (Ctrl+Shift+N), **3D Object** (Cube, Sphere, Capsule, Cylinder, Plane, Quad), **Light** (Directional, Point, Spot), **Camera**, et **VRChat** (Spawn Point + Scene Descriptor, Mirror, Video Player / ProTV, Portal Marker, Avatar Pedestal, Chair). L'objet créé devient la sélection.
+Créer des objets : **Create Empty** (Ctrl+Shift+N), **3D Object** (Cube, Sphere, Capsule, Cylinder, Plane, Quad), **Light** (Directional, Point, Spot), **Camera**, et **VRChat (prêts à poser)** : les **42 objets** du catalogue en 7 groupes (Essentiels VRChat, Interaction, Téléportation & zones, Écrans & panneaux, Mobilier, Architecture, UI Canvas World Space — spawn, miroir, vidéo, bouton interactif, porte, pickup, téléporteurs, zones, écrans, canapé, lit, escalier, Canvas et ses éléments…). L'objet créé devient la sélection. Détail dans [Objets et composants VRChat](objets-composants.md).
 
 ### Component
 

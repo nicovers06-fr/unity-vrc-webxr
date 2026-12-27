@@ -26,7 +26,7 @@ flowchart TD
 
 Ordre imposé : tests (vrai PostgreSQL) → `.env` depuis les secrets → build + bundle → migration → déploiement SCP → restart API. Déclenchement : push sur `main` + manuel ; déploiement verrouillé sur `main`.
 
-## 2. Secrets (exactement 7, aucun doublon)
+## 2. Secrets (7 obligatoires + 1 optionnel, aucun doublon)
 
 | Secret | Usage |
 | --- | --- |
@@ -37,12 +37,13 @@ Ordre imposé : tests (vrai PostgreSQL) → `.env` depuis les secrets → build 
 | `ALWAYSDATA_TARGET` | Dossier de destination du bundle |
 | `ALWAYSDATA_API_TOKEN` | Token API alwaysdata (profil, 2FA requis) pour le restart |
 | `ALWAYSDATA_SITE_ID` | ID numérique du site Node.js |
+| `GEMINI_API_KEY` *(optionnel)* | Clé Gemini du repli de l'agent IA (ADR-0015), écrite dans le `.env` déployé ; absente = repli désactivé proprement |
 
-Pas de secret PORT/HOST (fixes dans le `.env`, priorité aux valeurs alwaysdata à l'exécution), pas de secret de port SSH (22 en dur).
+Pas de secret PORT/HOST (fixes dans le `.env`, priorité aux valeurs alwaysdata à l'exécution), pas de secret de port SSH (22 en dur). Le `.env` généré contient donc `PORT`/`HOST` fixes, `DATABASE_URL` et `GEMINI_API_KEY` (vide si le secret optionnel est absent).
 
 ## 3. Bundle déployé (`scripts/bundle.mjs`)
 
-Contenu : `client/dist/`, `server/standalone.mjs`, `server/docs.mjs`, `docs/utilisateur/` (documentation publique `/docs`), `server/migrate.mjs`, `server/postgres/migrations/`, `server/websocket-relay/{relay,server}.mjs`, `package.json` minimal (seule dépendance runtime `pg`, Node ≥ 18), `.env` généré (permissions 600, présent uniquement dans le bundle, jamais commité).
+Contenu : `client/dist/` (front + logo/icônes/Open Graph), `server/standalone.mjs`, `server/docs.mjs`, `server/ai-proxy.mjs` (proxy Gemini, ADR-0015), `docs/utilisateur/` (documentation publique `/docs`), `vscode/index.html` + `vscode/udon.d.ts` + `vscode/UdonSharp.cs` (clone VS Code `/vscode` et définitions Udon#, ADR-0014/0018 ; son README n'est pas copié), `server/migrate.mjs`, `server/postgres/migrations/`, `server/websocket-relay/{relay,server}.mjs`, `package.json` minimal (seule dépendance runtime `pg`, Node ≥ 18), `.env` généré (permissions 600, présent uniquement dans le bundle, jamais commité).
 
 Garde-fous d'assemblage : fichiers requis présents (dont `docs/utilisateur/index.md`), au moins une migration PostgreSQL, `.env` contenant PORT/HOST/DATABASE_URL non vides, dossier de sortie = sous-dossier dédié, et **refus si `docs/specs`, `docs/adr`, `specs` ou `adr` se retrouvent dans le bundle** (specs/ADR internes au repo, jamais déployés). Installation production : `npm --prefix bundle install --omit=dev --ignore-scripts --no-bin-links`. Commande alwaysdata : `node server/standalone.mjs`, répertoire de travail = cible, Node 22.
 
@@ -58,3 +59,4 @@ Après SCP, job dédié : `POST https://api.alwaysdata.com/v1/site/{ALWAYSDATA_S
 - SCP ne redémarre pas Node : d'où le job restart API (ADR-0008).
 - `DATABASE_URL` de production doit accepter les connexions depuis les runners GitHub pour la migration CI.
 - Espace Muse et repo public sont synchronisés à chaque demande (règle du propriétaire) : l'export repo exclut les données locales, secrets et artefacts d'audit (`.gitignore`), et le `package.json` du repo ne contient que des paquets publics (ADR-0006).
+- La CI ne lance pas les tests client `client/test-*.ts` ni `server/test-ai-proxy.mjs` : ils sont exécutés localement avant export (bun) ; la CI couvre typecheck client, relais, build front, migration et test standalone bout en bout (qui inclut les régressions du proxy IA contre un faux upstream).

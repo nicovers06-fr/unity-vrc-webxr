@@ -14,7 +14,7 @@ Ouvre l'onglet **VRChat SDK** (panneau du bas, ou Window > VRChat SDK) :
 
 ### Erreurs bloquantes
 
-- **Aucun Spawn Point** : les joueurs n'ont nulle part où apparaître. Ajoute **GameObject > VRChat > Spawn Point + VRC Scene Descriptor**.
+- **Aucun Spawn Point** : les joueurs n'ont nulle part où apparaître. Ajoute **GameObject > VRChat (prêts à poser) > Essentiels VRChat > Spawn Point + VRC Scene Descriptor**.
 - **Aucun VRC Scene Descriptor** : VRChat refusera le build. Le spawn prêt à poser l'inclut déjà ; sinon Component > VRChat SDK Worlds > VRC Scene Descriptor.
 - **Script attaché introuvable** : un objet référence un script supprimé. Détache-le ou rattache un script existant.
 - **Erreurs de scripts** : chaque erreur TypeScript/Udon# est listée avec fichier et ligne. Voir [Scripts](scripts.md).
