@@ -41,7 +41,7 @@ Les identifiants et le mot de passe **TURN ne transitent jamais par WebMCP**, ni
 
 | Outil | Rôle |
 | --- | --- |
-| `create_object` | Créer Empty, primitives, lumières, caméra, objets VRChat |
+| `create_object` | Créer Empty, primitives, lumières, caméra et les 42 objets VRChat prêts à poser (`kind` énumère tout le catalogue) |
 | `delete_object` | Supprimer un objet et ses enfants — **consequential** |
 | `duplicate_object` | Dupliquer un objet et son sous-arbre |
 | `rename_object` | Renommer |
@@ -71,7 +71,7 @@ Les identifiants et le mot de passe **TURN ne transitent jamais par WebMCP**, ni
 | `set_rigidbody` | Activation, masse, gravité, kinematic |
 | `set_light` | Couleur, intensité, portée, angle |
 | `set_camera_fov` | Champ de vision d'une caméra |
-| `set_vrc_component` | Activer/régler un composant VRChat SDK Worlds |
+| `set_vrc_component` | Activer/régler un des 42 composants du catalogue sur un objet (`component` + `settings` : poolSize, tags, texte, pull…) |
 
 ### Projet et scène
 

@@ -38,7 +38,7 @@ Créer des objets : **Create Empty** (Ctrl+Shift+N), **3D Object** (Cube, Sphere
 
 ### Component
 
-Ajouter des composants à l'objet sélectionné : **Physics** (Box / Sphere / Capsule Collider, Rigidbody), **Mesh** (Mesh Renderer), **VRChat SDK Worlds** (Scene Descriptor, Object Sync, Pickup, Station, Mirror Reflection, Video Player / ProTV, Portal Marker, Audio Source, Spatial Audio Source, Avatar Pedestal, UI Shape, Udon Behaviour).
+Ajouter des composants à l'objet sélectionné : **Physics** (Box / Sphere / Capsule Collider, Rigidbody), **Mesh** (Mesh Renderer), **VRChat SDK Worlds** (20 composants : Scene Descriptor, Object Sync, Pickup, Station, Mirror, Video, Portal, Audio, Spatial Audio, Pedestal, UI Shape, Udon, Object Pool, Player Object, Enable Persistence, Url Input Field, Placement Zone, Billboard, Velocity Tracker, Camera Dolly), **Dynamics** (Phys Bone, Phys Bone Collider, Phys Bone Root, Contact Sender/Receiver, Constraint), **UI** (Canvas, Canvas Scaler, Graphic Raycaster, Button, Toggle, Slider, Input Field, Text, Image, Layout Group, Content Size Fitter, Scroll Rect, Dropdown, TextMesh Pro), **Unity** (Animator, Particle System). Le bouton **Add Component** de l'Inspector offre la même liste avec recherche.
 
 ### Window
 
@@ -88,7 +88,7 @@ Quand un objet est sélectionné, l'Inspector affiche ses composants en sections
 - **Rigidbody** : Mass (kg), Use Gravity, Is Kinematic.
 - **Light** : couleur, Intensity, Range (Point/Spot), Spot Angle (Spot).
 - **Camera** : Field of View (degrés).
-- **Composants VRChat** présents sur l'objet : par exemple VRC Scene Descriptor (Capacity, Respawn Y), VRC Pickup (Proximity, Orientation), Udon Behaviour (script attaché). Voir [Objets et composants VRChat](objets-composants.md).
+- **Composants** présents sur l'objet, chacun avec ses réglages : par exemple VRC Scene Descriptor (Capacity, Respawn Y), VRC Pickup (Proximity, Orientation), VRC Object Pool (Pool Size), VRC Phys Bone (Pull, Spring, Gravity…), TextMesh Pro (Text, Font Size), Udon Behaviour (script attaché). Voir [Objets et composants VRChat](objets-composants.md).
 - **Add Component** en bas : ajouter Physics, Mesh ou un composant VRChat SDK Worlds, comme le menu Component.
 
 Les champs numériques acceptent la virgule décimale (`1,5`) et se valident avec Entrée ou en quittant le champ.

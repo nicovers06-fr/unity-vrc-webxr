@@ -35,16 +35,39 @@ classDiagram
     class VrcComponents {
         +SceneDescriptor sceneDescriptor — enabled, capacity, respawnHeight
         +Pickup pickup — enabled, proximity, orientation
-        +boolean objectSync
-        +boolean station
-        +boolean mirror
-        +boolean videoPlayer
-        +boolean portalMarker
-        +boolean audioSource
-        +boolean spatialAudio
-        +boolean avatarPedestal
-        +boolean uiShape
-        +boolean udonBehaviour
+        +boolean objectSync, station, mirror, videoPlayer, portalMarker
+        +boolean audioSource, spatialAudio, avatarPedestal, uiShape, udonBehaviour
+        +ObjectPool objectPool — enabled, poolSize
+        +boolean playerObject, enablePersistence, urlInputField
+        +PlacementZone placementZone — enabled, 4 permissions
+        +Billboard billboard — enabled, facing, allowTilt, smoothing
+        +boolean velocityTracker, cameraDolly
+        +PhysBone physBone — enabled, pull, spring, gravity, allowGrabbing, allowCollision
+        +PhysBoneCollider physBoneCollider — enabled, shape, radius, height
+        +boolean physBoneRoot
+        +Contact contactSender, contactReceiver — enabled, shape, radius, tags
+        +Constraint constraint — enabled, type, weight
+        +boolean canvas
+        +TextMeshPro textMeshPro — enabled, text, fontSize
+        +Animator animator — enabled, controller
+        +ParticleSystem particleSystem — enabled, rate, maxParticles
+        +CanvasScaler canvasScaler — enabled, uiScaleMode, scaleFactor, referenceWidth/Height
+        +boolean graphicRaycaster
+        +UiButton uiButton — enabled, text, interactable, normalColor
+        +UiToggle uiToggle — enabled, label, isOn, interactable
+        +UiSlider uiSlider — enabled, minValue, maxValue, value, wholeNumbers, interactable
+        +UiInputField uiInputField — enabled, placeholder, text, characterLimit, interactable
+        +UiText uiText — enabled, text, fontSize, alignment, color
+        +UiImage uiImage — enabled, color, preserveAspect, raycastTarget
+        +LayoutGroup layoutGroup — enabled, type, spacing, padding
+        +ContentSizeFitter contentSizeFitter — enabled, horizontalFit, verticalFit
+        +ScrollRect scrollRect — enabled, horizontal, vertical, movementType, scrollSensitivity
+        +UiDropdown uiDropdown — enabled, options, value, interactable
+    }
+    class VrcComponentCatalog {
+        +42 entrées — clé, label, groupe, description
+        +fields — réglages typés de l Inspector
+        +exportName, exportNote — placeholder à brancher
     }
     class VrcDoc {
         +string name — nom du composant SDK à brancher
@@ -57,7 +80,8 @@ classDiagram
         +string m_Script — fileID 11500000, guid zéro ou GUID du script, type 3
         +string commentaire — PLACEHOLDER VRChat, nom et champs reportés
     }
-    VrcComponents "1" --> "0..12" VrcDoc : un par composant actif
+    VrcComponents "1" --> "0..42" VrcDoc : un par composant actif
+    VrcComponentCatalog --> VrcDoc : pilote menus, Inspector, export, WebMCP
     VrcDoc "1" --> "1" MonoBehaviourPlaceholder : rendu YAML
     note for VrcDoc "scriptGuid présent seulement pour UdonBehaviour avec script attaché : GUID dérivé du .cs exporté, voir ADR-0010. Sinon GUID zéro, script manquant visible dans Unity."
 ```
@@ -80,7 +104,7 @@ Correspondance composant → placeholder → données reportées dans `fields` :
 | `udonBehaviour` + `scriptId` | `UdonBehaviour — script <ClassName>.cs (…)` | chemin du script, GUID réel du `.meta`, génération du programme par le SDK |
 | `udonBehaviour` sans script | `UdonBehaviour (placeholder)` | aucun C# arbitraire, attacher un script ou créer le programme dans Unity |
 
-Seuls `sceneDescriptor` et `pickup` portent des réglages numériques dans le modèle ; les autres composants sont des booléens, leurs réglages fins (World ID, Avatar ID, mobilité…) restant côté Unity, nommés dans `fields` pour ne pas être oubliés.
+Depuis l'élargissement du catalogue (42 prêts à poser, 42 composants), la correspondance n'est plus codée en dur : `VRC_COMPONENT_CATALOG` (`model.ts`) est la source unique — menus Component/Add Component (avec recherche), sections Inspector génériques, placeholders d'export et énumération WebMCP `set_vrc_component` en dérivent. Chaque composant à réglages (objectPool, placementZone, billboard, physBone, physBoneCollider, contacts, constraint, textMeshPro, animator, particleSystem, en plus de sceneDescriptor/pickup) reporte ses champs dans le placeholder ; les réglages sans équivalent éditeur (World ID, Avatar ID, sources de constraint, mobilité de station…) restent côté Unity, nommés dans la consigne. Noms vérifiés dans la documentation SDK Worlds (Scene Components, Common Components, PlayerObject, External URLs) ; écartés explicites car non-composants : `VRCImageDownloader`/`VRCStringDownloader`, `VRCGraphics`, `VRCJSON` (classes d'API Udon), VRC Animator Play Audio/Layer Control/Tracking Control/Locomotion Control (state behaviours d'avatar), Network ID (attribué par l'utilitaire SDK). Rétrocompatibilité : `normalizeVrc` fusionne les défauts des nouveaux champs dans les anciens projets/rooms/prefabs. Test : `client/test-catalog.ts` (création des 42 prêts à poser, 42 composants sur un cube, placeholders + réglages reportés, validations, ancien JSON).
 
 ## Conséquences
 

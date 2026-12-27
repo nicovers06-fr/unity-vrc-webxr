@@ -24,7 +24,7 @@ Tu peux éditer **seul**, ou **à plusieurs** dans une room protégée par un co
 ## Ce que l'éditeur sait faire, en résumé
 
 - **Édition façon Unity** : Hierarchy avec recherche et menu contextuel, Inspector complet (Transform, matériau, colliders, Rigidbody, lumières, caméra), gizmo déplacer / tourner / redimensionner, snap to grid, undo / redo, duplication, Play / Pause / Step avec physique simple (gravité des Rigidbody) et avatar au spawn.
-- **Objets VRChat prêts à poser** : Spawn Point + VRC Scene Descriptor, Mirror, Video Player / ProTV, Portal Marker, Avatar Pedestal, Chair (VRC Station), plus les composants du SDK Worlds à ajouter sur n'importe quel objet (Object Sync, Pickup, Audio Source, Spatial Audio, UI Shape, Udon Behaviour…).
+- **42 objets VRChat prêts à poser** (spawn, miroir, vidéo, portail, bouton, porte, téléporteurs, zones, écrans, panneaux, canapé, lit, escalier, mur, sol, Canvas UI et ses éléments…), plus **42 composants** à ajouter sur n'importe quel objet (SDK Worlds, Dynamics PhysBones/Contacts/Constraints, UI Canvas/Button/Toggle/Slider/Input Field/Dropdown…, Unity Animator/Particle System).
 - **Validations et budgets VRChat en continu** : spawn et Scene Descriptor manquants, colliders oubliés, pickups incomplets, triangles et matériaux estimés, rangs de performance PC et Quest.
 - **Multi-joueurs P2P** : rooms protégées par code (`MAP-XXXX-XXXX`), 8 joueurs maximum en mesh WebRTC, avatars « boule à 2 yeux » avec pseudo en nametag, **1 projet par room** synchronisé en quasi temps réel entre participants (ton projet solo n'est jamais synchronisé ni écrasé), vocal client-à-client.
 - **VR WebXR** : session immersive sur Quest, rayons de pointage des deux manettes, sélection à la gâchette, saisie au grip, déplacement aux sticks.

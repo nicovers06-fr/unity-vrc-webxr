@@ -105,7 +105,7 @@ classDiagram
     VrcComponents "1" *-- "1" SceneDescriptor : sceneDescriptor
     VrcComponents "1" *-- "1" Pickup : pickup
     Prefab "1" *-- "1" GameObjectData : data
-    note for GameObjectData "Kind : empty, cube, sphere, capsule, cylinder, plane, quad, dirLight, pointLight, spotLight, camera, spawn, mirror, video, portal, pedestal, chair. Vec3 = [number, number, number]."
+    note for GameObjectData "Kind (53) : base Unity empty, cube, sphere, capsule, cylinder, plane, quad, dirLight, pointLight, spotLight, camera + 42 prêts à poser VRChat (READY_TO_PLACE_GROUPS : spawn, mirror, video, portal, pedestal, chair, interactButton, door, teleportPad, teleportDestination, respawnZone, launchPad, movingPlatform, pickupProp, objectPoolSpawner, textPanel, billboardSign, imageFrame, urlInputPanel, bigVideoScreen, audioZone, placementZoneBox, sofa, bed, table, stairs, wall, floor, ceiling, ramp, barrier, decorativeLight, uiCanvas, uiPanel, uiButton, uiToggle, uiSlider, uiInputField, uiText, uiImage, uiScrollView, uiDropdown). Vec3 = [number, number, number]."
 ```
 
 Choix portés par cette structure :

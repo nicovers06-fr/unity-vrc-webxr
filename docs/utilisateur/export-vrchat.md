@@ -46,7 +46,7 @@ Clique sur **Builder pour VRChat** (barre d'outils, menu File, ou boutons de l'o
 
 ### Les placeholders VRChat, en toute honnêteté
 
-Les composants VRChat (Scene Descriptor, Object Sync, Pickup, Station, Mirror, Video Player, Portal, Pedestal, Audio, UI Shape, Udon Behaviour sans script) ne peuvent pas être générés hors du SDK : à l'export, chacun devient un **MonoBehaviour placeholder documenté** à l'emplacement exact, avec tes réglages écrits en commentaires (capacity, respawn height, proximity, orientation…). Dans Unity, tu remplaces chaque placeholder par le vrai composant du SDK du même nom, puis tu reportes les champs.
+Les 42 composants du catalogue (VRChat SDK Worlds, Dynamics PhysBones/Contacts/Constraints, Unity Canvas/TextMeshPro/Animator/Particle System) ne peuvent pas être générés hors du SDK/Unity : à l'export, chacun devient un **MonoBehaviour placeholder documenté** à l'emplacement exact, avec **tous tes réglages** écrits en commentaires (capacity, proximity, poolSize, tags de contact, texte TextMeshPro, pull/spring…). Dans Unity, tu remplaces chaque placeholder par le vrai composant du même nom, puis tu reportes les champs. Les objets prêts à poser composites (escalier, canapé, table…) s'exportent en primitive simple à leurs dimensions.
 
 Exception : un Udon Behaviour **avec script attaché** référence le vrai `.cs` exporté (GUID de son `.meta`) ; le SDK génère le programme UdonSharp depuis ce fichier.
 

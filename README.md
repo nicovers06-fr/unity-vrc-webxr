@@ -61,10 +61,19 @@ Version de référence, celle supportée par VRChat via le Creator Companion
   Sélection et historique undo/redo réinitialisés, Blueprint ID du contexte
   effacé, prefabs du projet conservés. Le nom du projet nomme la scène et
   l'export VRChat (`.unity`, zip).
-- **Édition de scène** : GameObjects (primitives, lumières, caméra, spawn,
-  miroir, écran vidéo, portail, piédestal d'avatar, chaise…), Transform,
-  matériaux (couleur, roughness, metalness), colliders, Rigidbody, tags et
-  layers VRChat par défaut, prefabs, undo/redo, Play/Pause/Step.
+- **Édition de scène** : GameObjects (primitives, lumières, caméra) et
+  **42 objets VRChat prêts à poser** en 7 groupes (menu GameObject > VRChat :
+  Essentiels — spawn, miroir, vidéo, portail, piédestal, chaise ; Interaction
+  — bouton Interact, porte, pickup, object pool spawner, plateforme mobile,
+  launch pad ; Téléportation & zones — teleport pad/destination, respawn,
+  audio, placement zone ; Écrans & panneaux — grand écran, panneau texte,
+  billboard, cadre image, panneau URL ; Mobilier — canapé, lit, table,
+  lumière décorative ; Architecture — mur, sol, plafond, escalier, rampe,
+  barrière ; **UI Canvas World Space** — Canvas, panneau/menu, bouton,
+  toggle, slider, input field, texte, image, scroll view, dropdown, créés
+  sous un Canvas + VRC UI Shape comme Unity), Transform, matériaux
+  (couleur, roughness, metalness), colliders, Rigidbody, tags et layers
+  VRChat par défaut, prefabs, undo/redo, Play/Pause/Step.
 - **Caméra créateur sans molette obligatoire** : Alt + glisser gauche pour
   orbiter, Alt + glisser droit / boutons +/− / touches +/− pour zoomer,
   outil Main (Q) + glisser pour le pan, clic droit maintenu + WASD/QE pour
@@ -72,10 +81,23 @@ Version de référence, celle supportée par VRChat via le Creator Companion
   actifs pour ceux qui en ont.
 - **Raccourcis Unity** : Q/W/E/R (outils), Ctrl+D (dupliquer), Ctrl+Z/Y,
   Ctrl+S, F (cadrer), Suppr…
-- **Composants VRChat** : Scene Descriptor, Object Sync, Pickup, Station,
-  Mirror, Portal Marker, Video Player (ProTV), Avatar Pedestal, Audio /
-  Spatial Audio, UI Shape, UdonBehaviour (script attaché ou placeholder
-  documenté).
+- **42 composants sur tout objet** (menu Component / Add Component avec
+  recherche, sections Inspector avec réglages) : **20 VRChat SDK Worlds**
+  (Scene Descriptor, Object Sync, Pickup, Station, Mirror, Portal Marker,
+  Video Player/ProTV, Avatar Pedestal, Audio / Spatial Audio, UI Shape,
+  UdonBehaviour, Object Pool, Player Object, Enable Persistence, Url Input
+  Field, Placement Zone, Billboard, Velocity Tracker, Camera Dolly),
+  **6 Dynamics** (Phys Bone, Phys Bone Collider, Phys Bone Root, Contact
+  Sender/Receiver, Constraint), **14 UI** (Canvas, Canvas Scaler, Graphic
+  Raycaster, Button, Toggle, Slider, Input Field, Text, Image, Layout
+  Group, Content Size Fitter, Scroll Rect, Dropdown, TextMesh Pro) et
+  **2 Unity** allowlistés en world (Animator, Particle System). À l'export,
+  chacun devient un placeholder documenté avec tous ses réglages en
+  commentaires. **Écartés** car ce ne sont pas des composants à poser :
+  `VRCImageDownloader`/`VRCStringDownloader`, `VRCGraphics`, `VRCJSON`
+  (classes d'API Udon), VRC Animator Play Audio / Layer / Tracking /
+  Locomotion Control (*state behaviours* d'avatar), Network ID (utilitaire
+  SDK).
 - **Scripts TypeScript → Udon# et Udon# direct** : onglet Scripts du panneau
   du bas (éditeur avec numéros de ligne, erreurs en français avec ligne,
   aperçu du C# généré). Un script `.ts` est converti en UdonSharp `.cs` à
@@ -192,7 +214,7 @@ Edit > Preferences. Les objets se référencent par id ou nom exact
 
 ### Objets
 
-- `create_object` — Crée un GameObject comme le menu GameObject : Empty, primitives 3D (cube, sphere, capsule, cylinder, plane, quad), lumières (dirLight, pointLight, spotLight), camera, et objets VRChat (spawn + Scene Descriptor, mirror, video ProTV, portal, pedestal, chair Station). L'objet créé devient la sélection.
+- `create_object` — Crée un GameObject comme le menu GameObject : Empty, primitives 3D (cube, sphere, capsule, cylinder, plane, quad), lumières (dirLight, pointLight, spotLight), camera, et les **42 objets VRChat prêts à poser** (`kind` énumère tout le catalogue : spawn, mirror, video, portal, pedestal, chair, interactButton, door, pickupProp, objectPoolSpawner, movingPlatform, launchPad, teleportPad, teleportDestination, respawnZone, audioZone, placementZoneBox, bigVideoScreen, textPanel, billboardSign, imageFrame, urlInputPanel, sofa, bed, table, decorativeLight, wall, floor, ceiling, stairs, ramp, barrier, uiCanvas, uiPanel, uiButton, uiToggle, uiSlider, uiInputField, uiText, uiImage, uiScrollView, uiDropdown ; les éléments UI naissent sous un Canvas World Space + VRC UI Shape). L'objet créé devient la sélection.
 - `delete_object` (`consequential`) — Supprime un GameObject et tous ses enfants (comme Suppr dans la Hierarchy). Annulable par undo.
 - `duplicate_object` — Duplique un GameObject et son sous-arbre (comme Ctrl+D), décalé de +0,6 m en X sauf si une position est fournie. La copie devient la sélection.
 - `rename_object` — Renomme un GameObject (comme F2 dans la Hierarchy ou le champ nom de l'Inspector).
@@ -218,7 +240,7 @@ Edit > Preferences. Les objets se référencent par id ou nom exact
 - `set_rigidbody` — Règle le Rigidbody d'un objet (Component > Physics / Inspector) : activation, masse (kg), gravité, kinematic. La physique simplifiée du Play l'utilise.
 - `set_light` — Règle une lumière (Inspector Light) : couleur #rrggbb, intensité, portée (Point/Spot), angle du cône (Spot).
 - `set_camera_fov` — Règle le champ de vision (Field of View, degrés) d'un objet Camera.
-- `set_vrc_component` — Active/désactive un composant VRChat SDK Worlds sur un objet (menu Component > VRChat SDK Worlds / Add Component) et règle ses champs d'Inspector : sceneDescriptor (capacity, respawnHeight), objectSync, pickup (proximity, orientation Any/Grip/Gun), station, mirror (bascule aussi le layer MirrorReflection à l'activation, comme le menu), videoPlayer (ProTV), portalMarker, audioSource, spatialAudio, avatarPedestal, uiShape, udonBehaviour (placeholder).
+- `set_vrc_component` — Active/désactive un des **42 composants du catalogue** sur un objet (menu Component / Add Component) et règle ses champs d'Inspector via `settings` validés : SDK Worlds (sceneDescriptor capacity/respawnHeight, objectSync, pickup proximity/orientation, station, mirror — bascule aussi le layer MirrorReflection, videoPlayer, portalMarker, audioSource, spatialAudio, avatarPedestal, uiShape, udonBehaviour, objectPool poolSize, playerObject, enablePersistence, urlInputField, placementZone, billboard, velocityTracker, cameraDolly), Dynamics (physBone pull/spring…, physBoneCollider, physBoneRoot, contactSender/Receiver tags, constraint), UI (canvas, canvasScaler, graphicRaycaster, uiButton, uiToggle, uiSlider, uiInputField, uiText, uiImage, layoutGroup, contentSizeFitter, scrollRect, uiDropdown, textMeshPro) et Unity (animator, particleSystem).
 
 ### Projet et scène
 
