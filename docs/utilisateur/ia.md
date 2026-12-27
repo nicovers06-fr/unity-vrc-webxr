@@ -14,7 +14,7 @@ L'éditeur embarque un **agent IA** que tu actives ou désactives depuis le menu
 ## Quelle IA répond ? D'abord celle de Chrome, sinon Gemini
 
 1. **Priorité : l'IA locale de Chrome** (API `LanguageModel`, modèle Gemini Nano intégré au navigateur). Si elle est disponible, tout se passe sur ta machine, en streaming. Au **premier appel**, Chrome télécharge le modèle : la progression s'affiche dans le panneau, une seule fois.
-2. **Si l'IA locale est indisponible**, le panneau t'explique **simplement pourquoi** (navigateur qui n'est pas Chrome, version trop ancienne, machine pas assez puissante ou pas assez de place disque, page non sécurisée…) puis bascule automatiquement sur **Gemini**, via le serveur de l'éditeur, toujours en streaming. Le serveur commence **directement** sur `gemini-4-helium`, avec `gemini-3.5-flash-lite` en backup si helium échoue. Et si un modèle n'envoie **aucun morceau de réponse au bout de 10 secondes**, sa connexion est coupée et le serveur passe automatiquement au backup, sans que tu aies à relancer ta demande ; une fois le premier morceau reçu, la réponse n'est plus coupée sur ce critère, même si la suite prend son temps.
+2. **Si l'IA locale est indisponible**, le panneau t'explique **simplement pourquoi** (navigateur qui n'est pas Chrome, version trop ancienne, machine pas assez puissante ou pas assez de place disque, page non sécurisée…) — **une seule fois, au début de la conversation**, jamais répété à chaque message. Si la situation change en cours de conversation (l'IA locale devient disponible, ou cesse de l'être), un **court avis** suffit et s'affiche dans le bloc Réflexion. La bascule sur **Gemini**, via le serveur de l'éditeur, reste automatique et en streaming. Le serveur commence **directement** sur `gemini-4-helium`, avec `gemini-3.5-flash-lite` en backup si helium échoue. Et si un modèle n'envoie **aucun morceau de réponse au bout de 10 secondes**, sa connexion est coupée et le serveur passe automatiquement au backup, sans que tu aies à relancer ta demande ; une fois le premier morceau reçu, la réponse n'est plus coupée sur ce critère, même si la suite prend son temps.
 
 Le badge en haut du panneau indique en permanence quelle IA répond.
 
@@ -29,4 +29,13 @@ Deux limites honnêtes :
 
 ## Ce que l'agent peut faire
 
-Il connaît l'état de ta scène (objets, sélection, scripts, contexte solo ou room) et dispose des **66 outils de l'éditeur** (les mêmes que [WebMCP](webmcp.md)) : créer, déplacer, colorer, dupliquer, attacher des scripts, valider pour VRChat, changer la disposition des panneaux… Chaque action exécutée s'affiche dans le panneau avec son résultat ; les erreurs sont en français simple, avec le détail brut dépliable et copiable.
+Il connaît l'état de ta scène (objets, sélection, scripts, contexte solo ou room) et dispose des **67 outils de l'éditeur** (les mêmes que [WebMCP](webmcp.md)) : créer, déplacer, colorer, dupliquer, attacher des scripts, ouvrir un projet zip, valider pour VRChat, changer la disposition des panneaux… Les erreurs sont en français simple, avec le détail brut dépliable et copiable.
+
+## Le bloc Réflexion
+
+Tout ce que l'agent fait **avant sa réponse finale** — statuts (quelle IA répond, bascule de modèle), appels d'outils et leurs résultats, étapes intermédiaires, courts avis — est regroupé dans un bloc **Réflexion** dépliable, au-dessus de la réponse :
+
+- **Pendant que l'agent travaille**, le bloc est **déplié par défaut** : tu vois les actions en direct, outil par outil.
+- **Une fois la réponse finale arrivée**, le bloc se **replie par défaut** pour laisser la conversation lisible ; la réponse finale, elle, reste toujours visible hors du bloc.
+- Tu peux **déplier/replier manuellement** le bloc à tout moment en cliquant sur son en-tête (le nombre d'étapes y est indiqué). Le détail brut de chaque action reste dépliable et copiable à l'intérieur.
+- La **confirmation d'action sensible** reste affichée hors du bloc, bien visible, tant que tu n'as pas répondu.

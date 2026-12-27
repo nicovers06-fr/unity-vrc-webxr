@@ -26,6 +26,25 @@ Ce que fait la création, en toute transparence :
 
 > Pour garder le travail actuel avant de créer un nouveau projet, annule et exporte-le d'abord : **File > Save As…** (JSON) ou **Builder pour VRChat** (zip).
 
+## Ouvrir un projet existant : File > Open Project… (.zip)
+
+Tu peux **ouvrir un projet VRChat/Unity sous forme de zip** : il est décompressé dans ton navigateur et importé comme **projet courant**.
+
+1. Menu **File > Open Project… (.zip VRChat/Unity)** (aussi dans **Assets**), puis choisis le fichier `.zip` du projet.
+2. Un dialogue résume ce qui a été lu — nom du projet, scène, nombre d'objets, scripts (et combien sont attachés), prefabs, Blueprint ID, avertissements éventuels — et ce qui va arriver à ton projet actuel. **Rien n'est remplacé tant que tu n'as pas cliqué sur « Ouvrir le projet »** ; Annuler laisse tout intact.
+3. Si le zip contient **plusieurs scènes**, le dialogue te laisse **choisir celle à ouvrir** (la première de `Assets/Scenes` est proposée par défaut).
+
+Ce qui est reconnu dans le zip :
+
+- **Notre propre export** (Builder pour VRChat) : réouverture en **round-trip exact** — même scène, mêmes scripts attachés, même Blueprint ID, mêmes prefabs. Exporter puis rouvrir redonne le même projet.
+- **Un zip de projet Unity/VRChat générique** : scène `Assets/Scenes/*.unity` en **YAML texte** (Force Text ; un `.unity` binaire est refusé avec explication), scripts `Assets/**/*.cs` (Udon#) et `*.ts` — **retrouvés attachés** à leurs objets via les GUID des `.meta` —, matériaux `.mat` (couleur, roughness, metalness), prefabs `.prefab` (objet racine), `ProjectSettings` (nom du projet, version Unity), et le **Blueprint ID** s'il est présent dans la scène, le descriptor ou les réglages.
+- Les **assets binaires** (textures, meshes FBX, audio, animations…) ne sont pas importés — l'éditeur travaille en primitives — mais ils sont **comptés et signalés** dans le dialogue, jamais perdus en silence : réimporte-les dans Unity au moment du Build & Publish.
+- Garde-fous : zip de 100 Mio maximum, 5 000 fichiers, chemins dangereux refusés. Un zip invalide, sans scène ou corrompu est refusé avec un message en français (détail brut en Console) et **ton projet courant reste intact**.
+
+L'ouverture remplace le projet du **contexte courant** uniquement, comme New Project : en room, seul le projet de la room est remplacé, diffusé aux autres créateurs et sauvegardé dans la room (ton solo mis de côté n'est pas touché) ; en solo, seul ton projet solo est remplacé. Les prefabs importés remplacent ceux du contexte courant, le Blueprint ID vient du zip, sélection et historique Undo/Redo sont réinitialisés. Un agent peut faire la même chose avec l'outil WebMCP `import_project_zip` (zip en base64, confirmation requise).
+
+> Pour garder le travail actuel avant d'ouvrir un autre projet, annule et exporte-le d'abord : **File > Save As…** (JSON) ou **Builder pour VRChat** (zip, rouvrable ici même).
+
 ## New Scene
 
 **File > New Scene** remplace la scène par le modèle Map VRChat par défaut (`SampleScene`), dans le projet courant, sans toucher au Blueprint ID ni aux prefabs. C'est annulable par **Ctrl+Z**.
@@ -41,7 +60,7 @@ Ce que fait la création, en toute transparence :
 **File > Open Scene… (.unity / .json)**, **Assets > Import New Asset…**, ou le bouton **Import .unity / .json** de l'onglet Project. Deux formats acceptés :
 
 - **JSON de l'éditeur** (`.scene.json` exporté d'ici) : restauration complète, objets, composants VRChat et scripts inclus.
-- **Scène Unity `.unity` en YAML texte** (Force Text) : l'éditeur reconstruit les GameObjects, la hiérarchie, les Transforms, les primitives builtin (Cube, Sphere, Capsule, Cylinder, Plane, Quad), les colliders, les lumières et les caméras. Un `.unity` **binaire est refusé** avec un message clair : réexporte ta scène Unity en Force Text (Project Settings > Editor > Asset Serialization = Force Text) puis réimporte-la.
+- **Scène Unity `.unity` en YAML texte** (Force Text) : l'éditeur reconstruit les GameObjects, la hiérarchie, les Transforms, les primitives builtin (Cube, Sphere, Capsule, Cylinder, Plane, Quad), les colliders, le Rigidbody, les lumières, les caméras et les composants VRChat reconnus. Un `.unity` **binaire est refusé** avec un message clair : réexporte ta scène Unity en Force Text (Project Settings > Editor > Asset Serialization = Force Text) puis réimporte-la. Pour un projet entier (scripts, matériaux, prefabs, Blueprint ID), préfère **File > Open Project…** avec le zip du projet.
 
 L'import remplace la scène du contexte courant et est annulable par **Ctrl+Z**. En room, l'import est diffusé aux autres participants et sauvegardé dans le projet de la room ; ton solo n'est pas touché. En solo, aucune room n'est touchée.
 

@@ -2,7 +2,7 @@
 
 Documents internes, inaccessibles depuis le web (voir [README](README.md)).
 
-Implémentation : `client/src/model.ts` (`buildUnityExport`, `validateVRChat`, `vrcBudgets`, `zipFiles`), onglet VRChat SDK dans `client/src/App.tsx`, compilation scripts `client/src/udon.ts` (spec 05).
+Implémentation : `client/src/model.ts` (`buildUnityExport(scene, {blueprintId, prefabs})`, `validateVRChat`, `vrcBudgets`, `zipFiles`), onglet VRChat SDK dans `client/src/App.tsx`, compilation scripts `client/src/udon.ts` (spec 05), réouverture du zip `client/src/projectZip.ts` (spec 01, ADR-0016).
 
 ## 1. Principe
 
@@ -16,7 +16,7 @@ flowchart TD
     D --> E["Assets/Scenes/&lt;nom&gt;.unity<br/>YAML Force Text + .meta"]
     D --> F["Assets/Materials/Mat_*.mat<br/>+ .meta (GUID stables)"]
     D --> G["Assets/Scripts/*.cs<br/>TS converti / Udon# direct<br/>ou .source.txt + ERREURS.txt"]
-    D --> H["ProjectSettings/ProjectVersion.txt<br/>README-VRChat.md<br/>&lt;nom&gt;.scene.json"]
+    D --> H["ProjectSettings/ProjectVersion.txt + ProjectSettings.asset<br/>Assets/Prefabs/*.prefab<br/>README-VRChat.md<br/>&lt;nom&gt;.scene.json + VRChatEditorProject.json"]
     E & F & G & H --> I["zipFiles : zip stored<br/>sans compression, CRC32 maison"]
     I --> J["Téléchargement<br/>&lt;nom&gt;-VRChat.zip"]
     J --> K["Unity 2022.3.22f1 + SDK Worlds<br/>brancher placeholders,<br/>Build & Test, Build & Publish"]
@@ -63,13 +63,16 @@ Estimation locale, rang réel calculé par le SDK au build. Triangles par type a
 - **Placeholders composants** : un MonoBehaviour `!u!114` par composant actif du catalogue (30 possibles), `m_Script` GUID zéro (sauf script attaché : GUID du `.cs`), commentaire « PLACEHOLDER VRChat : <nom à brancher> » + **tous les réglages** en commentaires (`poolSize: 12`, `tags: "Hand, Head"`, `text: "…"`, pull/spring…) + consigne de branchement. Générés par boucle sur `VRC_COMPONENT_CATALOG`, pas codés en dur par composant. Mesh des prêts à poser : primitive builtin correspondante (quad pour panneaux/écrans, cylindre pour pads, capsule pickup, sphère audioZone, plane floor/ceiling, cube pour le reste).
 - **Matériaux `.mat`** : shader Standard builtin, `_Color`, `_Glossiness = 1 − roughness`, `_Metallic`. GUID déterministe (hash FNV-like `guidFrom`) depuis le nom : stable entre exports du même contenu.
 - **Scripts** : `Assets/Scripts/<Classe>.cs` + `.meta` (GUID `guidFrom("script:<Classe>")`) si compilation OK ; sinon `<nom>.<ts|cs>.source.txt` + `<nom>.ERREURS.txt`. Jamais de C# faux.
-- **`README-VRChat.md`** : étapes d'import personnalisées (nom de scène, nom du spawn, liste des scripts et leur état), limites honnêtes.
-- **`<nom>.scene.json`** : round-trip éditeur.
+- **Prefabs du projet** : `Assets/Prefabs/<Nom>.prefab` + `.meta` (YAML de l'objet racine, réglages de scène retirés) pour chaque prefab du contexte courant.
+- **ProjectSettings** : `ProjectVersion.txt` (référence Unity) + `ProjectSettings.asset` (`productName` = nom du projet, relu à l'ouverture zip).
+- **Blueprint ID** : reporté dans le placeholder Scene Descriptor (`blueprintId:`) et les métadonnées ci-dessous.
+- **`README-VRChat.md`** : étapes d'import personnalisées (nom de scène, nom du spawn, scripts, prefabs SDK et du projet, réouverture dans l'éditeur), limites honnêtes.
+- **`<nom>.scene.json` + `VRChatEditorProject.json`** : round-trip éditeur exact via File > Open Project… (scène complète + Blueprint ID + prefabs du projet ; métadonnées ignorées par Unity). Test : `client/test-project-zip.ts` §1 (export → import = même projet).
 - **Zip** : format stored (sans compression), CRC32 implémenté localement, noms UTF-8 ; aucune dépendance.
 
 ## 5. Parcours Unity attendu
 
-Projet Worlds via Creator Companion (Unity 2022.3.22f1, SDK 3.10.7) → copier Assets/Scenes+Materials+Scripts avec `.meta` → ouvrir la scène → remplacer chaque placeholder par le composant SDK homonyme et reporter les champs → vérifier programmes UdonSharp et champs publics → matériaux/lightmap → Control Panel : Build & Test puis Build & Publish (privé d'abord, Trust Rank requis) → noter le Blueprint ID dans l'éditeur.
+Projet Worlds via Creator Companion (Unity 2022.3.22f1, SDK 3.10.7) → copier Assets/Scenes+Materials+Scripts+Prefabs avec `.meta` → ouvrir la scène → remplacer chaque placeholder par le composant SDK homonyme et reporter les champs → vérifier programmes UdonSharp et champs publics → matériaux/lightmap → Control Panel : Build & Test puis Build & Publish (privé d'abord, Trust Rank requis) → noter le Blueprint ID dans l'éditeur.
 
 ## 6. Limites connues
 

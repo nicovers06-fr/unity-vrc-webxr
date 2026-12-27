@@ -1,6 +1,8 @@
 // Modèle de scène façon Unity : GameObjects + Components, export .unity YAML
-// (Force Text) + .meta + matériaux .mat + README d'import VRChat, import
-// .unity texte / JSON de l'espace, zip "stored" sans dépendance.
+// (Force Text) + .meta + matériaux .mat + prefabs .prefab + métadonnées de
+// projet (Blueprint ID, prefabs) + README d'import VRChat, import .unity
+// texte / JSON de l'espace / projet zip (projectZip.ts), zip "stored" sans
+// dépendance.
 //
 // Référence du projet (versions supportées par VRChat / Creator Companion,
 // PAS Unity 6) : l'UX, l'export YAML et le README sont alignés dessus.
@@ -611,6 +613,11 @@ export interface SceneData {
   scripts: ScriptAsset[];
 }
 
+// Prefab du projet (Assets/Prefabs) : un GameObject modèle réutilisable.
+// Voyage avec le projet complet (solo ou room), s'exporte en .prefab YAML
+// + dans les métadonnées du zip pour un round-trip exact.
+export interface ProjectPrefab { name: string; data: GameObjectData }
+
 export const TAGS = ["Untagged", "Respawn", "Finish", "EditorOnly", "MainCamera", "Player", "GameController"];
 export const LAYERS = ["Default", "TransparentFX", "Ignore Raycast", "Water", "UI", "Player", "PlayerLocal", "Environment", "Pickup", "PickupNoEnvironment", "MirrorReflection", "Walkthrough", "Reserved1", "Reserved2"];
 
@@ -1112,7 +1119,15 @@ export function materialName(o: GameObjectData): string {
   return `Mat_${o.color.replace("#", "")}_r${Math.round(o.roughness * 100)}_m${Math.round(o.metalness * 100)}`;
 }
 
-export function buildUnityExport(scene: SceneData): ExportFile[] {
+export interface UnityExportOptions {
+  // Blueprint ID du projet : reporté dans le placeholder Scene Descriptor
+  // et les métadonnées du zip (round-trip File > Open Project…).
+  blueprintId?: string;
+  // Prefabs du projet : exportés en Assets/Prefabs/*.prefab + métadonnées.
+  prefabs?: ProjectPrefab[];
+}
+
+export function buildUnityExport(scene: SceneData, opts: UnityExportOptions = {}): ExportFile[] {
   const files: ExportFile[] = [];
   // fileIDs stables par objet
   const ids = new Map<string, { go: number; tr: number; extra: number[] }>();
@@ -1317,6 +1332,7 @@ AudioListener:
       const state = v[spec.key];
       const lines: string[] = [];
       if (spec.key === "sceneDescriptor") {
+        if (opts.blueprintId?.trim()) lines.push(`  blueprintId: ${opts.blueprintId.trim()}`);
         lines.push(`  capacity: ${f(v.sceneDescriptor.capacity)}`);
         lines.push(`  respawnHeightY: ${f(v.sceneDescriptor.respawnHeight)}`);
         lines.push(`  spawns:\n  - {fileID: ${id.tr}}`);
@@ -1491,6 +1507,47 @@ Material:
     path: "ProjectSettings/ProjectVersion.txt",
     content: `m_EditorVersion: ${UNITY_REFERENCE_VERSION}\n`,
   });
+  // Nom du projet (productName) : relu par File > Open Project… (zip).
+  files.push({
+    path: "ProjectSettings/ProjectSettings.asset",
+    content: `%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!129 &1\nPlayerSettings:\n  m_ObjectHideFlags: 0\n  serializedVersion: 26\n  productName: ${scene.name}\n  companyName: DefaultCompany\n`,
+  });
+
+  // Prefabs du projet : .prefab YAML (même génération que la scène, objet
+  // racine seul — le modèle de prefab de l'éditeur est un GameObject) +
+  // .meta. La copie exacte (réglages VRChat, script attaché) voyage aussi
+  // dans VRChatEditorProject.json ci-dessous.
+  for (const prefab of opts.prefabs ?? []) {
+    const root: GameObjectData = { ...structuredClone(prefab.data), parentId: null };
+    const prefabScene: SceneData = { name: prefab.name, objects: [root], scripts: scene.scripts ?? [] };
+    const sceneYaml = buildUnityExport(prefabScene).find((file) => file.path.endsWith(".unity"))?.content ?? "";
+    // Un .prefab ne porte pas les réglages de scène (RenderSettings…).
+    const yaml = sceneYaml
+      .split(/^(?=--- !u!)/m)
+      .filter((doc) => !/^--- !u!(29|104|157) /.test(doc))
+      .join("");
+    const safeName = cleanProjectName(prefab.name) || "Prefab";
+    files.push({ path: `Assets/Prefabs/${safeName}.prefab`, content: yaml });
+    files.push({
+      path: `Assets/Prefabs/${safeName}.prefab.meta`,
+      content: `fileFormatVersion: 2\nguid: ${guidFrom(`prefab:${prefab.name}`)}\nDefaultImporter:\n  externalObjects: {}\n  userData: \n  assetBundleName: \n  assetBundleVariant: \n`,
+    });
+  }
+
+  // Métadonnées du projet pour rouvrir ce zip dans l'éditeur
+  // (File > Open Project…) avec un round-trip exact : Blueprint ID et
+  // prefabs du projet, que le YAML Unity seul ne porte pas fidèlement.
+  // Ignoré par Unity ; la scène exacte voyage dans <Nom>.scene.json.
+  files.push({
+    path: "VRChatEditorProject.json",
+    content: JSON.stringify({
+      format: "unity-vrc-webxr-project",
+      version: 1,
+      sceneName: scene.name,
+      blueprintId: opts.blueprintId ?? "",
+      prefabs: opts.prefabs ?? [],
+    }, null, 2),
+  });
   files.push({
     path: "README-VRChat.md",
     content: `# ${scene.name} — import dans Unity + VRChat
@@ -1531,6 +1588,16 @@ Les prefabs du SDK ne sont **pas copiés** dans ce zip : ils appartiennent au
 package \`com.vrchat.worlds\` de ton projet Unity, l'export les référence par
 leur chemin d'origine et chaque instance est un placeholder documenté dans la
 scène \`.unity\`.
+
+## Prefabs du projet et réouverture dans l'éditeur
+${(opts.prefabs ?? []).length ? (opts.prefabs ?? []).map((pf) => `- \`Assets/Prefabs/${cleanProjectName(pf.name) || "Prefab"}.prefab\` — prefab « ${pf.name} » du projet.`).join("\n") : "- Aucun prefab de projet dans cette map (Assets > Create Prefab from Selected dans l'éditeur)."}
+Ce zip peut être **rouvert dans l'éditeur** (File > Open Project…) : la scène
+exacte (\`${scene.name}.scene.json\`), les scripts attachés, les prefabs et le
+Blueprint ID${opts.blueprintId ? ` (\`${opts.blueprintId}\`)` : ""} sont restaurés
+tels quels grâce à \`VRChatEditorProject.json\` (fichier de métadonnées de
+l'éditeur, ignoré par Unity). Un zip de projet Unity/VRChat sans ces fichiers
+s'ouvre aussi : scène .unity YAML, scripts, matériaux et prefabs sont relus
+au mieux depuis les fichiers Unity.
 
 ## Ce qui est exporté
 - Hiérarchie, Transforms (position/rotation/échelle), état actif, Tag et Layer (index).
@@ -1582,49 +1649,156 @@ export function parseSceneJson(text: string): SceneData {
 
 const MESH_KIND: Record<number, Kind> = { 10202: "cube", 10207: "sphere", 10208: "capsule", 10206: "cylinder", 10209: "plane", 10210: "quad" };
 
-export function parseUnityYaml(text: string, fileName: string): SceneData {
+export interface UnityYamlImportOptions {
+  // Matériaux du projet par GUID (.mat + .meta) : couleur/roughness/metalness
+  // appliqués via le MeshRenderer qui les référence.
+  materialsByGuid?: Map<string, { color: string; roughness: number; metalness: number }>;
+  // Scripts du projet par GUID de leur .meta : un MonoBehaviour qui
+  // référence ce GUID devient le script attaché de l'objet (UdonBehaviour).
+  scriptIdByGuid?: Map<string, string>;
+  // Repli par nom de fichier (placeholder UdonBehaviour de notre export).
+  scriptIdByFileName?: Map<string, string>;
+  onWarning?: (message: string) => void;
+}
+
+// Classes réelles du SDK/Unity (m_EditorClassIdentifier) -> composants de
+// l'éditeur. Les placeholders de notre propre export sont reconnus par leur
+// nom documenté (exportName du catalogue).
+const UNITY_CLASS_TO_COMPONENT: Record<string, VrcComponentKey> = {
+  VRCSceneDescriptor: "sceneDescriptor",
+  VRCObjectSync: "objectSync",
+  VRCPickup: "pickup",
+  VRCStation: "station",
+  VRCMirrorReflection: "mirror",
+  VRCVideoPlayer: "videoPlayer",
+  VRCPortalMarker: "portalMarker",
+  VRCAudioSource: "audioSource",
+  VRCSpatialAudioSource: "spatialAudio",
+  VRCAvatarPedestal: "avatarPedestal",
+  VRCUIShape: "uiShape",
+  UdonBehaviour: "udonBehaviour",
+  VRCObjectPool: "objectPool",
+  VRCPlayerObject: "playerObject",
+  VRCEnablePersistence: "enablePersistence",
+  VRCUrlInputField: "urlInputField",
+  VRCPlacementZone: "placementZone",
+  VRCBillboard: "billboard",
+  VRCVelocityTracker: "velocityTracker",
+  VRCCameraDolly: "cameraDolly",
+  VRCPhysBone: "physBone",
+  VRCPhysBoneCollider: "physBoneCollider",
+  VRCPhysBoneRoot: "physBoneRoot",
+  VRCContactSender: "contactSender",
+  VRCContactReceiver: "contactReceiver",
+  VRCPositionConstraint: "constraint",
+  VRCRotationConstraint: "constraint",
+  VRCScaleConstraint: "constraint",
+  VRCParentConstraint: "constraint",
+  VRCAimConstraint: "constraint",
+  VRCLookAtConstraint: "constraint",
+};
+
+export function parseUnityYaml(
+  text: string,
+  fileName: string,
+  opts: UnityYamlImportOptions = {},
+): SceneData {
   if (!text.startsWith("%YAML")) {
     throw new Error("Fichier .unity binaire (ou non-YAML) : réexporte la scène en Force Text (Project Settings > Editor > Asset Serialization = Force Text) puis réimporte-la. Aucun export corrompu n'a été produit.");
   }
-  const docs = text.split(/^--- !u!(\d+) &(\d+)\s*$/m);
+  const docs = text.split(/^--- !u!(\d+) &(-?\d+)(?: stripped)?\s*$/m);
   // docs: [prefix, classId, fileId, body, classId, fileId, body, ...]
   interface Doc { cls: number; fileId: number; body: string }
   const parsed: Doc[] = [];
-  for (let i = 1; i + 2 < docs.length + 1 && i + 2 <= docs.length - 1; i += 3) {
+  for (let i = 1; i + 2 <= docs.length - 1; i += 3) {
     parsed.push({ cls: Number(docs[i]), fileId: Number(docs[i + 1]), body: docs[i + 2] ?? "" });
   }
   const field = (body: string, name: string) => new RegExp(`^\\s*${name}:\\s*(.*)$`, "m").exec(body)?.[1]?.trim();
+  const num = (body: string, name: string): number | undefined => {
+    const raw = field(body, name);
+    if (raw === undefined) return undefined;
+    const value = Number(raw);
+    return Number.isFinite(value) ? value : undefined;
+  };
   const vec = (body: string, name: string): Vec3 => {
     const m = new RegExp(`${name}: \\{x: ([-\\d.eE]+), y: ([-\\d.eE]+), z: ([-\\d.eE]+)`).exec(body);
     return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : [0, 0, 0];
+  };
+  const rgbToHex = (body: string, name: string): string | undefined => {
+    const m = new RegExp(`${name}: \\{r: ([-\\d.eE]+), g: ([-\\d.eE]+), b: ([-\\d.eE]+)`).exec(body);
+    if (!m) return undefined;
+    const chan = (v: string) => Math.max(0, Math.min(255, Math.round(Number(v) * 255)))
+      .toString(16).padStart(2, "0");
+    return `#${chan(m[1] ?? "1")}${chan(m[2] ?? "1")}${chan(m[3] ?? "1")}`;
   };
   const gameObjects = new Map<number, Doc>();
   const transforms = new Map<number, Doc>(); // fileId transform -> doc
   const trByGo = new Map<number, Doc>();
   const meshByGo = new Map<number, Kind>();
-  const colliderByGo = new Map<number, GameObjectData["collider"]>();
-  const lightByGo = new Map<number, Kind>();
-  const cameraGos = new Set<number>();
+  const materialByGo = new Map<number, string>();
+  const colliderByGo = new Map<number, { type: GameObjectData["collider"]; isTrigger: boolean }>();
+  const rigidbodyByGo = new Map<number, GameObjectData["rigidbody"]>();
+  const lightByGo = new Map<number, { kind: Kind; intensity?: number; range?: number; angle?: number; color?: string }>();
+  const cameraByGo = new Map<number, number>();
+  const monoByGo = new Map<number, Doc[]>();
+  const unityCompByGo = new Map<number, VrcComponentKey[]>();
   for (const d of parsed) {
     if (d.cls === 1) gameObjects.set(d.fileId, d);
-    if (d.cls === 4) {
+    const goRef = Number(/m_GameObject: \{fileID: (-?\d+)\}/.exec(d.body)?.[1] ?? 0);
+    if (d.cls === 4 || d.cls === 224) { // Transform / RectTransform
       transforms.set(d.fileId, d);
-      const go = Number(/m_GameObject: \{fileID: (\d+)\}/.exec(d.body)?.[1] ?? 0);
-      if (go) trByGo.set(go, d);
+      if (goRef) trByGo.set(goRef, d);
     }
-    const goRef = Number(/m_GameObject: \{fileID: (\d+)\}/.exec(d.body)?.[1] ?? 0);
-    if (d.cls === 33 && goRef) {
+    if (!goRef) continue;
+    if (d.cls === 33 || d.cls === 137) { // MeshFilter / SkinnedMeshRenderer
       const meshId = Number(/m_Mesh: \{fileID: (\d+)/.exec(d.body)?.[1] ?? 0);
       meshByGo.set(goRef, MESH_KIND[meshId] ?? "cube");
     }
-    if ((d.cls === 65 || d.cls === 135 || d.cls === 136) && goRef) {
-      colliderByGo.set(goRef, d.cls === 65 ? "box" : d.cls === 135 ? "sphere" : "capsule");
+    if (d.cls === 23 || d.cls === 137) { // MeshRenderer : premier matériau
+      const guid = /m_Materials:\s*\n\s*- \{fileID: \d+, guid: ([0-9a-fA-F]{32})/.exec(d.body)?.[1];
+      if (guid) materialByGo.set(goRef, guid.toLowerCase());
     }
-    if (d.cls === 108 && goRef) {
+    if (d.cls === 65 || d.cls === 135 || d.cls === 136) {
+      colliderByGo.set(goRef, {
+        type: d.cls === 65 ? "box" : d.cls === 135 ? "sphere" : "capsule",
+        isTrigger: field(d.body, "m_IsTrigger") === "1",
+      });
+    }
+    if (d.cls === 54) {
+      rigidbodyByGo.set(goRef, {
+        enabled: true,
+        mass: num(d.body, "m_Mass") ?? 1,
+        gravity: field(d.body, "m_UseGravity") !== "0",
+        kinematic: field(d.body, "m_IsKinematic") === "1",
+      });
+    }
+    if (d.cls === 108) {
       const t = Number(field(d.body, "m_Type") ?? 1);
-      lightByGo.set(goRef, t === 1 ? "dirLight" : t === 2 ? "pointLight" : "spotLight");
+      lightByGo.set(goRef, {
+        kind: t === 1 ? "dirLight" : t === 2 ? "pointLight" : "spotLight",
+        intensity: num(d.body, "m_Intensity"),
+        range: num(d.body, "m_Range"),
+        angle: num(d.body, "m_SpotAngle"),
+        color: rgbToHex(d.body, "m_Color"),
+      });
     }
-    if (d.cls === 20 && goRef) cameraGos.add(goRef);
+    if (d.cls === 20) cameraByGo.set(goRef, num(d.body, "field of view") ?? 60);
+    if (d.cls === 114) {
+      const list = monoByGo.get(goRef) ?? [];
+      list.push(d);
+      monoByGo.set(goRef, list);
+    }
+    const unityComp: VrcComponentKey | undefined =
+      d.cls === 223 ? "canvas"
+      : d.cls === 95 ? "animator"
+      : d.cls === 198 ? "particleSystem"
+      : d.cls === 82 ? "audioSource"
+      : undefined;
+    if (unityComp) {
+      const list = unityCompByGo.get(goRef) ?? [];
+      list.push(unityComp);
+      unityCompByGo.set(goRef, list);
+    }
   }
   if (!gameObjects.size) throw new Error("Aucun GameObject trouvé dans ce .unity YAML.");
   const idByGo = new Map<number, string>();
@@ -1632,9 +1806,16 @@ export function parseUnityYaml(text: string, fileName: string): SceneData {
   const goByTransform = new Map<number, number>();
   for (const [go, tr] of trByGo) goByTransform.set(tr.fileId, go);
 
-  const scene: SceneData = { name: fileName.replace(/\.unity$/i, "") || "ImportedScene", objects: [], scripts: [] };
+  const unrecognized = new Set<string>();
+  const scene: SceneData = {
+    name: fileName.replace(/\.(unity|prefab)$/i, "") || "ImportedScene",
+    objects: [],
+    scripts: [],
+  };
   for (const [fileId, doc] of gameObjects) {
-    const kind = meshByGo.get(fileId) ?? lightByGo.get(fileId) ?? (cameraGos.has(fileId) ? "camera" : "empty");
+    const light = lightByGo.get(fileId);
+    const kind = meshByGo.get(fileId) ?? light?.kind
+      ?? (cameraByGo.has(fileId) ? "camera" : "empty");
     const o = makeObject(kind, scene);
     o.id = idByGo.get(fileId) ?? o.id;
     o.name = field(doc.body, "m_Name") ?? o.name;
@@ -1642,7 +1823,102 @@ export function parseUnityYaml(text: string, fileName: string): SceneData {
     o.tag = field(doc.body, "m_TagString") ?? "Untagged";
     const layerIdx = Number(field(doc.body, "m_Layer") ?? 0);
     o.layer = LAYERS[layerIdx] ?? "Default";
-    o.collider = colliderByGo.get(fileId) ?? (isMeshKind(kind) ? "box" : "none");
+    const collider = colliderByGo.get(fileId);
+    o.collider = collider?.type ?? (isMeshKind(kind) ? "box" : "none");
+    o.isTrigger = collider?.isTrigger ?? false;
+    const rigidbody = rigidbodyByGo.get(fileId);
+    if (rigidbody) o.rigidbody = rigidbody;
+    if (light) {
+      o.light = {
+        intensity: light.intensity ?? o.light.intensity,
+        range: light.range ?? o.light.range,
+        angle: light.angle ?? o.light.angle,
+        color: light.color ?? o.light.color,
+      };
+    }
+    const fov = cameraByGo.get(fileId);
+    if (fov !== undefined) o.cameraFov = fov;
+    const materialGuid = materialByGo.get(fileId);
+    const material = materialGuid ? opts.materialsByGuid?.get(materialGuid) : undefined;
+    if (material) {
+      o.color = material.color;
+      o.roughness = material.roughness;
+      o.metalness = material.metalness;
+    }
+    // Composants Unity natifs reconnus (Canvas, Animator…).
+    let vrc = normalizeVrc(o.vrc);
+    for (const key of unityCompByGo.get(fileId) ?? []) {
+      vrc = setVrcComponentEnabled(vrc, key, true);
+    }
+    // MonoBehaviours : placeholders documentés de notre export, vraies
+    // classes SDK (m_EditorClassIdentifier), scripts du projet (GUID).
+    for (const mono of monoByGo.get(fileId) ?? []) {
+      const scriptGuid = /m_Script: \{fileID: \d+, guid: ([0-9a-fA-F]{32})/.exec(mono.body)?.[1]?.toLowerCase();
+      const placeholder = /# PLACEHOLDER VRChat : (.+?) —/.exec(mono.body)?.[1]?.trim();
+      const classId = field(mono.body, "m_EditorClassIdentifier") ?? "";
+      const className = classId.split(/[:.]/).filter(Boolean).pop() ?? "";
+      let key: VrcComponentKey | undefined;
+      if (placeholder) {
+        if (placeholder.startsWith("Prefab SDK VRChat — ")) {
+          const sdkFile = placeholder.replace("Prefab SDK VRChat — ", "").trim();
+          const spec = SDK_PREFABS.find((pf) => pf.fileName === sdkFile);
+          if (spec) o.sdkPrefabId = spec.id;
+          continue;
+        }
+        if (placeholder.startsWith("UdonBehaviour")) key = "udonBehaviour";
+        else key = VRC_COMPONENT_CATALOG.find((c) => c.exportName === placeholder)?.key;
+      }
+      if (!key && className) key = UNITY_CLASS_TO_COMPONENT[className];
+      const attachedScriptId = (scriptGuid ? opts.scriptIdByGuid?.get(scriptGuid) : undefined)
+        ?? (() => {
+          const file = /script ([\w.-]+\.cs)/.exec(placeholder ?? "")?.[1];
+          return file ? opts.scriptIdByFileName?.get(file) : undefined;
+        })();
+      if (attachedScriptId) {
+        o.scriptId = attachedScriptId;
+        key = "udonBehaviour";
+      }
+      if (!key) {
+        if (className) unrecognized.add(className);
+        else if (placeholder) unrecognized.add(placeholder);
+        continue;
+      }
+      vrc = setVrcComponentEnabled(vrc, key, true);
+      // Réglages reportés dans le placeholder (ou champs homonymes réels).
+      const spec = VRC_COMPONENT_CATALOG.find((c) => c.key === key);
+      const state = vrc[key];
+      if (spec && typeof state === "object") {
+        const target = { ...(state as Record<string, unknown>) };
+        for (const fSpec of spec.fields) {
+          const raw = field(mono.body, fSpec.key);
+          if (raw === undefined) continue;
+          if (fSpec.type === "number") {
+            const value = Number(raw);
+            if (Number.isFinite(value)) target[fSpec.key] = value;
+          } else if (fSpec.type === "boolean") {
+            target[fSpec.key] = raw === "true" || raw === "1";
+          } else {
+            target[fSpec.key] = raw.replace(/^"|"$/g, "").replace(/ #.*$/, "");
+          }
+        }
+        if (key === "sceneDescriptor") {
+          const capacity = num(mono.body, "capacity");
+          const respawn = num(mono.body, "respawnHeightY");
+          if (capacity !== undefined) target.capacity = capacity;
+          if (respawn !== undefined) target.respawnHeight = respawn;
+        }
+        (vrc as unknown as Record<string, unknown>)[key] = target;
+      }
+    }
+    o.vrc = vrc;
+    // Kind déduit prudemment des composants (import générique seulement :
+    // le round-trip exact de notre export passe par le JSON de scène).
+    if (!o.sdkPrefabId) {
+      if (vrc.sceneDescriptor.enabled && (o.tag === "Respawn" || /spawn|vrcworld/i.test(o.name))) o.kind = "spawn";
+      else if (vrc.mirror && (kind === "quad" || kind === "plane")) o.kind = "mirror";
+      else if (vrc.portalMarker && kind === "empty") o.kind = "portal";
+      else if (vrc.avatarPedestal && kind === "empty") o.kind = "pedestal";
+    }
     const tr = trByGo.get(fileId);
     if (tr) {
       o.pos = vec(tr.body, "m_LocalPosition");
@@ -1659,11 +1935,16 @@ export function parseUnityYaml(text: string, fileName: string): SceneData {
           (Math.atan2(siny, cosy) * 180) / Math.PI,
         ];
       }
-      const father = Number(/m_Father: \{fileID: (\d+)\}/.exec(tr.body)?.[1] ?? 0);
+      const father = Number(/m_Father: \{fileID: (-?\d+)\}/.exec(tr.body)?.[1] ?? 0);
       const parentGo = father ? goByTransform.get(father) : undefined;
       o.parentId = parentGo ? (idByGo.get(parentGo) ?? null) : null;
     }
     scene.objects.push(o);
+  }
+  if (unrecognized.size) {
+    opts.onWarning?.(
+      `Composants MonoBehaviour non reconnus (ignorés, objets conservés) : ${[...unrecognized].slice(0, 12).join(", ")}${unrecognized.size > 12 ? "…" : ""}.`,
+    );
   }
   return scene;
 }

@@ -161,6 +161,30 @@ export function explainLanguageModelUnavailable(
   return "L'IA locale de Chrome n'est pas disponible pour le moment.";
 }
 
+export function isLanguageModelUsable(status: LanguageModelAvailability): boolean {
+  return status === "available" || status === "downloadable" || status === "downloading";
+}
+
+export type LocalAiNotice = "full" | "short-unavailable" | "short-available" | null;
+
+/**
+ * Décide quel avis afficher pour l'IA locale, sans jamais répéter le
+ * gros bloc d'explication : celui-ci n'apparaît qu'à la PREMIÈRE
+ * observation si l'IA locale est indisponible (au début de la
+ * conversation). Ensuite, seul un changement de situation
+ * (disponible <-> indisponible) produit un court avis ; à situation
+ * inchangée, aucun avis, quel que soit le nombre de messages.
+ */
+export function localAiNotice(
+  previous: LanguageModelAvailability | null,
+  next: LanguageModelAvailability,
+): LocalAiNotice {
+  if (previous === null) return isLanguageModelUsable(next) ? null : "full";
+  if (isLanguageModelUsable(previous) && !isLanguageModelUsable(next)) return "short-unavailable";
+  if (!isLanguageModelUsable(previous) && isLanguageModelUsable(next)) return "short-available";
+  return null;
+}
+
 /** Fusionne un chunk de streaming : certains navigateurs envoient le texte
  *  cumulé, d'autres le delta. Renvoie le texte complet à afficher. */
 export function mergeStreamChunk(accumulated: string, chunk: string): string {

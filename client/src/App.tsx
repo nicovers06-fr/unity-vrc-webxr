@@ -20,7 +20,7 @@ import {
   materialName, newId, normalizeVrc, parseSceneJson, parseUnityYaml, sdkPrefabById,
   setVrcComponentEnabled,
   validateVRChat, vrcBudgets, zipFiles, type GameObjectData, type Kind,
-  type SceneData, type SdkPrefabId, type Vec3, type VrcComponentKey,
+  type ProjectPrefab, type SceneData, type SdkPrefabId, type Vec3, type VrcComponentKey,
 } from "./model";
 import { RoomNetwork, type DataMessage, type PeerInfo } from "./network";
 import { applyProjectOps, diffProject } from "./projectSync";
@@ -43,12 +43,15 @@ import {
 } from "./layout";
 import { LayoutSeparator } from "./LayoutSeparator";
 import { AiPanel } from "./AiPanel";
+import {
+  importProjectZip, ProjectZipError, type ImportedProject,
+} from "./projectZip";
 import { readAiEnabled, writeAiEnabled } from "./aiAgent";
 
 type LogType = "log" | "warning" | "error";
 interface LogEntry { id: number; type: LogType; text: string; time: string }
 interface MenuItem { label: string; shortcut?: string; action?: () => void; disabled?: boolean; sep?: boolean; children?: MenuItem[]; checked?: boolean }
-interface Prefab { name: string; data: GameObjectData }
+type Prefab = ProjectPrefab;
 
 // 1 projet par room, et le solo à part : un projet complet = scène
 // (objets + scripts) + Blueprint ID + prefabs du projet. Le projet solo
@@ -313,6 +316,16 @@ export function App() {
   const [newProjectStep, setNewProjectStep] = useState<"form" | "confirm">("form");
   const [newProjectError, setNewProjectError] = useState("");
   const [creatingProject, setCreatingProject] = useState(false);
+  // File > Open Project… (.zip) : projet décompressé/importé en attente de
+  // confirmation (le projet courant ne change qu'après confirmation ;
+  // choix de scène si le zip en contient plusieurs).
+  const [pendingImport, setPendingImport] = useState<{
+    fileName: string;
+    bytes: Uint8Array;
+    result: ImportedProject;
+  } | null>(null);
+  const [importingProject, setImportingProject] = useState(false);
+  const [importProjectError, setImportProjectError] = useState("");
 
   const [pseudo, setPseudo] = useState("");
   const [playerColor, setPlayerColor] = useState(PLAYER_COLORS[0] as string);
@@ -389,6 +402,7 @@ export function App() {
   const playSnapshot = useRef<string | null>(null);
   const velocities = useRef(new Map<string, number>());
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const projectZipInputRef = useRef<HTMLInputElement>(null);
   const logId = useRef(0);
   // Persistance serveur : rien n'est sauvegardé avant la fin du chargement
   // initial (sinon la scène par défaut écraserait le projet sauvegardé), et
@@ -1119,11 +1133,14 @@ export function App() {
   // Même export que le bouton « Builder pour VRChat » ; download=false sert
   // aux outils WebMCP qui récupèrent le résumé (ou le zip en base64).
   const buildVRChat = useCallback((download = true) => {
-    const files = buildUnityExport(sceneRef.current);
+    const files = buildUnityExport(sceneRef.current, {
+      blueprintId: blueprintRef.current,
+      prefabs: prefabsRef.current,
+    });
     const blob = zipFiles(files);
     const filename = `${sceneRef.current.name}-VRChat.zip`;
     if (download) downloadBlob(blob, filename);
-    log(`Builder VRChat : zip généré (${files.length} fichiers : .unity YAML, .meta, matériaux, ProjectSettings/ProjectVersion.txt, README d'import). Référence : ${UNITY_REFERENCE_LABEL}. Le Build & Publish final se fait dans Unity + SDK Worlds.`);
+    log(`Builder VRChat : zip généré (${files.length} fichiers : .unity YAML, .meta, matériaux, scripts, prefabs, ProjectSettings, métadonnées de réouverture, README d'import). Référence : ${UNITY_REFERENCE_LABEL}. Le Build & Publish final se fait dans Unity + SDK Worlds. Ce zip se rouvre ici via File > Open Project… (round-trip exact).`);
     if (download) setNotice("Zip VRChat téléchargé : suis le README-VRChat.md pour l'import Unity.");
     return { filename, files: files.map((f) => f.path), blob };
   }, [log]);
@@ -1577,67 +1594,205 @@ export function App() {
     setNewProjectOpen(true);
   }, []);
 
+  // Remplace le projet du CONTEXTE COURANT (solo ou room, jamais les
+  // deux) et le persiste/diffuse dans ce seul contexte : en room, projet
+  // de la room diffusé aux autres créateurs + sauvegardé dans sa ligne
+  // serveur (1 projet par room, solo mis de côté intact) ; en solo,
+  // workspace propriétaire ou session invité. Partagé par File > New
+  // Project… et File > Open Project… (zip).
+  const replaceProjectInContext = useCallback(async (
+    project: ProjectSnapshot,
+    messages: {
+      noticeRoom: string; logRoom: string;
+      noticeSolo: string; logSolo: string; logGuest: string;
+    },
+  ) => {
+    stopPlayIfNeeded();
+    const code = roomCodeRef.current;
+    const net = networkRef.current;
+    switchProject(project);
+    setOpenMenu(null);
+    setProjectFolder("Assets");
+    if (code && net) {
+      const payload = {
+        sceneJson: JSON.stringify(project.scene),
+        blueprintId: project.blueprintId,
+        prefabsJson: JSON.stringify(project.prefabs),
+      };
+      net.broadcast({ t: "project", ...payload });
+      const version = await net.saveProject(payload);
+      if (version) knownSceneVersion.current = version;
+      setNotice(messages.noticeRoom);
+      log(messages.logRoom);
+    } else if (hydratedRef.current && isOwnerRef.current === true) {
+      const res = await api.saveProject({
+        sceneJson: JSON.stringify(project.scene),
+        prefabsJson: JSON.stringify(project.prefabs),
+        blueprintId: project.blueprintId,
+      });
+      if (!res.ok) log(`Projet appliqué, mais sauvegarde workspace refusée : ${res.error ?? "erreur inconnue"}`, "warning");
+      setNotice(messages.noticeSolo);
+      log(messages.logSolo);
+    } else {
+      setNotice(messages.noticeSolo);
+      log(messages.logGuest);
+    }
+  }, [log, switchProject, stopPlayIfNeeded]);
+
   // Cœur de création de projet, partagé par le dialogue File > New
   // Project… (formulaire + confirmation) et l'outil WebMCP new_project
   // (annoté consequential : l'accord se joue côté agent appelant).
-  // 1 projet par room : en room, seul le projet DE LA ROOM est remplacé
-  // (diffusé aux autres joueurs, sauvegardé dans sa ligne serveur) ; le
-  // projet solo mis de côté n'est pas touché. En solo, seul le solo est
-  // remplacé ; aucune room n'est touchée.
   const createNewProject = useCallback(async (rawName: string, template: "vrchat" | "empty") => {
     const name = cleanProjectName(rawName);
     if (!name) {
       throw new Error("Donne un nom au projet (lettres, chiffres et espaces ; les caractères interdits dans un nom de fichier sont retirés).");
     }
-    stopPlayIfNeeded();
     const code = roomCodeRef.current;
-    const net = networkRef.current;
     const next = template === "vrchat" ? defaultScene(name) : emptyScene(name);
     // Prefabs du contexte courant conservés (assets réutilisables du
     // projet) ; Blueprint ID réinitialisé (nouveau monde VRChat).
     const project: ProjectSnapshot = {
       scene: next, blueprintId: "", prefabs: structuredClone(prefabsRef.current),
     };
-    switchProject(project);
-    setOpenMenu(null);
-    setProjectFolder("Assets");
-    if (code && net) {
-      const payload = {
-        sceneJson: JSON.stringify(next), blueprintId: "",
-        prefabsJson: JSON.stringify(project.prefabs),
-      };
-      net.broadcast({ t: "project", ...payload });
-      const version = await net.saveProject(payload);
-      if (version) knownSceneVersion.current = version;
-      setNotice(`Nouveau projet de la room ${code} créé : ${name}`);
-      log(
-        `Nouveau projet « ${name} » créé dans la room ${code} (modèle ${template === "vrchat" ? "Map VRChat" : "Vide"}, ${next.objects.length} GameObjects) : `
+    const templateLabel = template === "vrchat" ? "Map VRChat" : "Vide";
+    await replaceProjectInContext(project, {
+      noticeRoom: `Nouveau projet de la room ${code} créé : ${name}`,
+      logRoom:
+        `Nouveau projet « ${name} » créé dans la room ${code} (modèle ${templateLabel}, ${next.objects.length} GameObjects) : `
         + `seul le projet de cette room est remplacé, diffusé aux autres joueurs et sauvegardé côté serveur. `
         + `Ton projet solo${soloProjectRef.current ? ` « ${soloProjectRef.current.scene.name} »` : ""} n'a pas été touché et sera restauré à la sortie. `
         + `Sélection, historique undo/redo et Blueprint ID réinitialisés ; ${project.prefabs.length} prefab(s) du projet conservé(s).`,
-      );
-    } else if (hydratedRef.current && isOwnerRef.current === true) {
-      const res = await api.saveProject({
-        sceneJson: JSON.stringify(next),
-        prefabsJson: JSON.stringify(project.prefabs),
-        blueprintId: "",
-      });
-      if (!res.ok) log(`Nouveau projet solo créé, mais sauvegarde workspace refusée : ${res.error ?? "erreur inconnue"}`, "warning");
-      setNotice(`Nouveau projet solo créé : ${name}`);
-      log(
-        `Nouveau projet solo « ${name} » créé (modèle ${template === "vrchat" ? "Map VRChat" : "Vide"}, ${next.objects.length} GameObjects) et sauvegardé dans l'espace. `
+      noticeSolo: `Nouveau projet solo créé : ${name}`,
+      logSolo:
+        `Nouveau projet solo « ${name} » créé (modèle ${templateLabel}, ${next.objects.length} GameObjects) et sauvegardé dans l'espace. `
         + `Aucune room n'a été touchée. Sélection, historique undo/redo et Blueprint ID réinitialisés ; ${project.prefabs.length} prefab(s) du projet conservé(s).`,
-      );
-    } else {
-      setNotice(`Nouveau projet solo créé : ${name}`);
-      log(
-        `Nouveau projet solo « ${name} » créé (modèle ${template === "vrchat" ? "Map VRChat" : "Vide"}, ${next.objects.length} GameObjects). `
+      logGuest:
+        `Nouveau projet solo « ${name} » créé (modèle ${templateLabel}, ${next.objects.length} GameObjects). `
         + `Session invité : conservé dans cette session, aucune room touchée. `
         + `Sélection, historique undo/redo et Blueprint ID réinitialisés ; ${project.prefabs.length} prefab(s) du projet conservé(s).`,
-      );
-    }
+    });
     return next;
-  }, [log, switchProject, stopPlayIfNeeded]);
+  }, [replaceProjectInContext]);
+
+  // ---- File > Open Project… (.zip VRChat/Unity) ----
+  // Décompression + import côté client (projectZip.ts) : rien ne change
+  // tant que l'utilisateur n'a pas confirmé dans le dialogue (résumé,
+  // choix de scène si plusieurs, avertissements). Un zip invalide laisse
+  // le projet courant intact, erreur française + détail brut en Console.
+  const openProjectZipBytes = useCallback(async (
+    bytes: Uint8Array,
+    fileName: string,
+    scenePath?: string,
+  ): Promise<ImportedProject> => {
+    const result = await importProjectZip(bytes, { fileName, scenePath });
+    setImportProjectError("");
+    setPendingImport({ fileName, bytes, result });
+    return result;
+  }, []);
+
+  const openProjectZipFile = useCallback(async (file: File) => {
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const result = await openProjectZipBytes(bytes, file.name);
+      log(`Zip lu : ${file.name} — ${result.summary} Confirmation demandée avant de remplacer le projet courant.`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const detail = err instanceof ProjectZipError && err.detail ? ` Détail brut : ${err.detail}` : "";
+      log(`Ouverture de projet refusée (${file.name}) : ${msg}${detail} Projet courant intact.`, "error");
+      setNotice(msg);
+      activateTab("console");
+    }
+  }, [openProjectZipBytes, log, activateTab]);
+
+  // Applique un projet importé comme projet courant (confirmation UI ou
+  // outil WebMCP consequential) : contexte solo ou room respecté, en room
+  // diffusé aux autres créateurs et sauvegardé dans la ligne de la room.
+  const applyImportedProject = useCallback(async (
+    result: ImportedProject,
+    fileName: string,
+  ): Promise<ImportedProject> => {
+    const code = roomCodeRef.current;
+    const project: ProjectSnapshot = {
+      scene: structuredClone(result.scene),
+      blueprintId: result.blueprintId,
+      prefabs: structuredClone(result.prefabs),
+    };
+    const warningsText = result.warnings.length
+      ? ` Avertissements : ${result.warnings.join(" ")}`
+      : "";
+    await replaceProjectInContext(project, {
+      noticeRoom: `Projet ouvert dans la room ${code} : ${result.projectName}`,
+      logRoom:
+        `Projet « ${result.projectName} » ouvert depuis ${fileName} dans la room ${code} : ${result.summary} `
+        + `Seul le projet de cette room est remplacé, diffusé aux autres créateurs et sauvegardé côté serveur. `
+        + `Ton projet solo${soloProjectRef.current ? ` « ${soloProjectRef.current.scene.name} »` : ""} n'a pas été touché et sera restauré à la sortie.${warningsText}`,
+      noticeSolo: `Projet ouvert : ${result.projectName}`,
+      logSolo:
+        `Projet « ${result.projectName} » ouvert depuis ${fileName} et sauvegardé comme projet solo dans l'espace : ${result.summary} `
+        + `Aucune room n'a été touchée.${warningsText}`,
+      logGuest:
+        `Projet « ${result.projectName} » ouvert depuis ${fileName} dans cette session invité : ${result.summary} `
+        + `Aucune room n'a été touchée ; exporte le zip/JSON pour le garder.${warningsText}`,
+    });
+    return result;
+  }, [replaceProjectInContext]);
+
+  // Même ouverture depuis un zip en base64 (outil WebMCP
+  // import_project_zip, consequential : la confirmation se joue côté
+  // agent appelant / dialogue IA, pas de dialogue ici).
+  const importProjectZipBase64 = useCallback(async (
+    base64: string,
+    fileName: string,
+    scenePath?: string,
+  ): Promise<ImportedProject> => {
+    let bytes: Uint8Array;
+    try {
+      const binary = atob(base64.replace(/\s/g, ""));
+      bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0));
+    } catch {
+      throw new Error("zipBase64 illisible : ce n'est pas du base64 valide.");
+    }
+    const result = await importProjectZip(bytes, { fileName, scenePath });
+    return applyImportedProject(result, fileName);
+  }, [applyImportedProject]);
+
+  const confirmPendingImport = useCallback(async () => {
+    if (!pendingImport || importingProject) return;
+    setImportingProject(true);
+    setImportProjectError("");
+    try {
+      await applyImportedProject(pendingImport.result, pendingImport.fileName);
+      setPendingImport(null);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setImportProjectError(`Ouverture impossible : ${msg}`);
+      log(`Ouverture de projet refusée : ${msg}`, "error");
+    } finally {
+      setImportingProject(false);
+    }
+  }, [pendingImport, importingProject, applyImportedProject, log]);
+
+  // Choix d'une autre scène du même zip : réimport depuis les mêmes
+  // octets, toujours sans toucher au projet courant.
+  const choosePendingImportScene = useCallback(async (scenePath: string) => {
+    if (!pendingImport || importingProject) return;
+    setImportingProject(true);
+    setImportProjectError("");
+    try {
+      const result = await importProjectZip(pendingImport.bytes, {
+        fileName: pendingImport.fileName,
+        scenePath,
+      });
+      setPendingImport({ ...pendingImport, result });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const detail = err instanceof ProjectZipError && err.detail ? ` Détail brut : ${err.detail}` : "";
+      setImportProjectError(`${msg}${detail}`);
+      log(`Changement de scène du zip refusé : ${msg}${detail}`, "error");
+    } finally {
+      setImportingProject(false);
+    }
+  }, [pendingImport, importingProject, log]);
 
   const submitNewProject = useCallback(async () => {
     const name = cleanProjectName(newProjectName);
@@ -2000,7 +2155,7 @@ export function App() {
     players, micOn, voicePeers, logs, turnConfigured: Boolean(turnUrl.trim()),
     undoDepth: undoStack.current.length, redoDepth: redoStack.current.length,
     createObject, deleteObject, duplicateObject, updateObject, mutate, setScene,
-    setSelectedId, undo, redo, saveLocal, buildVRChat, importSceneText,
+    setSelectedId, undo, redo, saveLocal, buildVRChat, importSceneText, importProjectZipBase64,
     togglePlay, togglePause, stepOnce, setTool, setSnapOn, setSnapInc,
     enterRoom, leaveRoom, setMicEnabled, createNewProject,
     createPrefabFromObject, instantiatePrefab, deletePrefab, instantiateSdkPrefab, enterVR,
@@ -2850,6 +3005,45 @@ export function App() {
         },
       },
       {
+        name: "import_project_zip",
+        description: "Ouvre un projet VRChat/Unity depuis un zip en base64 (File > Open Project…) et l'importe comme projet courant du contexte solo ou room : décompression côté client, Assets/Scenes/*.unity YAML (scenePath pour choisir si plusieurs scènes, sinon la première en le signalant), scripts .cs Udon#/*.ts retrouvés attachés, matériaux, prefabs, ProjectSettings (nom, Blueprint ID). Notre propre export zip se rouvre en round-trip exact (scène, scripts attachés, Blueprint ID, prefabs). En room, seul le projet de la room est remplacé, diffusé aux autres créateurs et sauvegardé dans la room ; le solo mis de côté n'est pas touché. Zip invalide/sans scène/.unity binaire : refus en français, projet courant intact. DESTRUCTIF pour le projet du contexte courant.",
+        inputSchema: schema({
+          zipBase64: { type: "string", description: "Contenu du fichier .zip encodé en base64." },
+          fileName: { type: "string", description: "Nom du fichier zip d'origine (défaut projet.zip, sert aux messages)." },
+          scenePath: { type: "string", description: "Chemin de la scène à ouvrir dans le zip (ex. Assets/Scenes/Main.unity) si plusieurs scènes ; omis = première scène, signalée dans warnings." },
+        }, ["zipBase64"]),
+        annotations: { consequential: true },
+        execute: async (args) => {
+          const zipBase64 = reqString(args, "zipBase64");
+          const fileName = asString(args, "fileName")?.trim() || "projet.zip";
+          const scenePath = asString(args, "scenePath")?.trim() || undefined;
+          let result: ImportedProject;
+          try {
+            result = await A().importProjectZipBase64(zipBase64, fileName, scenePath);
+          } catch (err) {
+            const detail = err instanceof ProjectZipError && err.detail ? ` Détail brut : ${err.detail}` : "";
+            fail(`Ouverture de projet refusée : ${err instanceof Error ? err.message : String(err)}${detail}`);
+            throw err;
+          }
+          return toolOk({
+            project: result.projectName,
+            scenePath: result.scenePath,
+            scenes: result.scenes,
+            objectCount: result.scene.objects.length,
+            scriptCount: result.scene.scripts.length,
+            attachedScriptCount: result.attachedScriptCount,
+            prefabCount: result.prefabs.length,
+            blueprintId: result.blueprintId,
+            exactRoundTrip: result.exactRoundTrip,
+            warnings: result.warnings,
+            summary: result.summary,
+            context: A().roomCode ? "room" : "solo",
+            roomCode: A().roomCode,
+            soloProjectName: A().roomCode ? A().soloProjectName : result.projectName,
+          });
+        },
+      },
+      {
         name: "set_blueprint_id",
         description: "Règle le Blueprint ID VRChat du projet du contexte courant (wrld_…, champ Content Manager de l'onglet VRChat SDK) : persisté avec le projet solo si propriétaire en solo, avec le projet de la room en room. Chaîne vide pour l'effacer.",
         inputSchema: schema({
@@ -3449,6 +3643,7 @@ export function App() {
   const menus: Record<string, MenuItem[]> = {
     File: [
       { label: "New Project…", action: openNewProject },
+      { label: "Open Project… (.zip VRChat/Unity)", action: () => projectZipInputRef.current?.click() },
       {
         label: "New Scene",
         action: () => { setScene(defaultScene(), { undo: true }); setSelectedId(null); log("Nouvelle scène SampleScene."); },
@@ -3479,6 +3674,7 @@ export function App() {
     Assets: [
       { label: "Create", children: createMenu(null) },
       { label: "Import New Asset… (.unity / .json)", action: () => fileInputRef.current?.click() },
+      { label: "Open Project… (.zip VRChat/Unity)", action: () => projectZipInputRef.current?.click() },
       { sep: true, label: "" },
       {
         label: "Create Prefab from Selected",
@@ -4539,6 +4735,19 @@ export function App() {
         }}
       />
 
+      <input
+        ref={projectZipInputRef}
+        type="file"
+        accept=".zip,application/zip,application/x-zip-compressed"
+        className="hidden"
+        aria-label="Ouvrir un projet VRChat (zip)"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          if (file) void openProjectZipFile(file);
+          e.target.value = "";
+        }}
+      />
+
       {/* Barre de menus Unity. Le dropdown est en position fixed : la barre
           défile horizontalement sur mobile (overflow-x-auto), ce qui clipperait
           un dropdown absolute dans les 30 px de la barre. */}
@@ -5006,6 +5215,82 @@ export function App() {
         </div>
       )}
 
+      {/* File > Open Project… (.zip) : résumé + confirmation avant
+          remplacement du projet courant, choix de scène si plusieurs. */}
+      {pendingImport && (
+        <div className="fixed inset-0 z-[70] bg-black/55 flex items-center justify-center p-4" role="dialog" aria-label="Ouvrir le projet">
+          <form
+            className="bg-[var(--surface)] border border-[var(--border)] rounded-md shadow-2xl w-full max-w-[560px] p-5 max-h-[90dvh] overflow-y-auto text-[13px]"
+            onSubmit={(e) => { e.preventDefault(); void confirmPendingImport(); }}
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="font-semibold">Ouvrir le projet « {pendingImport.result.projectName} » ?</h2>
+              <button type="button" aria-label="Fermer" disabled={importingProject} onClick={() => setPendingImport(null)}><X size={16} /></button>
+            </div>
+            <p className="text-[var(--dim)] mt-3">
+              Zip <span className="mono">{pendingImport.fileName}</span> décompressé et importé
+              {pendingImport.result.exactRoundTrip
+                ? " (round-trip exact de l'export de l'éditeur)"
+                : " (import générique Unity/VRChat)"} :{" "}
+              {pendingImport.result.summary}
+            </p>
+            {pendingImport.result.scenes.length > 1 && (
+              <label className="flex flex-col gap-1 text-xs text-[var(--dim)] mt-4">
+                Scène à ouvrir (le zip en contient {pendingImport.result.scenes.length})
+                <select
+                  aria-label="Scène à ouvrir"
+                  className="field"
+                  value={pendingImport.result.scenePath}
+                  disabled={importingProject}
+                  onChange={(e) => void choosePendingImportScene(e.target.value)}
+                >
+                  {pendingImport.result.scenes.map((sc) => (
+                    <option key={sc.path} value={sc.path}>{sc.name} — {sc.path}</option>
+                  ))}
+                </select>
+              </label>
+            )}
+            <ul className="list-disc pl-5 text-[var(--dim)] space-y-1.5 mt-3">
+              {roomCode ? (
+                <>
+                  <li>Le projet actuel de la room <span className="mono">{roomCode}</span>, « {scene.name} » ({scene.objects.length} GameObjects), sera remplacé par le projet importé, diffusé aux autres créateurs et sauvegardé dans la room (1 projet par room).</li>
+                  <li>Ton projet solo mis de côté n'est <strong>pas</strong> touché : il sera restauré tel quel quand tu quitteras la room.</li>
+                </>
+              ) : (
+                <li>Ton projet solo actuel « {scene.name} » ({scene.objects.length} GameObjects) sera remplacé par le projet importé{isOwner === true ? " et le projet solo sauvegardé dans l'espace sera écrasé" : " dans cette session invité"}. Aucune room n'est touchée.</li>
+              )}
+              <li>
+                Scripts : {pendingImport.result.scene.scripts.length} ({pendingImport.result.attachedScriptCount} attaché(s)) ;
+                prefabs du projet : {pendingImport.result.prefabs.length} (remplacent les {prefabs.length} actuel(s)) ;
+                Blueprint ID : {pendingImport.result.blueprintId || "aucun dans le zip"}.
+              </li>
+              {playState !== "edit" && <li>Le mode Play sera arrêté.</li>}
+              <li>Sélection et historique undo/redo réinitialisés.</li>
+            </ul>
+            {pendingImport.result.warnings.length > 0 && (
+              <div className="mt-3 text-amber-200 bg-amber-950/50 border border-amber-900 rounded px-3 py-2">
+                <p className="font-semibold text-[12px]">À savoir avant d'ouvrir</p>
+                <ul className="list-disc pl-5 space-y-1 mt-1 text-[12px]">
+                  {pendingImport.result.warnings.map((warning) => <li key={warning}>{warning}</li>)}
+                </ul>
+              </div>
+            )}
+            <p className="text-[var(--dim)] mt-3">
+              Pour garder le travail actuel, annule et exporte-le d'abord (File &gt; Save As… en JSON, ou Builder pour VRChat).
+            </p>
+            {importProjectError && (
+              <p className="mt-3 text-red-300 bg-red-950/50 border border-red-900 rounded px-3 py-2" role="alert">{importProjectError}</p>
+            )}
+            <div className="flex flex-wrap justify-end gap-2 mt-5">
+              <button type="button" className="btn" disabled={importingProject} onClick={() => setPendingImport(null)}>Annuler</button>
+              <button type="submit" className="btn btn-accent" disabled={importingProject}>
+                {importingProject ? "Ouverture…" : "Ouvrir le projet"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
       {/* Preferences : relais / TURN */}
       {settingsOpen && (
         <div className="fixed inset-0 z-[70] bg-black/55 flex items-center justify-center p-4" role="dialog" aria-label="Preferences">
@@ -5216,6 +5501,8 @@ export function App() {
               <li>Multi : mesh P2P WebRTC, ~8 joueurs max. Sans TURN, certains NAT stricts bloquent le P2P direct (présence et scène restent synchronisées via le serveur, le vocal peut échouer).</li>
               <li>WebXR : bouton « Entrer en VR » si le navigateur/casque supporte immersive-vr, avec les deux manettes (rayons, sélection, saisie au grip, déplacement aux sticks). Dans une fenêtre intégrée sans permission WebXR, l'entrée VR est bloquée par le navigateur : ouvre l'espace en plein écran dans le navigateur du casque pour l'activer, sinon bureau complet.</li>
               <li>Import .unity : YAML texte uniquement ; un .unity binaire est refusé avec explication.</li>
+              <li>File &gt; Open Project… : ouvre un projet VRChat/Unity en .zip (décompressé dans le navigateur, confirmation avant remplacement du projet courant solo ou room, choix de scène si plusieurs). Notre export zip se rouvre en round-trip exact ; un zip Unity générique est relu au mieux (scène, scripts attachés, matériaux, prefabs, Blueprint ID), assets binaires signalés non importés.</li>
+              <li>Agent IA : l'explication « IA locale indisponible » n'apparaît qu'une fois au début de la conversation ; actions et statuts avant la réponse finale se replient dans le bloc Réflexion (déplié pendant le travail, replié ensuite).</li>
             </ul>
           </div>
         </div>

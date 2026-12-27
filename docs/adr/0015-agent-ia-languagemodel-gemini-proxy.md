@@ -93,7 +93,7 @@ passer au backup.
 - **Espace Muse hébergé** : pas de route Gemini (aucune clé là-bas) ;
   LanguageModel reste utilisable, le 404 du proxy est expliqué
   simplement dans le panneau.
-- **Agentique réel** : même registre d'outils que WebMCP (66 outils). Le
+- **Agentique réel** : même registre d'outils que WebMCP (66 outils à l'époque, 67 depuis ADR-0016). Le
   modèle émet des blocs ` ```tool {"name","args"} ``` ` exécutés par le
   panneau, résultat renvoyé au modèle (6 tours max). Outils
   `consequential` = confirmation explicite de l'utilisateur dans le
@@ -142,3 +142,36 @@ Côté serveur : en-têtes anti-buffering (`x-accel-buffering: no`,
 sans délai, heartbeat SSE en commentaire. Côté client : même
 parseur par blocs, heartbeats ignorés, flux sans texte = erreur
 explicite dans le panneau.
+
+## Addendum 2026-12-27 — conversation : avis unique et bloc Réflexion
+
+Demande du propriétaire : ne pas répéter le gros bloc « IA locale
+indisponible » à chaque message, et passer en réflexion toutes les
+actions avant la réponse finale.
+
+- **Avis unique** : la disponibilité LanguageModel est vérifiée au
+  début de la conversation (`availability()` à l'ouverture du panneau,
+  sans téléchargement) ; si l'IA locale est indisponible, le gros bloc
+  d'explication en français simple est inséré **une seule fois, en
+  tête de la conversation**. La décision est une fonction pure
+  (`localAiNotice` dans `client/src/aiAgent.ts`, testée dans
+  `client/test-ai-agent.ts`) : première observation indisponible =
+  gros bloc ; situation inchangée = aucun avis, quel que soit le
+  nombre de messages ; changement de situation (disponible ↔
+  indisponible) = **court avis** dans le bloc Réflexion, jamais le
+  gros bloc.
+- **Bloc « Réflexion » dépliable** par demande (`AiPanel.tsx`) :
+  statuts (backend, modèle, bascule backup), appels d'outils WebMCP
+  (en cours → fait/échec + détail copiable), confirmations/refus,
+  texte intermédiaire du modèle et courts avis y vivent ; la réponse
+  finale streamée reste **hors** du bloc. **Déplié par défaut tant
+  qu'il n'est pas terminé** (actions visibles en direct), **replié
+  par défaut une fois terminé** (le choix manuel pendant le travail
+  est réinitialisé à la fin pour appliquer ce défaut, puis
+  dépliage/repliage manuel libre, nombre d'étapes en en-tête). La
+  confirmation d'action sensible reste hors du bloc ; erreurs, arrêt
+  et limite d'actions sont des messages finaux visibles. Les
+  arguments de confirmation sont tronqués (un zip base64 de
+  `import_project_zip`, ADR-0016, n'est jamais affiché en entier).
+- Le registre d'outils de l'agent suit WebMCP : **67 outils** depuis
+  `import_project_zip` (ADR-0016).

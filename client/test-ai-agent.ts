@@ -10,7 +10,7 @@
 import {
   AI_ENABLED_STORAGE_KEY, GEMINI_FIRST_CHUNK_TIMEOUT_MS, GEMINI_MODELS,
   buildAiSystemPrompt,
-  explainLanguageModelUnavailable, languageModelAvailability,
+  explainLanguageModelUnavailable, languageModelAvailability, localAiNotice,
   mergeStreamChunk, parseToolCalls, readAiEnabled, streamGeminiProxy,
   streamLanguageModel, stripToolBlocks, writeAiEnabled,
   type AiStorage, type LanguageModelLike,
@@ -62,6 +62,22 @@ check("raison : Chrome mais machine insuffisante",
   /place disque/.test(explainLanguageModelUnavailable("unavailable", { isSecureContext: true, userAgent: "Chrome/140" })));
 check("raison : navigateur sans LanguageModel",
   /ne propose pas/.test(explainLanguageModelUnavailable("absent", { isSecureContext: true, userAgent: "Chrome/120" })));
+
+// 3bis. Avis IA locale : gros bloc UNE fois au début, court avis si la
+// situation change, rien à situation inchangée (jamais répété par message).
+check("avis : première observation indisponible = gros bloc",
+  localAiNotice(null, "absent") === "full" && localAiNotice(null, "unavailable") === "full");
+check("avis : première observation disponible = aucun bloc",
+  localAiNotice(null, "available") === null && localAiNotice(null, "downloadable") === null);
+check("avis : indisponible répété = aucun nouvel avis",
+  localAiNotice("absent", "absent") === null && localAiNotice("absent", "unavailable") === null
+  && localAiNotice("unavailable", "unavailable") === null);
+check("avis : devient indisponible = court avis",
+  localAiNotice("available", "unavailable") === "short-unavailable"
+  && localAiNotice("downloadable", "absent") === "short-unavailable");
+check("avis : redevient disponible = court avis",
+  localAiNotice("absent", "available") === "short-available"
+  && localAiNotice("unavailable", "downloading") === "short-available");
 
 // 4. Disponibilité + streaming LanguageModel simulé (téléchargement inclus).
 {

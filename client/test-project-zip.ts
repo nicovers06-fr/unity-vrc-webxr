@@ -1,0 +1,266 @@
+// Test de l'ouverture de projet VRChat/Unity en zip (client/src/projectZip.ts) :
+//
+//   bun client/test-project-zip.ts
+//
+// Round-trip exact export -> import (scène, scripts attachés, Blueprint ID,
+// prefabs), import générique Unity déflaté (multi-scènes + choix, scripts
+// retrouvés attachés par GUID, matériaux, prefabs, ProjectSettings), zip
+// invalide / sans scène / .unity binaire / zip slip refusés proprement.
+import {
+  buildUnityExport, defaultScene, makeObject, zipFiles,
+  type ProjectPrefab,
+} from "./src/model";
+import { importProjectZip, listProjectZipScenes, ProjectZipError } from "./src/projectZip";
+
+let failed = false;
+const check = (name: string, cond: boolean, extra = "") => {
+  console.log(`${cond ? "OK " : "ÉCHEC"} ${name}${extra ? ` — ${extra}` : ""}`);
+  if (!cond) failed = true;
+};
+
+// Mini-constructeur de zip déflaté (méthode 8) pour simuler un zip de
+// projet Unity produit par un outil externe (notre export est "stored").
+const CRC_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    table[n] = c >>> 0;
+  }
+  return table;
+})();
+const crc32 = (data: Uint8Array) => {
+  let crc = 0xffffffff;
+  for (const byte of data) crc = (CRC_TABLE[(crc ^ byte) & 0xff] ?? 0) ^ (crc >>> 8);
+  return (crc ^ 0xffffffff) >>> 0;
+};
+async function deflate(data: Uint8Array): Promise<Uint8Array> {
+  const stream = new Blob([data as BlobPart]).stream()
+    .pipeThrough(new CompressionStream("deflate-raw"));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+async function makeZip(files: { path: string; content: string }[], method: 0 | 8 = 8): Promise<Uint8Array> {
+  const encoder = new TextEncoder();
+  const chunks: Uint8Array[] = [];
+  const central: Uint8Array[] = [];
+  let offset = 0;
+  for (const file of files) {
+    const name = encoder.encode(file.path);
+    const data = encoder.encode(file.content);
+    const compressed = method === 8 ? await deflate(data) : data;
+    const crc = crc32(data);
+    const local = new DataView(new ArrayBuffer(30));
+    local.setUint32(0, 0x04034b50, true);
+    local.setUint16(4, 20, true);
+    local.setUint16(6, 0x0800, true);
+    local.setUint16(8, method, true);
+    local.setUint32(14, crc, true);
+    local.setUint32(18, compressed.length, true);
+    local.setUint32(22, data.length, true);
+    local.setUint16(26, name.length, true);
+    chunks.push(new Uint8Array(local.buffer), name, compressed);
+    const cen = new DataView(new ArrayBuffer(46));
+    cen.setUint32(0, 0x02014b50, true);
+    cen.setUint16(4, 20, true);
+    cen.setUint16(6, 20, true);
+    cen.setUint16(8, 0x0800, true);
+    cen.setUint16(10, method, true);
+    cen.setUint32(16, crc, true);
+    cen.setUint32(20, compressed.length, true);
+    cen.setUint32(24, data.length, true);
+    cen.setUint16(28, name.length, true);
+    cen.setUint32(42, offset, true);
+    central.push(new Uint8Array(cen.buffer), name);
+    offset += 30 + name.length + compressed.length;
+  }
+  const centralSize = central.reduce((sum, c) => sum + c.length, 0);
+  const end = new DataView(new ArrayBuffer(22));
+  end.setUint32(0, 0x06054b50, true);
+  end.setUint16(8, files.length, true);
+  end.setUint16(10, files.length, true);
+  end.setUint32(12, centralSize, true);
+  end.setUint32(16, offset, true);
+  const all = [...chunks, ...central, new Uint8Array(end.buffer)];
+  const out = new Uint8Array(all.reduce((sum, c) => sum + c.length, 0));
+  let pos = 0;
+  for (const chunk of all) { out.set(chunk, pos); pos += chunk.length; }
+  return out;
+}
+
+// 1. Round-trip exact : exporter puis réimporter redonne le même projet.
+{
+  const scene = defaultScene("MaMap");
+  const cube = scene.objects.find((o) => o.kind === "cube");
+  const script = scene.scripts[0];
+  if (cube && script) {
+    cube.scriptId = script.id;
+    cube.vrc.udonBehaviour = true;
+    cube.color = "#ff0000";
+  }
+  const prefabObject = makeObject("chair", scene);
+  const prefabs: ProjectPrefab[] = [{ name: "ChaisePref", data: prefabObject }];
+  const blueprintId = "wrld_123e4567-e89b-12d3-a456-426614174000";
+  const files = buildUnityExport(scene, { blueprintId, prefabs });
+  check("export : métadonnées + prefab + ProjectSettings présents",
+    files.some((f) => f.path === "VRChatEditorProject.json")
+    && files.some((f) => f.path === "Assets/Prefabs/ChaisePref.prefab")
+    && files.some((f) => f.path === "ProjectSettings/ProjectSettings.asset")
+    && files.some((f) => f.path.endsWith(".unity") && f.content.includes(blueprintId)));
+  const bytes = new Uint8Array(await zipFiles(files).arrayBuffer());
+  const imported = await importProjectZip(bytes, { fileName: "MaMap-VRChat.zip" });
+  check("round-trip : exact", imported.exactRoundTrip);
+  check("round-trip : scène identique (objets, scripts attachés)",
+    JSON.stringify(imported.scene) === JSON.stringify(scene));
+  check("round-trip : Blueprint ID et prefabs identiques",
+    imported.blueprintId === blueprintId
+    && JSON.stringify(imported.prefabs) === JSON.stringify(prefabs));
+  check("round-trip : script attaché compté", imported.attachedScriptCount === 1);
+}
+
+// 2. Import générique Unity (zip déflaté, dossier parent, multi-scènes).
+{
+  const scriptGuid = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+  const materialGuid = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+  const blueprintId = "wrld_123e4567-e89b-12d3-a456-426614174001";
+  const mainUnity = `%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!1 &100
+GameObject:
+  m_Component:
+  - component: {fileID: 101}
+  - component: {fileID: 102}
+  - component: {fileID: 103}
+  - component: {fileID: 104}
+  m_Layer: 0
+  m_Name: CubeRouge
+  m_TagString: Untagged
+  m_IsActive: 1
+--- !u!4 &101
+Transform:
+  m_GameObject: {fileID: 100}
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 1, y: 2, z: 3}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_Children: []
+  m_Father: {fileID: 0}
+--- !u!33 &102
+MeshFilter:
+  m_GameObject: {fileID: 100}
+  m_Mesh: {fileID: 10202, guid: 0000000000000000e000000000000000, type: 0}
+--- !u!23 &103
+MeshRenderer:
+  m_GameObject: {fileID: 100}
+  m_Materials:
+  - {fileID: 2100000, guid: ${materialGuid}, type: 2}
+--- !u!114 &104
+MonoBehaviour:
+  m_GameObject: {fileID: 100}
+  m_Enabled: 1
+  m_Script: {fileID: 11500000, guid: ${scriptGuid}, type: 3}
+  m_Name:
+  m_EditorClassIdentifier: Assembly-CSharp::Compteur
+`;
+  const otherUnity = mainUnity.replace("CubeRouge", "AutreCube");
+  const bytes = await makeZip([
+    { path: "MonMonde/Assets/Scenes/Main.unity", content: mainUnity },
+    { path: "MonMonde/Assets/Scenes/Other.unity", content: otherUnity },
+    {
+      path: "MonMonde/Assets/Scripts/Compteur.cs",
+      content: "using UdonSharp;\npublic class Compteur : UdonSharpBehaviour { public int n = 0; }\n",
+    },
+    { path: "MonMonde/Assets/Scripts/Compteur.cs.meta", content: `fileFormatVersion: 2\nguid: ${scriptGuid}\n` },
+    {
+      path: "MonMonde/Assets/Materials/Rouge.mat",
+      content: "%YAML 1.1\n--- !u!21 &2100000\nMaterial:\n  m_Name: Rouge\n  m_SavedProperties:\n    m_Floats:\n    - _Glossiness: 0.25\n    - _Metallic: 0.5\n    m_Colors:\n    - _Color: {r: 1, g: 0, b: 0, a: 1}\n",
+    },
+    { path: "MonMonde/Assets/Materials/Rouge.mat.meta", content: `fileFormatVersion: 2\nguid: ${materialGuid}\n` },
+    { path: "MonMonde/Assets/Prefabs/Sphere.prefab", content: mainUnity.replace("CubeRouge", "SpherePrefab") },
+    {
+      path: "MonMonde/ProjectSettings/ProjectSettings.asset",
+      content: `%YAML 1.1\n--- !u!129 &1\nPlayerSettings:\n  productName: Mon Monde VRChat\n  blueprintId: ${blueprintId}\n`,
+    },
+    { path: "MonMonde/ProjectSettings/ProjectVersion.txt", content: "m_EditorVersion: 2022.3.22f1\n" },
+    { path: "MonMonde/Assets/Textures/mur.png", content: "PNG factice" },
+  ]);
+  check("générique : 2 scènes listées", listProjectZipScenes(bytes).length === 2);
+  const imported = await importProjectZip(bytes);
+  check("générique : première scène par défaut + avertissement multi-scènes",
+    imported.scenePath.endsWith("Main.unity")
+    && imported.warnings.some((w) => /Plusieurs scènes/.test(w)));
+  const cube = imported.scene.objects.find((o) => o.name === "CubeRouge");
+  check("générique : objet, position et matériau relus",
+    Boolean(cube) && cube?.pos.join(",") === "1,2,3" && cube?.color === "#ff0000"
+    && Math.abs((cube?.roughness ?? 0) - 0.75) < 1e-9 && cube?.metalness === 0.5);
+  check("générique : script retrouvé attaché par GUID",
+    imported.attachedScriptCount === 1
+    && imported.scene.scripts[0]?.name === "Compteur"
+    && cube?.scriptId === imported.scene.scripts[0]?.id
+    && cube?.vrc.udonBehaviour === true);
+  check("générique : prefab, nom de projet et Blueprint ID relus",
+    imported.prefabs.length === 1 && imported.prefabs[0]?.name === "Sphere"
+    && imported.projectName === "Mon Monde VRChat"
+    && imported.blueprintId === blueprintId);
+  check("générique : asset binaire signalé, pas perdu en silence",
+    imported.warnings.some((w) => /asset\(s\) binaire/.test(w)));
+  const other = await importProjectZip(bytes, { scenePath: "MonMonde/Assets/Scenes/Other.unity" });
+  check("générique : choix explicite de l'autre scène",
+    other.scene.objects.some((o) => o.name === "AutreCube")
+    && !other.warnings.some((w) => /Plusieurs scènes/.test(w)));
+}
+
+// 3. Notre export sans JSON : import générique depuis le YAML seul
+//    (placeholders VRChat + script attaché par GUID de .meta).
+{
+  const scene = defaultScene("YamlSeul");
+  const cube = scene.objects.find((o) => o.kind === "cube");
+  const script = scene.scripts[0];
+  if (cube && script) { cube.scriptId = script.id; cube.vrc.udonBehaviour = true; }
+  const blueprintId = "wrld_123e4567-e89b-12d3-a456-426614174002";
+  const files = buildUnityExport(scene, { blueprintId })
+    .filter((f) => !f.path.endsWith(".scene.json") && f.path !== "VRChatEditorProject.json");
+  const bytes = new Uint8Array(await zipFiles(files).arrayBuffer());
+  const imported = await importProjectZip(bytes);
+  check("yaml seul : pas de round-trip exact, scène relue",
+    !imported.exactRoundTrip && imported.scene.objects.length === scene.objects.length);
+  check("yaml seul : script attaché et Blueprint ID retrouvés",
+    imported.attachedScriptCount === 1 && imported.blueprintId === blueprintId);
+  const spawn = imported.scene.objects.find((o) => o.vrc.sceneDescriptor.enabled);
+  check("yaml seul : Scene Descriptor relu avec sa capacité",
+    Boolean(spawn) && (spawn?.vrc.sceneDescriptor.capacity ?? 0) > 0);
+}
+
+// 4. Refus propres : zip invalide, sans scène, .unity binaire, zip slip.
+{
+  const expectError = async (name: string, bytes: Uint8Array, pattern: RegExp) => {
+    try {
+      await importProjectZip(bytes);
+      check(name, false, "aucune erreur levée");
+    } catch (err) {
+      check(name, err instanceof ProjectZipError && pattern.test(err.message),
+        err instanceof Error ? err.message : String(err));
+    }
+  };
+  await expectError("refus : pas un zip",
+    new TextEncoder().encode("ceci n'est pas un zip du tout, vraiment pas"),
+    /pas un zip valide/);
+  await expectError("refus : zip sans scène",
+    await makeZip([{ path: "Assets/Scripts/Foo.cs", content: "public class Foo {}" }]),
+    /Aucune scène Unity/);
+  await expectError("refus : .unity binaire",
+    await makeZip([{ path: "Assets/Scenes/Bin.unity", content: "\x00\x01\x02binaire" }]),
+    /binaire/);
+  await expectError("refus : zip slip",
+    await makeZip([
+      { path: "../evil.unity", content: "%YAML 1.1\n" },
+      { path: "Assets/Scenes/Main.unity", content: "%YAML 1.1\n" },
+    ]),
+    /chemin dangereux/);
+  const good = await makeZip([{ path: "Assets/Scenes/Main.unity", content: "%YAML 1.1\n--- !u!1 &1\nGameObject:\n  m_Name: X\n  m_TagString: Untagged\n  m_Layer: 0\n  m_IsActive: 1\n" }], 0);
+  const corrupted = new Uint8Array(good);
+  const dataPos = corrupted.indexOf(0x25); // '%' du YAML stocké
+  if (dataPos > 0) corrupted[dataPos] = 0x24;
+  await expectError("refus : CRC incohérent", corrupted, /CRC|corrompu/);
+}
+
+console.log(failed ? "TEST ZIP PROJET : ÉCHEC" : "TEST ZIP PROJET : OK (round-trip exact, générique Unity, refus propres)");
+process.exit(failed ? 1 : 0);

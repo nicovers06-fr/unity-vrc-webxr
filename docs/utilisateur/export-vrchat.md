@@ -40,9 +40,11 @@ Clique sur **Builder pour VRChat** (barre d'outils, menu File, ou boutons de l'o
 - `Assets/Scenes/<NomDuProjet>.unity.meta` : le GUID stable de la scène.
 - `Assets/Materials/Mat_….mat` (+ `.meta`) : un matériau Standard par combinaison couleur / roughness / metalness (smoothness = 1 − roughness).
 - `Assets/Scripts/<Nom>.cs` (+ `.meta`) : tes scripts, TypeScript convertis ou Udon# directs. Un script en erreur est remplacé par sa source `.source.txt` et un rapport `ERREURS.txt` — jamais de C# faux.
-- `ProjectSettings/ProjectVersion.txt` : `m_EditorVersion: 2022.3.22f1`.
+- `Assets/Prefabs/<Nom>.prefab` (+ `.meta`) : les prefabs de ton projet, en YAML Unity.
+- `ProjectSettings/ProjectVersion.txt` : `m_EditorVersion: 2022.3.22f1`, et `ProjectSettings/ProjectSettings.asset` avec le nom du projet.
 - `README-VRChat.md` : les étapes d'import ci-dessous, personnalisées avec le nom de ta scène et de ton spawn.
 - `<NomDuProjet>.scene.json` : la scène complète réimportable dans cet éditeur.
+- `VRChatEditorProject.json` : métadonnées de l'éditeur (Blueprint ID, prefabs) pour **rouvrir ce zip ici même** via **File > Open Project…** en round-trip exact — même scène, scripts attachés, Blueprint ID et prefabs. Unity ignore ce fichier.
 
 ### Les placeholders VRChat, en toute honnêteté
 
@@ -53,7 +55,7 @@ Exception : un Udon Behaviour **avec script attaché** référence le vrai `.cs`
 ## 3. Importer dans Unity et publier
 
 1. Installe **Unity 2022.3.22f1** et crée un projet **Worlds** via le **VRChat Creator Companion**, qui installe le **VRChat SDK Worlds 3.10.7**. N'ouvre pas le projet avec Unity 6.
-2. Copie les dossiers `Assets/Scenes`, `Assets/Materials` et `Assets/Scripts` du zip dans le dossier `Assets` de ton projet Unity, **en gardant chaque `.meta` à côté de son asset** (ils portent les GUID ; sans eux, les références cassent).
+2. Copie les dossiers `Assets/Scenes`, `Assets/Materials`, `Assets/Scripts` et `Assets/Prefabs` du zip dans le dossier `Assets` de ton projet Unity, **en gardant chaque `.meta` à côté de son asset** (ils portent les GUID ; sans eux, les références cassent).
 3. Ouvre `Assets/Scenes/<NomDuProjet>.unity` dans Unity.
 4. Sélectionne ton **Spawn Point** : supprime le composant placeholder (script manquant), puis **Add Component > VRC Scene Descriptor**. Assigne le Transform du spawn dans **Spawns**, règle **Capacity** et **Respawn Height** (tes valeurs sont en commentaire dans le placeholder).
 5. Remplace de la même façon les autres placeholders (Pickup, Mirror, Station…), branche ProTV ou le VRC Video Player sur l'écran vidéo, renseigne World ID du portail et Avatar ID du piédestal si tu en as.
