@@ -107,19 +107,19 @@ export function writeEditorLayout(
 // room. Chaque créateur déplace ses onglets sans affecter les autres.
 export type DockZoneId = "left" | "center" | "right" | "bottom";
 export type DockTabId =
-  | "hierarchy" | "scene" | "game" | "inspector"
+  | "hierarchy" | "scene" | "game" | "inspector" | "ai"
   | "project" | "console" | "vrcsdk" | "room" | "scripts";
 
 export const DOCK_ZONES: DockZoneId[] = ["left", "center", "right", "bottom"];
 export const DOCK_TABS: DockTabId[] = [
-  "hierarchy", "scene", "game", "inspector",
+  "hierarchy", "scene", "game", "inspector", "ai",
   "project", "console", "vrcsdk", "room", "scripts",
 ];
 export const DOCK_ZONE_LABELS: Record<DockZoneId, string> = {
   left: "gauche", center: "centre", right: "droite", bottom: "bas",
 };
 export const DOCK_TAB_LABELS: Record<DockTabId, string> = {
-  hierarchy: "Hierarchy", scene: "Scene", game: "Game", inspector: "Inspector",
+  hierarchy: "Hierarchy", scene: "Scene", game: "Game", inspector: "Inspector", ai: "IA",
   project: "Project", console: "Console", vrcsdk: "VRChat SDK",
   room: "Room & Vocal", scripts: "Scripts",
 };
@@ -129,13 +129,17 @@ export interface DockLayout {
   active: Record<DockZoneId, DockTabId | null>;
 }
 
-// Disposition Unity par défaut : Hierarchy à gauche, Scene/Game au centre,
-// Inspector à droite, Project/Console/VRChat SDK/Room/Scripts en bas.
+// Disposition par défaut : Hierarchy à gauche, Scene/Game au centre,
+// Inspector ET onglet IA à droite (l'IA vit en onglet de la zone de
+// droite, déplaçable ensuite comme les autres), Project/Console/
+// VRChat SDK/Room/Scripts en bas. Une disposition sauvegardée avant
+// l'arrivée de l'onglet IA le reçoit donc à droite via la réparation
+// de normalizeDockLayout (onglet manquant remis dans sa zone par défaut).
 export const DEFAULT_DOCK_LAYOUT: DockLayout = {
   zones: {
     left: ["hierarchy"],
     center: ["scene", "game"],
-    right: ["inspector"],
+    right: ["inspector", "ai"],
     bottom: ["project", "console", "vrcsdk", "room", "scripts"],
   },
   active: { left: "hierarchy", center: "scene", right: "inspector", bottom: "project" },

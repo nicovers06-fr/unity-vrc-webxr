@@ -1,4 +1,8 @@
-// Panneau de chat de l'agent IA intégré (menu IA de la topbar).
+// Panneau de chat de l'agent IA intégré (menu IA de la topbar), affiché
+// en onglet de docking — zone de droite par défaut, avec l'Inspector,
+// déplaçable de zone en zone. Responsive selon la largeur de sa zone
+// (container queries dans theme.css : en-tête et zone de saisie passent
+// en vertical quand c'est trop étroit).
 //
 // Voie prioritaire : LanguageModel de Chrome (modèle local, téléchargé au
 // premier appel avec progression). Indisponible = explication simple en
@@ -230,18 +234,15 @@ export function AiPanel(props: {
   };
 
   return (
-    <aside
-      aria-label="Agent IA"
-      className="fixed right-0 top-[30px] bottom-0 z-[65] w-[min(400px,94vw)] bg-[var(--panel)] border-l border-[var(--border)] shadow-2xl flex flex-col"
-    >
-      <div className="panel-head !h-auto py-1.5">
+    <aside aria-label="Agent IA" className="ai-panel">
+      <div className="ai-head panel-head !h-auto py-1.5">
         <Sparkles size={14} className="text-[var(--accent)] flex-none" />
         <span className="text-[12.5px] font-semibold">Agent IA</span>
-        <span className="text-[11px] text-[var(--dim)] truncate flex-1" title={backend}>{backend}</span>
+        <span className="ai-backend text-[11px] text-[var(--dim)] truncate flex-1 min-w-0" title={backend}>{backend}</span>
         <button
           type="button"
           aria-label="Fermer le panneau IA"
-          title="Fermer le panneau IA"
+          title="Fermer le panneau IA (revenir à un autre onglet de la zone ; l'agent reste activé)"
           className="tool-btn"
           onClick={props.onClose}
         >
@@ -256,7 +257,7 @@ export function AiPanel(props: {
           </div>
         </div>
       )}
-      <div ref={scrollRef} className="flex-1 overflow-y-auto px-3 py-2 space-y-2.5 text-[12.5px] leading-relaxed">
+      <div ref={scrollRef} className="flex-1 min-h-0 min-w-0 overflow-y-auto px-3 py-2 space-y-2.5 text-[12.5px] leading-relaxed">
         {entries.length === 0 && (
           <p className="text-[var(--dim)]">
             Demande-moi quelque chose sur ta map, par exemple « ajoute un cube rouge
@@ -302,7 +303,7 @@ export function AiPanel(props: {
               {" "}avec <span className="mono break-all">{JSON.stringify(pending.call.args)}</span>.
               C'est une action sensible : tu confirmes ?
             </p>
-            <div className="flex gap-2 mt-2">
+            <div className="flex flex-wrap gap-2 mt-2">
               <button
                 type="button"
                 className="btn btn-accent"
@@ -321,10 +322,10 @@ export function AiPanel(props: {
           </div>
         )}
       </div>
-      <div className="flex-none border-t border-[var(--border)] p-2 flex items-end gap-2 pb-safe">
+      <div className="ai-composer flex-none border-t border-[var(--border)] p-2 pb-safe">
         <textarea
           aria-label="Message pour l'agent IA"
-          className="field flex-1 resize-none"
+          className="field flex-1 min-w-0 w-full resize-none"
           rows={2}
           placeholder="Demande à l'agent IA… (Entrée pour envoyer)"
           value={input}

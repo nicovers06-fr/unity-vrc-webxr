@@ -4,8 +4,9 @@ L'éditeur embarque un **agent IA** que tu actives ou désactives depuis le menu
 
 ## Activer, désactiver
 
-- **IA > Activer l'agent IA** : le panneau de chat s'ouvre à droite.
-- **IA > Agent IA activé** (recliquer) : l'agent est **désactivé** — panneau fermé, **aucun appel** à l'IA locale ni à Gemini, **aucun téléchargement** de modèle. Réactivation immédiate depuis le même menu.
+- **IA > Activer l'agent IA** : le panneau de chat s'ouvre dans son **onglet IA, en zone de droite par défaut** (avec l'Inspector). Cet onglet se déplace ensuite de zone en zone en drag & drop comme les autres ; **Window > Réinitialiser la disposition (locale)** le remet à droite. Changer d'onglet ne perd ni la conversation ni une réponse en cours.
+- **IA > Ouvrir / Fermer l'onglet IA** : amène l'onglet IA au premier plan là où il est docké, ou revient à un autre onglet de sa zone (l'agent reste activé).
+- **IA > Agent IA activé** (recliquer) : l'agent est **désactivé** — onglet fermé, **aucun appel** à l'IA locale ni à Gemini, **aucun téléchargement** de modèle. Réactivation immédiate depuis le même menu.
 - L'état activé/désactivé est **strictement local** à ton navigateur : il n'est jamais synchronisé avec les autres créateurs d'une room, et chacun décide pour soi.
 - Pendant une réponse, le bouton **Stop** arrête le streaming.
 

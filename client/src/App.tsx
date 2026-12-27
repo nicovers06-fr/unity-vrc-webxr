@@ -1,8 +1,9 @@
 // Éditeur de map Unity WebXR / VRChat — disposition, UX, UI et DX calquées sur
 // l'éditeur Unity par défaut : menus File/Edit/Assets/GameObject/Component/
-// Window/Help, Hierarchy à gauche, Scene/Game au centre, Inspector à droite,
+// Window/IA/Help, Hierarchy à gauche, Scene/Game au centre, Inspector + IA à droite,
 // Project + Console (+ Room) en bas, raccourcis Q/W/E/R, Ctrl+D, Ctrl+Z/Y, F…
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import {
   Box, Camera, Check, ChevronDown, ChevronRight, Circle, Copy, Download, Eye, EyeOff,
   File, Flag, Folder, Hand, Headset, Lightbulb, Magnet, Mic, MicOff, MoreVertical, Move,
@@ -115,8 +116,8 @@ function Vec3Field({ label, value, onCommit }: { label: string; value: Vec3; onC
     onCommit(next);
   };
   return (
-    <div className="flex items-center gap-2 py-0.5">
-      <span className="text-xs text-[var(--dim)] w-[74px] flex-none">{label}</span>
+    <div className="vec3-row flex items-center gap-2 py-0.5">
+      <span className="field-row-label text-xs text-[var(--dim)] w-[74px] flex-none">{label}</span>
       <NumField label="X" value={value[0]} onCommit={set(0)} />
       <NumField label="Y" value={value[1]} onCommit={set(1)} />
       <NumField label="Z" value={value[2]} onCommit={set(2)} />
@@ -247,9 +248,22 @@ export function App() {
   // Agent IA (menu IA de la topbar) : activable/désactivable, état
   // STRICTEMENT LOCAL à ce navigateur (aiAgent.ts), jamais synchronisé
   // avec la room. Désactivé = panneau fermé, aucun appel LanguageModel
-  // ni Gemini, aucun téléchargement de modèle.
+  // ni Gemini, aucun téléchargement de modèle. Le panneau vit en ONGLET
+  // de docking (zone de droite par défaut, avec l'Inspector, déplaçable
+  // comme les autres) ; aiPanelOpen = onglet IA au premier plan.
   const [aiEnabled, setAiEnabled] = useState<boolean>(() => readAiEnabled());
   const [aiPanelOpen, setAiPanelOpen] = useState(false);
+  // Nœud hôte stable du chat IA (même principe que le canvas 3D) : le
+  // panneau est rendu en portail dedans et le nœud est déplacé tel quel
+  // dans l'onglet IA quand il est au premier plan — changer d'onglet ou
+  // déplacer l'onglet IA de zone ne perd ni la conversation ni un
+  // streaming en cours.
+  const aiHostRef = useRef<HTMLDivElement | null>(null);
+  if (aiHostRef.current === null && typeof document !== "undefined") {
+    const node = document.createElement("div");
+    node.className = "flex flex-1 min-h-0 min-w-0";
+    aiHostRef.current = node;
+  }
   const setAiEnabledPersisted = useCallback((enabled: boolean) => {
     setAiEnabled(enabled);
     writeAiEnabled(enabled);
@@ -491,6 +505,7 @@ export function App() {
     setShowHierarchy(true);
     setShowInspector(true);
     setShowBottom(true);
+    setAiPanelOpen(false);
     log("Disposition réinitialisée localement (tailles et onglets Unity par défaut). Les autres créateurs de la room ne sont pas affectés.");
   }, [log]);
   const setLayoutSizes = useCallback((partial: Partial<EditorLayout>) => {
@@ -518,6 +533,7 @@ export function App() {
     else if (zone === "bottom") setShowBottom(true);
   }, []);
   const activateTab = useCallback((tab: DockTabId, opts?: { mobile?: boolean }) => {
+    if (tab === "ai") setAiPanelOpen(true);
     const next = activateDockTab(dockRef.current, tab);
     dockRef.current = next;
     setDock(next);
@@ -531,6 +547,7 @@ export function App() {
     return next;
   }, [showDockZone, syncTabCompat]);
   const moveTab = useCallback((tab: DockTabId, zone: DockZoneId, index?: number) => {
+    if (tab === "ai") setAiPanelOpen(true);
     const next = moveDockTab(dockRef.current, tab, zone, index);
     dockRef.current = next;
     setDock(next);
@@ -540,6 +557,26 @@ export function App() {
     log(`Onglet ${DOCK_TAB_LABELS[tab]} déplacé dans la zone ${DOCK_ZONE_LABELS[zone]} (disposition locale à ton navigateur, non synchronisée avec la room).`);
     return next;
   }, [log, showDockZone, syncTabCompat]);
+
+  // Menu IA / WebMCP : ouvrir = amener l'onglet IA au premier plan là
+  // où il est docké (droite par défaut) ; fermer = revenir à un autre
+  // onglet de sa zone (Inspector de préférence), sans désactiver l'agent.
+  const openAiPanel = useCallback((opts?: { mobile?: boolean }) => {
+    setAiPanelOpen(true);
+    return activateTab("ai", opts);
+  }, [activateTab]);
+  const closeAiPanel = useCallback(() => {
+    setAiPanelOpen(false);
+    const zone = dockZoneOf(dockRef.current, "ai");
+    if (dockRef.current.active[zone] === "ai") {
+      const neighbor = dockRef.current.zones[zone].find((t) => t === "inspector")
+        ?? dockRef.current.zones[zone].find((t) => t !== "ai");
+      if (neighbor) activateTab(neighbor);
+    }
+  }, [activateTab]);
+  // L'onglet IA est-il réellement au premier plan (zone visible incluse) ?
+  const aiForeground = aiEnabled && aiPanelOpen
+    && dock.active[dockZoneOf(dock, "ai")] === "ai";
 
   // Drag pointeur (souris + tactile, sans molette ni clic milieu) :
   // seuil de 7 px pour ne pas gêner le clic d'activation, capture du
@@ -1907,7 +1944,7 @@ export function App() {
     scene, selectedId, tool, snapOn, snapInc, playState, centerTab, bottomTab,
     showHierarchy, showInspector, showBottom, platform, blueprintId, prefabs,
     layout: effectiveLayout, setLayoutSizes, resetLayout,
-    dock, activateTab, moveTab, aiEnabled, aiPanelOpen, setAiEnabledPersisted, setAiPanelOpen,
+    dock, activateTab, moveTab, aiEnabled, aiPanelOpen: aiForeground, setAiEnabledPersisted, openAiPanel, closeAiPanel,
     pseudo, playerColor, relayUrl, standalone, isOwner, roomCode, signalingMode,
     soloProjectName: soloProjectRef.current?.scene.name ?? null,
     players, micOn, voicePeers, logs, turnConfigured: Boolean(turnUrl.trim()),
@@ -2082,7 +2119,7 @@ export function App() {
       // ---------- Lecture ----------
       {
         name: "get_editor_state",
-        description: "État complet de l'éditeur : projet/scène et son contexte (context solo = projet solo du workspace, context room = projet propre à la room rejointe, avec soloProjectName = projet solo mis de côté intact), nombre d'objets, sélection, outil actif, snap, Play/Pause, onglets, panneaux, leurs tailles locales (panelSizes) et le docking des onglets par zone (dockLayout left/center/right/bottom + onglet actif par zone), scope local-browser : jamais synchronisés avec la room, plateforme VRChat, Blueprint ID du projet courant, propriétaire/invité, historique undo/redo, prefabs du projet courant et room (code, joueurs, micro).",
+        description: "État complet de l'éditeur : projet/scène et son contexte (context solo = projet solo du workspace, context room = projet propre à la room rejointe, avec soloProjectName = projet solo mis de côté intact), nombre d'objets, sélection, outil actif, snap, Play/Pause, onglets, panneaux, leurs tailles locales (panelSizes) et le docking des onglets par zone (dockLayout left/center/right/bottom + onglet actif par zone ; l\u2019onglet IA est à droite par défaut avec l\u2019Inspector), scope local-browser : jamais synchronisés avec la room, plateforme VRChat, Blueprint ID du projet courant, propriétaire/invité, historique undo/redo, prefabs du projet courant et room (code, joueurs, micro).",
         inputSchema: schema({}),
         annotations: { readOnly: true },
         execute: () => toolOk({ state: editorState() }),
@@ -2872,15 +2909,15 @@ export function App() {
       },
       {
         name: "set_editor_view",
-        description: "Disposition de l'éditeur comme le menu Window et les onglets : vue centrale Scene/Game, onglet du bas (Project, Console, VRChat SDK, Room, Scripts), docking des onglets façon Unity (dockTab + dockZone left/center/right/bottom + dockIndex optionnel : déplace l'onglet dans la zone, comme le drag & drop ; dockTab seul = activer l'onglet là où il est docké), panneaux Hierarchy/Inspector/bas affichés ou masqués, tailles locales des zones (hierarchyWidth/inspectorWidth/bottomHeight/projectTreeWidth/scriptListWidth en px, mobilePanelHeight en % ; bornées, persistées dans ce navigateur uniquement, jamais synchronisées avec les autres créateurs d'une room), resetLayout pour revenir aux tailles et au docking Unity par défaut, agent IA (aiEnabled/aiPanel, menu IA, état local), plateforme VRChat PC/Quest, dossier Project, recherche Hierarchy, et ouverture d'un dialogue (Aide, Preferences, aide VR, New Project) ou de la documentation utilisateur (Help > Documentation, /docs dans un nouvel onglet).",
+        description: "Disposition de l'éditeur comme le menu Window et les onglets : vue centrale Scene/Game, onglet du bas (Project, Console, VRChat SDK, Room, Scripts), docking des onglets façon Unity (dockTab + dockZone left/center/right/bottom + dockIndex optionnel : déplace l'onglet dans la zone, comme le drag & drop ; dockTab seul = activer l'onglet là où il est docké), panneaux Hierarchy/Inspector/bas affichés ou masqués, tailles locales des zones (hierarchyWidth/inspectorWidth/bottomHeight/projectTreeWidth/scriptListWidth en px, mobilePanelHeight en % ; bornées, persistées dans ce navigateur uniquement, jamais synchronisées avec les autres créateurs d'une room), resetLayout pour revenir aux tailles et au docking par défaut (IA en onglet de la zone de droite), agent IA (aiEnabled/aiPanel : ouvrir amène l\u2019onglet IA au premier plan là où il est docké, menu IA, état local), plateforme VRChat PC/Quest, dossier Project, recherche Hierarchy, et ouverture d'un dialogue (Aide, Preferences, aide VR, New Project) ou de la documentation utilisateur (Help > Documentation, /docs dans un nouvel onglet).",
         inputSchema: schema({
           centerTab: { type: "string", enum: ["scene", "game"], description: "Onglet central." },
           bottomTab: { type: "string", enum: ["project", "console", "vrcsdk", "room", "scripts"], description: "Onglet du panneau du bas." },
-          dockTab: { type: "string", enum: ["hierarchy", "scene", "game", "inspector", "project", "console", "vrcsdk", "room", "scripts"], description: "Onglet à activer (seul) ou à déplacer (avec dockZone), docking façon Unity, local à ce navigateur." },
+          dockTab: { type: "string", enum: ["hierarchy", "scene", "game", "inspector", "ai", "project", "console", "vrcsdk", "room", "scripts"], description: "Onglet à activer (seul) ou à déplacer (avec dockZone), docking façon Unity, local à ce navigateur. ai = agent IA, en onglet de la zone de droite par défaut." },
           dockZone: { type: "string", enum: ["left", "center", "right", "bottom"], description: "Zone de dépôt de dockTab (gauche/centre/droite/bas)." },
           dockIndex: { type: "number", minimum: 0, maximum: 9, description: "Index d'insertion dans la zone (défaut : fin de zone)." },
           aiEnabled: { type: "boolean", description: "Agent IA activé (menu IA) : false = panneau fermé, aucun appel LanguageModel ni Gemini. État local à ce navigateur." },
-          aiPanel: { type: "boolean", description: "Ouvrir (true) ou fermer (false) le panneau de chat IA (sans effet si l'agent est désactivé, sauf activation simultanée)." },
+          aiPanel: { type: "boolean", description: "Ouvrir (true : amène l'onglet IA au premier plan) ou fermer (false : revient à un autre onglet de sa zone) le panneau de chat IA (sans effet si l'agent est désactivé, sauf activation simultanée)." },
           showHierarchy: { type: "boolean", description: "Panneau Hierarchy visible." },
           showInspector: { type: "boolean", description: "Panneau Inspector visible." },
           showBottom: { type: "boolean", description: "Panneau du bas visible." },
@@ -2906,13 +2943,16 @@ export function App() {
           if (centerTab) a.activateTab(centerTab);
           if (bottomTab) a.activateTab(bottomTab);
           const aiEnabledArg = asBool(args, "aiEnabled");
-          if (aiEnabledArg !== undefined) a.setAiEnabledPersisted(aiEnabledArg);
+          if (aiEnabledArg !== undefined) {
+            a.setAiEnabledPersisted(aiEnabledArg);
+            if (!aiEnabledArg) a.closeAiPanel();
+          }
           const aiPanelArg = asBool(args, "aiPanel");
           if (aiPanelArg !== undefined) {
-            if (aiPanelArg && (aiEnabledArg ?? a.aiEnabled)) a.setAiPanelOpen(true);
-            else if (!aiPanelArg) a.setAiPanelOpen(false);
+            if (aiPanelArg && (aiEnabledArg ?? a.aiEnabled)) a.openAiPanel();
+            else if (!aiPanelArg) a.closeAiPanel();
           }
-          const dockTab = asEnum(args, "dockTab", ["hierarchy", "scene", "game", "inspector", "project", "console", "vrcsdk", "room", "scripts"] as const);
+          const dockTab = asEnum(args, "dockTab", ["hierarchy", "scene", "game", "inspector", "ai", "project", "console", "vrcsdk", "room", "scripts"] as const);
           const dockZone = asEnum(args, "dockZone", ["left", "center", "right", "bottom"] as const);
           const dockIndex = asNum(args, "dockIndex");
           let dockLayout = a.dock;
@@ -2956,7 +2996,7 @@ export function App() {
               dockLayout: { ...dockLayout, scope: "local-browser" },
               ai: {
                 enabled: aiEnabledArg ?? a.aiEnabled,
-                panelOpen: aiPanelArg ?? a.aiPanelOpen,
+                panelOpen: aiPanelArg !== undefined ? aiPanelArg && (aiEnabledArg ?? a.aiEnabled) : a.aiPanelOpen,
                 scope: "local-browser",
               },
             },
@@ -3452,6 +3492,7 @@ export function App() {
       { label: "Room & Vocal", action: () => activateTab("room", { mobile: true }) },
       { label: "Popup de démarrage (créer / rejoindre une room)", disabled: Boolean(roomCode), action: () => reopenWelcome() },
       { label: "Console", action: () => activateTab("console", { mobile: true }) },
+      { label: "Agent IA (onglet)", action: () => activateTab("ai", { mobile: true }) },
       { label: "Ouvrir dans VSCode (scripts du projet)", action: () => { openVsCode(); } },
       { label: "Entrer en VR (WebXR)", action: () => void enterVR() },
     ],
@@ -3462,23 +3503,24 @@ export function App() {
         action: () => {
           if (aiEnabled) {
             setAiEnabledPersisted(false);
-            log("Agent IA désactivé : panneau fermé, aucun appel LanguageModel ni Gemini, aucun téléchargement de modèle.");
+            closeAiPanel();
+            log("Agent IA désactivé : onglet IA fermé, aucun appel LanguageModel ni Gemini, aucun téléchargement de modèle.");
           } else {
             setAiEnabledPersisted(true);
-            setAiPanelOpen(true);
-            log("Agent IA activé : IA locale de Chrome (LanguageModel) en priorité, repli Gemini via le serveur si elle est indisponible.");
+            openAiPanel({ mobile: true });
+            log("Agent IA activé : onglet IA au premier plan (zone de droite par défaut). IA locale de Chrome (LanguageModel) en priorité, repli Gemini via le serveur si elle est indisponible.");
           }
         },
       },
       {
-        label: "Ouvrir le panneau IA",
+        label: "Ouvrir l'onglet IA",
         disabled: !aiEnabled,
-        action: () => setAiPanelOpen(true),
+        action: () => openAiPanel({ mobile: true }),
       },
       {
-        label: "Fermer le panneau IA",
-        disabled: !aiPanelOpen,
-        action: () => setAiPanelOpen(false),
+        label: "Fermer l'onglet IA",
+        disabled: !aiForeground,
+        action: () => closeAiPanel(),
       },
     ],
     Help: [
@@ -3617,7 +3659,7 @@ export function App() {
           checked={createRoomSource === "copy"}
           onChange={() => setCreateRoomSource("copy")}
         />
-        <span>
+        <span className="flex-1 min-w-0">
           <span className="font-semibold block">Copier mon projet solo « {scene.name} »</span>
           <span className="text-[var(--dim)]">La room démarre sur une copie ; ensuite, room et solo sont indépendants.</span>
         </span>
@@ -3655,6 +3697,10 @@ export function App() {
     const node = containerRef.current;
     if (el && node && node.parentElement !== el) el.appendChild(node);
   }, []);
+  const attachAiHost = useCallback((el: HTMLDivElement | null) => {
+    const node = aiHostRef.current;
+    if (el && node && node.parentElement !== el) el.appendChild(node);
+  }, []);
 
   const dockTabLabel = (tab: DockTabId): ReactNode => {
     if (tab === "console") return <>Console{logCounts.error > 0 ? ` (${logCounts.error})` : ""}</>;
@@ -3688,7 +3734,7 @@ export function App() {
       <>
                 <div className="relative flex-1 min-h-0">
                   <div ref={attachViewport} className="absolute inset-0" />
-                  <div className="absolute bottom-2 left-2 z-10 pointer-events-none bg-black/55 text-white/90 text-[11px] leading-snug px-2.5 py-1.5 rounded max-w-[calc(100%-72px)]">
+                  <div className="viewport-hint absolute bottom-2 left-2 z-10 pointer-events-none bg-black/55 text-white/90 text-[11px] leading-snug px-2.5 py-1.5 rounded max-w-[calc(100%-72px)]">
                     {playState === "edit"
                       ? "Alt + glisser gauche : orbiter · Alt + glisser droit, boutons +/− ou touches +/− : zoom · Outil Main (Q) + glisser : pan · Clic droit maintenu + WASD/QE : vol · F : cadrer"
                       : "WASD/ZQSD : marcher · glisser : regarder · Espace : sauter · Shift : courir"}
@@ -3750,7 +3796,7 @@ export function App() {
       case "hierarchy": return (<>
                   <div className="flex items-center gap-1.5 px-2 py-1.5 border-b border-[var(--border)]">
                     <Search size={13} className="text-[var(--dim)]" />
-                    <input aria-label="Rechercher dans la Hierarchy" className="field flex-1" placeholder="Search" value={hierSearch} onChange={(e) => setHierSearch(e.target.value)} />
+                    <input aria-label="Rechercher dans la Hierarchy" className="field flex-1 min-w-0" placeholder="Search" value={hierSearch} onChange={(e) => setHierSearch(e.target.value)} />
                   </div>
                   <div
                     className="flex-1 overflow-y-auto py-1"
@@ -3790,9 +3836,9 @@ export function App() {
       </>);
       case "project": return (
 
-                    <div className="relative flex flex-1 min-h-0">
+                    <div className="project-layout">
                       <div
-                        className="flex-none border-r border-[var(--border)] py-1 overflow-y-auto hidden sm:block"
+                        className="project-tree"
                         style={{ width: effectiveLayout.projectTreeWidth }}
                       >
                         {["Assets", "Scenes", "Materials", "Prefabs", "Scripts"].map((folder) => (
@@ -3800,6 +3846,7 @@ export function App() {
                             key={folder}
                             type="button"
                             className={`hier-row w-full ${projectFolder === folder ? "selected" : ""}`}
+                            title={folder}
                             style={{ paddingLeft: folder === "Assets" ? 8 : 22 }}
                             onClick={() => setProjectFolder(folder)}
                           >
@@ -3818,6 +3865,7 @@ export function App() {
                             type="button"
                             aria-label={folder === "SDK Prefabs" ? "Prefabs du SDK VRChat Worlds" : folder}
                             className={`hier-row w-full ${projectFolder === folder ? "selected" : ""}`}
+                            title={folder}
                             style={{ paddingLeft: indent }}
                             onClick={() => setProjectFolder(folder)}
                           >
@@ -3835,15 +3883,15 @@ export function App() {
                         onResize={(v) => setLayoutSize("projectTreeWidth", v)}
                         onCommit={commitLayout}
                         onReset={() => resetLayoutSize("projectTreeWidth")}
-                        className="hidden sm:block"
+                        className="project-separator"
                         style={{ left: effectiveLayout.projectTreeWidth - 4, top: 0, bottom: 0 }}
                       />
-                      <div className="flex-1 overflow-y-auto p-2 min-w-0">
+                      <div className="project-main">
                         <div className="flex flex-wrap gap-2">
                           {(projectFolder === "Assets" || projectFolder === "Scenes") && (
                             <button
                               type="button"
-                              className="flex flex-col items-center gap-1 w-[86px] p-2 rounded hover:bg-[var(--surface2)] text-center"
+                              className="asset-tile flex flex-col items-center gap-1 w-[86px] p-2 rounded hover:bg-[var(--surface2)] text-center"
                               onClick={() => log(`Asset : Assets/Scenes/${scene.name}.unity — ${scene.objects.length} GameObjects.`)}
                               onDoubleClick={() => void saveLocal()}
                             >
@@ -3855,7 +3903,7 @@ export function App() {
                             <button
                               key={name}
                               type="button"
-                              className="flex flex-col items-center gap-1 w-[86px] p-2 rounded hover:bg-[var(--surface2)] text-center"
+                              className="asset-tile flex flex-col items-center gap-1 w-[86px] p-2 rounded hover:bg-[var(--surface2)] text-center"
                               onClick={() => { setSelectedId(o.id); log(`Matériau ${name}.mat — utilisé par ${o.name}.`); }}
                             >
                               <span className="w-[30px] h-[30px] rounded-full border border-black/40" style={{ background: o.color }} />
@@ -3866,7 +3914,7 @@ export function App() {
                             <button
                               key={p.name}
                               type="button"
-                              className="flex flex-col items-center gap-1 w-[86px] p-2 rounded hover:bg-[var(--surface2)] text-center"
+                              className="asset-tile flex flex-col items-center gap-1 w-[86px] p-2 rounded hover:bg-[var(--surface2)] text-center"
                               title="Double-clic : instancier dans la scène"
                               onClick={() => log(`Prefab ${p.name}.prefab — double-clic pour instancier.`)}
                               onDoubleClick={() => instantiatePrefab(p.name)}
@@ -3879,7 +3927,7 @@ export function App() {
                             <button
                               key={sc.id}
                               type="button"
-                              className="flex flex-col items-center gap-1 w-[86px] p-2 rounded hover:bg-[var(--surface2)] text-center"
+                              className="asset-tile flex flex-col items-center gap-1 w-[86px] p-2 rounded hover:bg-[var(--surface2)] text-center"
                               title={sc.language === "typescript" ? "TypeScript converti en Udon# à l'export" : "Udon# direct, exporté tel quel"}
                               onClick={() => { setSelectedScriptId(sc.id); activateTab("scripts"); }}
                             >
@@ -3890,7 +3938,7 @@ export function App() {
                           {projectFolder !== "Packages" && projectFolder !== "VRChat SDK - Worlds" && projectFolder !== "SDK Prefabs" && (
                           <button
                             type="button"
-                            className="flex flex-col items-center gap-1 w-[86px] p-2 rounded hover:bg-[var(--surface2)] text-center text-[var(--dim)]"
+                            className="asset-tile flex flex-col items-center gap-1 w-[86px] p-2 rounded hover:bg-[var(--surface2)] text-center text-[var(--dim)]"
                             onClick={() => fileInputRef.current?.click()}
                           >
                             <Upload size={30} />
@@ -3913,7 +3961,7 @@ export function App() {
                                 <span className="text-[11px] text-[var(--dim)]">
                                   {SDK_PREFABS.length} prefabs officiels du SDK — distincts des prefabs de ton projet (Assets/Prefabs)
                                 </span>
-                                <label className="flex items-center gap-1.5 ml-auto">
+                                <label className="sdk-search flex items-center gap-1.5 ml-auto">
                                   <Search size={13} className="text-[var(--dim)]" />
                                   <input
                                     aria-label="Rechercher un prefab SDK"
@@ -3933,7 +3981,7 @@ export function App() {
                                       e.dataTransfer.setData("application/x-sdk-prefab", pf.id);
                                       e.dataTransfer.effectAllowed = "copy";
                                     }}
-                                    className={`flex flex-col items-center gap-1 w-[118px] p-2 rounded text-center cursor-grab ${selectedSdkPrefabId === pf.id ? "bg-[var(--sel)]/40 outline outline-1 outline-[var(--sel)]" : "hover:bg-[var(--surface2)]"}`}
+                                    className={`sdk-tile flex flex-col items-center gap-1 w-[118px] p-2 rounded text-center cursor-grab ${selectedSdkPrefabId === pf.id ? "bg-[var(--sel)]/40 outline outline-1 outline-[var(--sel)]" : "hover:bg-[var(--surface2)]"}`}
                                     title={`${pf.description} Double-clic ou bouton Instancier pour poser dans la scène ; glisser-déposer sur la vue Scene accepté.`}
                                   >
                                     <button
@@ -3985,7 +4033,7 @@ export function App() {
       );
       case "console": return (
 
-                    <div className="flex-1 overflow-y-auto mono text-[12px] py-1" aria-label="Console">
+                    <div className="flex-1 min-h-0 min-w-0 overflow-y-auto mono text-[12px] py-1" aria-label="Console">
                       {logs.filter((l) => logFilters[l.type]).map((l) => (
                         <div
                           key={l.id}
@@ -4003,7 +4051,7 @@ export function App() {
                     const issues = validateVRChat(scene, platform);
                     const errors = issues.filter((i) => i.level === "error");
                     return (
-                      <div className="flex-1 overflow-y-auto p-3 grid md:grid-cols-[240px_1fr_260px] gap-4 text-[12.5px]">
+                      <div className="vrcsdk-grid">
                         <div>
                           <h3 className="font-semibold mb-1.5">Builder</h3>
                           <p className="text-[11px] text-[var(--dim)] mb-2">{UNITY_REFERENCE_LABEL}</p>
@@ -4057,7 +4105,7 @@ export function App() {
                         </div>
                         <div>
                           <h3 className="font-semibold mb-1.5">Budgets performance</h3>
-                          <dl className="grid grid-cols-2 gap-y-1 text-[12px]">
+                          <dl className="vrc-budgets">
                             <dt className="text-[var(--dim)]">Triangles (est.)</dt><dd className="mono text-right">{budgets.triangles.toLocaleString("fr-FR")}</dd>
                             <dt className="text-[var(--dim)]">Matériaux</dt><dd className="mono text-right">{budgets.materials}</dd>
                             <dt className="text-[var(--dim)]">Lumières temps réel</dt><dd className="mono text-right">{budgets.realtimeLights}</dd>
@@ -4089,9 +4137,9 @@ export function App() {
                     const compiled = current ? compileScript(current) : null;
                     const attached = current ? scene.objects.filter((o) => o.scriptId === current.id) : [];
                     return (
-                      <div className="relative flex flex-1 min-h-0">
+                      <div className="scripts-layout">
                         <div
-                          className="flex-none border-r border-[var(--border)] flex flex-col min-h-0"
+                          className="scripts-list"
                           style={{ width: `min(${effectiveLayout.scriptListWidth}px, 55%)` }}
                         >
                           <div className="flex gap-1 p-1.5 border-b border-[var(--border)]">
@@ -4153,14 +4201,15 @@ export function App() {
                           onResize={(v) => setLayoutSize("scriptListWidth", v)}
                           onCommit={commitLayout}
                           onReset={() => resetLayoutSize("scriptListWidth")}
+                          className="scripts-separator"
                           style={{ left: `calc(min(${effectiveLayout.scriptListWidth}px, 55%) - 4px)`, top: 0, bottom: 0 }}
                         />
                         {current && compiled ? (
-                          <div className="flex-1 flex flex-col min-w-0 min-h-0">
-                            <div className="flex flex-wrap items-center gap-1.5 px-2 py-1.5 border-b border-[var(--border)]">
+                          <div className="scripts-editor">
+                            <div className="scripts-toolbar flex flex-wrap items-center gap-1.5 px-2 py-1.5 border-b border-[var(--border)]">
                               <input
                                 aria-label="Nom du script"
-                                className="field mono w-44"
+                                className="script-name field mono w-44"
                                 defaultValue={current.name}
                                 key={current.id}
                                 onBlur={(e) => { if (e.target.value.trim() && e.target.value.trim() !== current.name) renameScript(current.id, e.target.value); }}
@@ -4169,7 +4218,7 @@ export function App() {
                               <span className="text-[11px] px-1.5 py-0.5 rounded bg-[var(--header)] text-[var(--dim)]">
                                 {current.language === "typescript" ? "TypeScript → Udon#" : "Udon# direct"}
                               </span>
-                              <label className="flex items-center gap-1 text-[11.5px] text-[var(--dim)]">
+                              <label className="script-attach flex items-center gap-1 text-[11.5px] text-[var(--dim)]">
                                 Attacher à
                                 <select
                                   aria-label="Attacher le script à un objet"
@@ -4210,7 +4259,7 @@ export function App() {
                             )}
                             {showCompiled ? (
                               <pre
-                                className="script-editor-text flex-1 overflow-auto bg-[#1c1f24] p-3 select-text whitespace-pre"
+                                className="compiled-code script-editor-text flex-1 min-h-0 overflow-auto bg-[#1c1f24] p-3 select-text whitespace-pre"
                                 aria-label="C# généré"
                                 data-syntax-highlight="udonsharp"
                               >
@@ -4239,11 +4288,43 @@ export function App() {
                     );
                   })(
       );
+      case "ai": return !aiEnabled ? (
+        <div key="ai-off" className="flex-1 min-h-0 overflow-y-auto p-4 flex flex-col items-start gap-3">
+          <p className="text-[12.5px] text-[var(--dim)] leading-relaxed">
+            L'agent IA est <strong className="text-[var(--text)]">désactivé</strong> : aucun appel
+            à l'IA locale de Chrome ni à Gemini, aucun téléchargement de modèle.
+            Son panneau vit ici, en onglet de la zone de droite par défaut
+            (avec l'Inspector) — déplaçable ensuite de zone en zone comme les autres onglets.
+          </p>
+          <button
+            type="button"
+            className="btn btn-accent"
+            onClick={() => { setAiEnabledPersisted(true); openAiPanel(); }}
+          >
+            Activer l'agent IA
+          </button>
+          <p className="text-[11.5px] text-[var(--dim)]">
+            Activable et désactivable à tout moment depuis le menu IA de la barre de menus.
+            État strictement local à ton navigateur, jamais synchronisé avec la room.
+          </p>
+        </div>
+      ) : !aiPanelOpen ? (
+        <div key="ai-closed" className="flex-1 min-h-0 overflow-y-auto p-4 flex flex-col items-start gap-3">
+          <p className="text-[12.5px] text-[var(--dim)] leading-relaxed">
+            Le panneau IA est fermé (l'agent reste activé, ta conversation est conservée).
+          </p>
+          <button type="button" className="btn btn-accent" onClick={() => openAiPanel()}>
+            Ouvrir le panneau IA
+          </button>
+        </div>
+      ) : (
+        <div key="ai-host" ref={attachAiHost} className="flex flex-1 min-h-0 min-w-0" />
+      );
       case "room": return (
 
-                    <div className="flex-1 overflow-y-auto p-3">
+                    <div className="flex-1 min-h-0 min-w-0 overflow-y-auto p-3">
                       {!roomCode ? (
-                        <div className="flex flex-wrap items-end gap-3">
+                        <div className="room-layout">
                           <label className="flex flex-col gap-1 text-xs text-[var(--dim)]">
                             Pseudo
                             <input {...FIELDS.savePreferences.pseudo} aria-label="Pseudo" className="field w-44" value={pseudo} onChange={(e) => setPseudo(e.target.value)} placeholder="Ton pseudo" />
@@ -4275,7 +4356,7 @@ export function App() {
                           </p>
                         </div>
                       ) : (
-                        <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-[12.5px]">
+                        <div className="room-status flex flex-wrap items-center gap-x-5 gap-y-2 text-[12.5px]">
                           <span className="flex items-center gap-2">
                             Code : <strong className="mono text-green-400">{roomCode}</strong>
                             <button
@@ -4398,7 +4479,13 @@ export function App() {
                 </>
               )}
             </div>
-            {active ? renderTabContent(active) : (
+            {/* key par onglet : force le remontage au changement d'onglet,
+                sinon React réutilise le nœud DOM et les nœuds hôtes
+                déplacés impérativement (chat IA, canvas 3D) resteraient
+                en surimpression dans le nouvel onglet. */}
+            {active ? (
+              <div key={active} className="dock-content" data-tab-content={active}>{renderTabContent(active)}</div>
+            ) : (
               <div className="flex-1 min-h-0 flex items-center justify-center p-6 text-center">
                 <p className="text-xs text-[var(--dim)]">Zone {DOCK_ZONE_LABELS[zone]} vide — glisse un onglet ici pour l'y ancrer.</p>
               </div>
@@ -4409,6 +4496,7 @@ export function App() {
     );
   };
 
+  const aiHost = aiHostRef.current;
   return (
     <div className="flex flex-col h-dvh-safe bg-[var(--bg)] overflow-hidden select-none" onClick={() => { setOpenMenu(null); setContextMenu(null); setCompMenu(null); }}>
       <input
@@ -4974,13 +5062,18 @@ export function App() {
         </div>
       )}
 
-      {/* Aide */}
-      {aiEnabled && aiPanelOpen && (
+      {/* Agent IA : rendu en portail dans son hôte stable, affiché dans
+          l'onglet IA (zone de droite par défaut) quand il est au premier
+          plan ; monté tant que l'agent est activé, même onglet masqué,
+          pour conserver conversation et streaming. Désactivé = démonté,
+          aucun appel. */}
+      {aiEnabled && aiHost && createPortal(
         <AiPanel
           tools={webMcpTools.map((t) => wrapTool(t, () => setEntered(true)))}
           sceneSummary={`${scene.name} (${roomCode ? `room ${roomCode}` : "solo"}), ${scene.objects.length} GameObjects : ${scene.objects.slice(0, 40).map((o) => `${o.name} [${o.kind}]`).join(", ")}${scene.objects.length > 40 ? ", …" : ""}. Sélection : ${selected ? selected.name : "aucune"}. Scripts : ${(scene.scripts ?? []).map((sc) => sc.name).join(", ") || "aucun"}.`}
-          onClose={() => setAiPanelOpen(false)}
-        />
+          onClose={closeAiPanel}
+        />,
+        aiHost,
       )}
 
       {helpOpen && (
@@ -5018,9 +5111,9 @@ export function App() {
                 ["Glisser un bord de zone", "Redimensionner Hierarchy, Inspector, panneau du bas, arbre Project ou liste Scripts (souris ou tactile)"],
                 ["Double-clic sur un bord", "Réinitialiser la taille de cette zone ; Window > Réinitialiser la disposition (locale) pour tout remettre par défaut"],
                 ["Bord focalisé + flèches", "Redimensionner au clavier (Maj = pas plus grand, Origine = taille par défaut)"],
-                ["Glisser un onglet", "Déplacer Hierarchy/Scene/Game/Inspector/Project/Console/VRChat SDK/Room/Scripts dans une autre zone (gauche/centre/droite/bas) ou réordonner dans la zone — souris ou tactile"],
+                ["Glisser un onglet", "Déplacer Hierarchy/Scene/Game/Inspector/IA/Project/Console/VRChat SDK/Room/Scripts dans une autre zone (gauche/centre/droite/bas) ou réordonner dans la zone — souris ou tactile"],
                 ["Onglet focalisé + Alt+flèches", "Alt+←/→ réordonner dans la zone, Alt+↑/↓ déplacer vers la zone précédente/suivante"],
-                ["Menu IA", "Activer/désactiver l'agent IA (état local à ton navigateur ; désactivé = aucun appel) : IA locale de Chrome en priorité, sinon Gemini via le serveur, actions sur l'éditeur avec confirmation pour les actions sensibles"],
+                ["Menu IA", "Activer/désactiver l'agent IA (état local à ton navigateur ; désactivé = aucun appel) : son panneau est un onglet, en zone de droite par défaut avec l'Inspector, déplaçable comme les autres ; IA locale de Chrome en priorité, sinon Gemini via le serveur, actions sur l'éditeur avec confirmation pour les actions sensibles"],
               ].map(([k, v]) => (
                 <div key={k} className="contents">
                   <span className="mono text-[var(--cyan)]">{k}</span>
@@ -5034,7 +5127,13 @@ export function App() {
               En room, redimensionner ou déplacer tes onglets ne change jamais l'écran des autres
               créateurs — la disposition ne fait partie ni du projet de la room ni de la
               synchronisation multi. Window &gt; Réinitialiser la disposition (locale) remet tout
-              par défaut. Sur mobile, glisse le bord supérieur du panneau ouvert.
+              par défaut (l'onglet IA revient alors en zone de droite, avec l'Inspector).
+              Chaque contenu d'onglet est responsive : si la largeur de sa zone ne suffit plus
+              pour son contenu horizontal, il passe en mode vertical (empilé) au lieu de
+              déborder — Project et Scripts mettent leur arbre/liste au-dessus, VRChat SDK
+              passe de 3 colonnes à 1, l'Inspector empile libellés et champs, Room et le chat
+              IA passent leurs contrôles en pleine largeur. Sur mobile, glisse le bord
+              supérieur du panneau ouvert.
             </p>
             <h3 className="font-semibold mt-4">Contrôles VR (manettes Quest)</h3>
             <div className="grid grid-cols-[150px_1fr] gap-y-1.5 mt-2">
@@ -5147,8 +5246,8 @@ function InspectorBody(props: {
   );
 
   const row = (label: string, control: ReactNode) => (
-    <div className="flex items-center gap-2 py-0.5">
-      <span className="text-xs text-[var(--dim)] w-[74px] flex-none">{label}</span>
+    <div className="field-row flex items-center gap-2 py-0.5">
+      <span className="field-row-label text-xs text-[var(--dim)] w-[74px] flex-none">{label}</span>
       {control}
     </div>
   );
@@ -5157,7 +5256,7 @@ function InspectorBody(props: {
     <div>
       {/* En-tête GameObject façon Unity */}
       <div className="p-3 border-b border-[var(--border)]">
-        <div className="flex items-center gap-2">
+        <div className="insp-head-row flex items-center gap-2">
           <input
             aria-label="GameObject actif"
             type="checkbox"
@@ -5167,13 +5266,13 @@ function InspectorBody(props: {
           />
           <input
             aria-label="Nom du GameObject"
-            className="field flex-1 font-semibold"
+            className="field flex-1 min-w-0 font-semibold"
             value={obj.name}
             onChange={(e) => update({ name: e.target.value }, false)}
           />
           <span className="text-[11px] text-[var(--dim)] flex-none">{kindLabel(obj.kind)}</span>
         </div>
-        <div className="flex gap-2 mt-2">
+        <div className="insp-taglayer flex gap-2 mt-2">
           <label className="flex items-center gap-1.5 text-xs text-[var(--dim)] flex-1 min-w-0">
             Tag
             <select aria-label="Tag" className="field flex-1 min-w-0" value={obj.tag} onChange={(e) => update({ tag: e.target.value })}>
@@ -5267,8 +5366,8 @@ function InspectorBody(props: {
 
       {obj.rigidbody.enabled && section("rigidbody", "Rigidbody", (
         <>
-          <div className="flex items-center gap-2 py-0.5">
-            <span className="text-xs text-[var(--dim)] w-[74px] flex-none">Mass</span>
+          <div className="field-row flex items-center gap-2 py-0.5">
+            <span className="field-row-label text-xs text-[var(--dim)] w-[74px] flex-none">Mass</span>
             <NumField label="kg" value={obj.rigidbody.mass} onCommit={(mass) => update({ rigidbody: { ...obj.rigidbody, mass } })} />
           </div>
           {row("Use Gravity", (
@@ -5288,19 +5387,19 @@ function InspectorBody(props: {
           {row("Color", (
             <input aria-label="Couleur de la lumière" type="color" className="w-9 h-6 bg-transparent cursor-pointer" value={obj.light.color} onChange={(e) => update({ light: { ...obj.light, color: e.target.value } }, false)} />
           ))}
-          <div className="flex items-center gap-2 py-0.5">
-            <span className="text-xs text-[var(--dim)] w-[74px] flex-none">Intensity</span>
+          <div className="field-row flex items-center gap-2 py-0.5">
+            <span className="field-row-label text-xs text-[var(--dim)] w-[74px] flex-none">Intensity</span>
             <NumField label="I" value={obj.light.intensity} step={0.1} onCommit={(intensity) => update({ light: { ...obj.light, intensity } })} />
           </div>
           {obj.kind !== "dirLight" && (
-            <div className="flex items-center gap-2 py-0.5">
-              <span className="text-xs text-[var(--dim)] w-[74px] flex-none">Range</span>
+            <div className="field-row flex items-center gap-2 py-0.5">
+              <span className="field-row-label text-xs text-[var(--dim)] w-[74px] flex-none">Range</span>
               <NumField label="m" value={obj.light.range} step={0.5} onCommit={(range) => update({ light: { ...obj.light, range } })} />
             </div>
           )}
           {obj.kind === "spotLight" && (
-            <div className="flex items-center gap-2 py-0.5">
-              <span className="text-xs text-[var(--dim)] w-[74px] flex-none">Spot Angle</span>
+            <div className="field-row flex items-center gap-2 py-0.5">
+              <span className="field-row-label text-xs text-[var(--dim)] w-[74px] flex-none">Spot Angle</span>
               <NumField label="°" value={obj.light.angle} step={1} onCommit={(angle) => update({ light: { ...obj.light, angle } })} />
             </div>
           )}
@@ -5308,20 +5407,20 @@ function InspectorBody(props: {
       ))}
 
       {obj.kind === "camera" && section("camera", "Camera", (
-        <div className="flex items-center gap-2 py-0.5">
-          <span className="text-xs text-[var(--dim)] w-[74px] flex-none">Field of View</span>
+        <div className="field-row flex items-center gap-2 py-0.5">
+          <span className="field-row-label text-xs text-[var(--dim)] w-[74px] flex-none">Field of View</span>
           <NumField label="°" value={obj.cameraFov} step={1} onCommit={(cameraFov) => update({ cameraFov })} />
         </div>
       ))}
 
       {vrc.sceneDescriptor.enabled && section("vrc-desc", "VRC Scene Descriptor", (
         <>
-          <div className="flex items-center gap-2 py-0.5">
-            <span className="text-xs text-[var(--dim)] w-[74px] flex-none">Capacity</span>
+          <div className="field-row flex items-center gap-2 py-0.5">
+            <span className="field-row-label text-xs text-[var(--dim)] w-[74px] flex-none">Capacity</span>
             <NumField label="👥" value={vrc.sceneDescriptor.capacity} step={1} onCommit={(capacity) => update({ vrc: { ...vrc, sceneDescriptor: { ...vrc.sceneDescriptor, capacity } } })} />
           </div>
-          <div className="flex items-center gap-2 py-0.5">
-            <span className="text-xs text-[var(--dim)] w-[74px] flex-none">Respawn Y</span>
+          <div className="field-row flex items-center gap-2 py-0.5">
+            <span className="field-row-label text-xs text-[var(--dim)] w-[74px] flex-none">Respawn Y</span>
             <NumField label="m" value={vrc.sceneDescriptor.respawnHeight} step={1} onCommit={(respawnHeight) => update({ vrc: { ...vrc, sceneDescriptor: { ...vrc.sceneDescriptor, respawnHeight } } })} />
           </div>
           <p className="text-[11.5px] text-[var(--dim)]">Spawns : ce Transform. Placeholder exporté, vrai composant à brancher dans Unity (SDK Worlds).</p>
@@ -5330,8 +5429,8 @@ function InspectorBody(props: {
 
       {vrc.pickup.enabled && section("vrc-pickup", "VRC Pickup", (
         <>
-          <div className="flex items-center gap-2 py-0.5">
-            <span className="text-xs text-[var(--dim)] w-[74px] flex-none">Proximity</span>
+          <div className="field-row flex items-center gap-2 py-0.5">
+            <span className="field-row-label text-xs text-[var(--dim)] w-[74px] flex-none">Proximity</span>
             <NumField label="m" value={vrc.pickup.proximity} step={0.05} onCommit={(proximity) => update({ vrc: { ...vrc, pickup: { ...vrc.pickup, proximity } } })} />
           </div>
           {row("Orientation", (
@@ -5362,8 +5461,8 @@ function InspectorBody(props: {
                   ? (state as Record<string, unknown>)[field.key] : undefined;
                 if (field.type === "number") {
                   return (
-                    <div key={field.key} className="flex items-center gap-2 py-0.5">
-                      <span className="text-xs text-[var(--dim)] w-[110px] flex-none">{field.label}</span>
+                    <div key={field.key} className="field-row flex items-center gap-2 py-0.5">
+                      <span className="field-row-label text-xs text-[var(--dim)] w-[110px] flex-none">{field.label}</span>
                       <NumField label="·" ariaLabel={`${spec.label} ${field.label}`} value={typeof value === "number" ? value : 0}
                         step={field.step ?? 0.1}
                         onCommit={(v) => setField(field.key, v)} />

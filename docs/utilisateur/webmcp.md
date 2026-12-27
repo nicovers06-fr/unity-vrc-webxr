@@ -97,7 +97,7 @@ Les identifiants et le mot de passe **TURN ne transitent jamais par WebMCP**, ni
 | `set_play_state` | Play, Pause, reprise, Step, Stop |
 | `set_tool` | Outil Main / Déplacer / Rotation / Échelle |
 | `set_snap` | Snap to Grid et incrément |
-| `set_editor_view` | Onglets, docking façon Unity (`dockTab` + `dockZone` left/center/right/bottom + `dockIndex` : déplace l'onglet comme le drag & drop ; `dockTab` seul l'active), panneaux et leurs tailles locales (`hierarchyWidth`, `inspectorWidth`, `bottomHeight`, `projectTreeWidth`, `scriptListWidth`, `mobilePanelHeight`, `resetLayout` tailles + docking — navigateur uniquement, jamais synchronisées avec la room), agent IA (`aiEnabled`/`aiPanel`, état local), plateforme, dialogues, documentation |
+| `set_editor_view` | Onglets, docking façon Unity (`dockTab` hierarchy/scene/game/inspector/ai/project/console/vrcsdk/room/scripts + `dockZone` left/center/right/bottom + `dockIndex` : déplace l'onglet comme le drag & drop, l'onglet `ai` est à droite par défaut ; `dockTab` seul l'active), panneaux et leurs tailles locales (`hierarchyWidth`, `inspectorWidth`, `bottomHeight`, `projectTreeWidth`, `scriptListWidth`, `mobilePanelHeight`, `resetLayout` tailles + docking — navigateur uniquement, jamais synchronisées avec la room), agent IA (`aiEnabled`/`aiPanel` : ouvrir amène l'onglet IA au premier plan, état local), plateforme, dialogues, documentation |
 | `clear_console` | Vider la Console |
 | `set_preferences` | Pseudo, couleur, URL du relais |
 | `enter_vr` | Entrer en VR immersive — **consequential** |

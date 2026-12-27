@@ -89,13 +89,17 @@ check("second participant toujours sur ses tailles après le resize de A",
 // 5. Docking des onglets : défaut Unity, déplacement de zone en zone,
 //    réordonnancement, zone vide, réparation, persistance locale A/B,
 //    et 0 op en room (la disposition des onglets n'est pas dans le projet).
-check("dock par défaut = disposition Unity",
+check("dock par défaut = disposition Unity + IA à droite",
   JSON.stringify(readDockLayout(fakeStorage())) === JSON.stringify(DEFAULT_DOCK_LAYOUT));
+check("onglet IA en zone de droite par défaut, avec l'Inspector",
+  DEFAULT_DOCK_LAYOUT.zones.right.join(",") === "inspector,ai"
+  && DEFAULT_DOCK_LAYOUT.active.right === "inspector"
+  && dockZoneOf(DEFAULT_DOCK_LAYOUT, "ai") === "right");
 {
   // Bas -> droite (Console à côté de l'Inspector), puis retour en bas.
   const moved = moveDockTab(DEFAULT_DOCK_LAYOUT, "console", "right");
   check("onglet du bas déposé dans la zone de droite",
-    moved.zones.right.join(",") === "inspector,console"
+    moved.zones.right.join(",") === "inspector,ai,console"
     && !moved.zones.bottom.includes("console")
     && moved.active.right === "console"
     && dockZoneOf(moved, "console") === "right");
@@ -128,18 +132,31 @@ check("dock par défaut = disposition Unity",
     active: { left: "scripts", center: "game", right: "inspector", bottom: "project" },
   });
   const allTabs = Object.values(repaired.zones).flat();
-  check("disposition relue réparée (9 onglets, sans doublon, actifs valides)",
-    allTabs.length === 9 && new Set(allTabs).size === 9
+  check("disposition relue réparée (10 onglets, sans doublon, actifs valides)",
+    allTabs.length === 10 && new Set(allTabs).size === 10
     && repaired.zones.left.join(",") === "console,hierarchy"
+    && repaired.zones.right.includes("ai")
     && repaired.active.left === "console"
     && repaired.active.center === "game");
-  check("dock illisible = défaut Unity",
+  const legacy = normalizeDockLayout({
+    zones: { left: ["hierarchy"], center: ["scene", "game"], right: ["inspector"], bottom: ["scripts", "project", "console", "vrcsdk", "room"] },
+    active: { left: "hierarchy", center: "scene", right: "inspector", bottom: "scripts" },
+  });
+  check("ancienne disposition sans IA : onglet IA ajouté à droite, reste inchangé",
+    legacy.zones.right.join(",") === "inspector,ai"
+    && legacy.zones.bottom.join(",") === "scripts,project,console,vrcsdk,room"
+    && legacy.active.bottom === "scripts" && legacy.active.right === "inspector");
+  const aiMoved = moveDockTab(DEFAULT_DOCK_LAYOUT, "ai", "bottom");
+  check("onglet IA déplaçable comme les autres (droite -> bas)",
+    dockZoneOf(aiMoved, "ai") === "bottom" && aiMoved.active.bottom === "ai"
+    && aiMoved.zones.right.join(",") === "inspector");
+  check("dock illisible = défaut Unity + IA à droite",
     JSON.stringify(normalizeDockLayout(42)) === JSON.stringify(DEFAULT_DOCK_LAYOUT));
   // Persistance locale : A déplace, B inchangé, rechargement de A fidèle.
   const dockA = fakeStorage(); const dockB = fakeStorage();
   writeDockLayout(moveDockTab(DEFAULT_DOCK_LAYOUT, "scripts", "right", 0), dockA);
   check("participant A retrouve son docking après rechargement",
-    readDockLayout(dockA).zones.right.join(",") === "scripts,inspector");
+    readDockLayout(dockA).zones.right.join(",") === "scripts,inspector,ai");
   check("participant B garde la disposition Unity par défaut",
     JSON.stringify(readDockLayout(dockB)) === JSON.stringify(DEFAULT_DOCK_LAYOUT));
   check("clé dock locale unique, sans projet ni code de room",
