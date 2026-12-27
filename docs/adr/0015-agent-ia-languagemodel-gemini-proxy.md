@@ -71,6 +71,25 @@ passer au backup.
   (30 demandes / 10 min) car la route est publique comme le reste du
   serveur : le quota de la clé du propriétaire est consommable par les
   visiteurs, risque documenté (quota Google AI Studio recommandé).
+  Correction 2026-12-27 (bug production « flux SSE fermé sans delta
+  ni done », seul l'événement `model` arrivait) : la cause n'était ni
+  le schéma Interactions (revérifié champ par champ contre la doc
+  officielle : endpoint, en-têtes `x-goog-api-key` + `Api-Revision:
+  2026-05-20`, `system_instruction` chaîne, étapes
+  `user_input`/`model_output`, `store: false`, `stream: true`,
+  événements `step.delta`/`error`/`done`) ni le parseur, mais le
+  standalone qui détectait la déconnexion via `req.on('close')` —
+  sous Node cet événement se déclenche dès le corps de requête lu,
+  donc l'appel Gemini était aborté en quelques ms. Déconnexion =
+  `res.on('close')` avant fin de réponse. Le propriétaire a confirmé
+  que la même requête fonctionne depuis Bruno (endpoint, clé et
+  modèle `gemini-4-helium` bons) : la cascade garde donc l'ID demandé
+  tel quel — la page modèle officielle liste `gemini-helium`, et si
+  l'upstream rejetait un jour l'ID demandé, statut + corps brut
+  s'afficheront et le backup prendra le relais. Toute erreur upstream affiche
+  désormais statut HTTP, événements vus et début du flux brut.
+  Régression couverte par `server/test-standalone.mjs` (faux upstream
+  lent + rejet 404 puis backup streamé).
 - **Espace Muse hébergé** : pas de route Gemini (aucune clé là-bas) ;
   LanguageModel reste utilisable, le 404 du proxy est expliqué
   simplement dans le panneau.

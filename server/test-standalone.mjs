@@ -24,6 +24,7 @@
 // lui-même tourne sous Node >= 18 (+ pilote pg installé).
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -41,6 +42,7 @@ function startServer(extraEnv) {
   const env = { ...process.env, PORT: String(PORT), HOST: '127.0.0.1', ...extraEnv };
   if (!('DATABASE_URL' in extraEnv)) delete env.DATABASE_URL;
   if (!('GEMINI_API_KEY' in extraEnv)) delete env.GEMINI_API_KEY;
+  if (!('GEMINI_INTERACTIONS_URL' in extraEnv)) delete env.GEMINI_INTERACTIONS_URL;
   const srv = spawn(process.execPath, ['server/standalone.mjs'], {
     cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -278,6 +280,87 @@ try {
   check('IA : /ai/chat messages invalides = 400', aiBad.status === 400);
   await checkRelay('MAP-TEST-0001');
   srv.kill('SIGTERM'); await wait(500);
+
+  // --- 1bis. Agent IA AVEC clé, faux upstream Gemini LENT (régression
+  // bug production 2026-12-27 « flux SSE fermé sans delta ni done » :
+  // le standalone écoutait req.on('close'), qui sous Node se déclenche
+  // dès le corps de requête lu — l'appel Gemini était aborté en
+  // quelques ms et le client ne recevait que l'événement model).
+  // Ici l'upstream met 400 ms à répondre : le flux client doit quand
+  // même contenir model + delta + done. Helium est rejeté en 404 par
+  // le faux upstream (modèle inconnu) : cascade vers le backup, qui
+  // streame au format officiel Interactions.
+  {
+    const upstreamCalls = [];
+    const upstream = http.createServer((req, res) => {
+      const chunks = [];
+      req.on('data', (c) => chunks.push(c));
+      req.on('end', () => {
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        upstreamCalls.push({ url: req.url, headers: req.headers, body });
+        setTimeout(() => {
+          if (body.model === 'gemini-4-helium') {
+            res.writeHead(404, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ error: { message: 'model not found (faux upstream)' } }));
+            return;
+          }
+          res.writeHead(200, { 'content-type': 'text/event-stream' });
+          res.write('event: interaction.created\n'
+            + `data: ${JSON.stringify({ interaction: { id: 'v1_test', status: 'in_progress', object: 'interaction', model: body.model }, event_type: 'interaction.created' })}\n\n`);
+          setTimeout(() => {
+            res.write('event: step.delta\n'
+              + `data: ${JSON.stringify({ index: 1, delta: { text: 'Bonjour depuis le backup.', type: 'text' }, event_type: 'step.delta' })}\n\n`);
+            res.write('event: interaction.completed\n'
+              + `data: ${JSON.stringify({ interaction: { id: 'v1_test', status: 'completed', object: 'interaction', model: body.model }, event_type: 'interaction.completed' })}\n\n`);
+            res.end('event: done\ndata: [DONE]\n\n');
+          }, 200);
+        }, 400);
+      });
+    });
+    await new Promise((r) => upstream.listen(0, '127.0.0.1', r));
+    const upstreamPort = upstream.address().port;
+    srv = startServer({
+      GEMINI_API_KEY: 'cle-de-test-fictive',
+      GEMINI_INTERACTIONS_URL: `http://127.0.0.1:${upstreamPort}/v1beta/interactions?alt=sse`,
+    });
+    health = await waitHealth(srv);
+    const startedAt = Date.now();
+    const aiRes = await fetch(`${BASE}/ai/chat`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        messages: [
+          { role: 'system', content: 'Tu es un agent.' },
+          { role: 'user', content: 'dis bonjour' },
+        ],
+      }),
+    });
+    const aiText = await aiRes.text();
+    const elapsed = Date.now() - startedAt;
+    const aiEvents = aiText.split('\n')
+      .filter((l) => l.startsWith('data: '))
+      .map((l) => JSON.parse(l.slice(6)));
+    check('IA régression req-close : upstream lent, flux client complet (model, delta, done)',
+      aiEvents.some((e) => e.type === 'delta' && e.text === 'Bonjour depuis le backup.')
+      && aiEvents[aiEvents.length - 1]?.type === 'done'
+      && elapsed >= 800,
+      `${elapsed} ms, événements: ${aiEvents.map((e) => e.type).join(',')}`);
+    check('IA régression : cascade helium rejeté (404) puis backup, requête officielle champ par champ',
+      upstreamCalls.length === 2
+      && upstreamCalls[0].body.model === 'gemini-4-helium'
+      && upstreamCalls[1].body.model === 'gemini-3.5-flash-lite'
+      && upstreamCalls.every((c) => c.url === '/v1beta/interactions?alt=sse'
+        && c.headers['x-goog-api-key'] === 'cle-de-test-fictive'
+        && c.headers['api-revision'] === '2026-05-20'
+        && c.body.system_instruction === 'Tu es un agent.'
+        && c.body.store === false && c.body.stream === true
+        && JSON.stringify(c.body.input) === JSON.stringify([
+          { type: 'user_input', content: [{ type: 'text', text: 'dis bonjour' }] },
+        ])),
+      JSON.stringify(upstreamCalls.map((c) => c.body.model)));
+    srv.kill('SIGTERM'); await wait(500);
+    upstream.close();
+  }
 
   // --- 2. DATABASE_URL invalide : erreur sans fuite de mot de passe.
   srv = startServer({ DATABASE_URL: 'postgres://user:motdepasse-secret@127.0.0.1:1/unity_vrc_webxr' });

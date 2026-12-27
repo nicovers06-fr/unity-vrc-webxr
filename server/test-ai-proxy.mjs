@@ -101,6 +101,11 @@ check('timeout premier morceau de production = 10 s',
   check('clé en en-tête, jamais dans l\'URL',
     calls.every((c) => c.headers['x-goog-api-key'] === 'cle-de-test-fictive'
       && !c.url.includes('cle-de-test-fictive')));
+  check('en-têtes officiels champ par champ, rien d\'autre (content-type, x-goog-api-key, Api-Revision)',
+    calls.every((c) => JSON.stringify(Object.keys(c.headers).sort())
+        === JSON.stringify(['Api-Revision', 'content-type', 'x-goog-api-key'])
+      && c.headers['content-type'] === 'application/json'
+      && c.headers['Api-Revision'] === '2026-05-20'));
   check('body sortant Interactions, sans "messages" ni ancien format',
     calls.every((c) => Object.keys(c.body).sort().join(',')
         === 'input,model,store,stream,system_instruction'
@@ -135,6 +140,9 @@ check('timeout premier morceau de production = 10 s',
     && /Aucun des modèles Gemini/.test(error.message)
     && error.detail.includes('gemini-4-helium')
     && error.detail.includes('gemini-3.5-flash-lite'));
+  check('rejet upstream : statut HTTP + corps brut dans le détail affiché',
+    error.detail.includes('statut HTTP upstream: 429')
+    && error.detail.includes('corps brut upstream: quota'));
 }
 
 // 3. Clé absente : aucun appel réseau, message clair.
@@ -460,6 +468,10 @@ check('messages invalides rejetés',
     && /sans aucun morceau de texte/.test(error.detail)
     && error.detail.includes('interaction.created')
     && !events.some((e) => e.type === 'done'));
+  check('flux sans texte : statut upstream + événements vus + début brut affichés',
+    error.detail.includes('statut HTTP upstream: 200')
+    && error.detail.includes('événements vus: interaction.created')
+    && error.detail.includes('début du flux brut: event: interaction.created'));
 }
 
 // 15. Aucun delta mais texte complet dans interaction.completed

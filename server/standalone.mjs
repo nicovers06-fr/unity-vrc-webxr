@@ -111,7 +111,8 @@ import { createRelay, loadDotEnv, MAX_PEERS_PER_ROOM } from './websocket-relay/r
 import { runPostgresMigrations } from './migrate.mjs';
 import { serveDocs, docsAvailable } from './docs.mjs';
 import {
-  GEMINI_FIRST_CHUNK_TIMEOUT_MS, GEMINI_MODELS, createGeminiChat, validateAiMessages,
+  GEMINI_FIRST_CHUNK_TIMEOUT_MS, GEMINI_INTERACTIONS_URL, GEMINI_MODELS,
+  createGeminiChat, validateAiMessages,
 } from './ai-proxy.mjs';
 
 const serverDir = path.dirname(fileURLToPath(import.meta.url));
@@ -143,7 +144,14 @@ const MAX_BODY_BYTES = 1024 * 1024;
 // Agent IA : clé Gemini lue côté serveur uniquement (environnement ou
 // .env chargé ci-dessus). Jamais exposée au client, jamais loggée.
 const GEMINI_API_KEY = process.env.GEMINI_API_KEY || '';
-const geminiChat = createGeminiChat({ apiKey: GEMINI_API_KEY });
+// Endpoint Interactions officiel par défaut. GEMINI_INTERACTIONS_URL
+// (environnement serveur uniquement) permet de pointer un faux serveur
+// en test ou un endpoint alternatif auto-hébergé ; en production, ne
+// pas le définir.
+const geminiChat = createGeminiChat({
+  apiKey: GEMINI_API_KEY,
+  interactionsUrl: process.env.GEMINI_INTERACTIONS_URL || GEMINI_INTERACTIONS_URL,
+});
 // Limite de débit simple par IP pour /ai/chat (la clé est celle du
 // propriétaire : on borne la consommation par visiteur).
 const AI_RATE_LIMIT = 30;
@@ -633,7 +641,14 @@ const server = http.createServer((req, res) => {
       res.flushHeaders();
       req.socket.setNoDelay(true);
       const abort = new AbortController();
-      req.on('close', () => abort.abort());
+      // Déconnexion du client = fermeture de la RÉPONSE avant sa fin.
+      // Surtout pas req.on('close') : sous Node, l'événement 'close' de
+      // la requête entrante se déclenche dès le corps entièrement lu
+      // (quelques ms après 'end'), pas à la déconnexion — l'écouter ici
+      // abortait l'appel Gemini immédiatement, et le client ne recevait
+      // que l'événement model avant une fermeture sans delta ni done
+      // (bug production 2026-12-27, reproduit en local).
+      res.on('close', () => { if (!res.writableEnded) abort.abort(); });
       const emit = (event) => {
         if (!res.writableEnded) res.write(`data: ${JSON.stringify(event)}\n\n`);
       };
@@ -643,6 +658,17 @@ const server = http.createServer((req, res) => {
       heartbeat.unref?.();
       try {
         await geminiChat(messages, emit, abort.signal);
+      } catch (err) {
+        // Jamais de fermeture silencieuse : toute défaillance inattendue
+        // du proxy devient un événement error lisible côté client.
+        if (!abort.signal.aborted) {
+          emit({
+            type: 'error',
+            code: 'proxy_error',
+            message: 'Le proxy Gemini du serveur a échoué de façon inattendue. Réessaie ta demande.',
+            detail: err instanceof Error ? err.message : String(err),
+          });
+        }
       } finally {
         clearInterval(heartbeat);
       }

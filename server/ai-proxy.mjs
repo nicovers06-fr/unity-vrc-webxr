@@ -31,10 +31,17 @@
 // jamais dans une URL (en-tête x-goog-api-key), jamais loggée.
 //
 // Modèles essayés dans l'ordre, en cascade, en commençant DIRECTEMENT
-// par gemini-4-helium : si un modèle échoue AVANT d'avoir émis le
-// moindre texte, on passe au suivant ; un échec en plein flux n'est pas
+// par Helium : si un modèle échoue AVANT d'avoir émis le moindre
+// texte, on passe au suivant ; un échec en plein flux n'est pas
 // rejoué (le texte déjà affiché ne doit pas doubler).
-//   1. gemini-4-helium
+//   1. gemini-4-helium (tel que demandé par le propriétaire, qui a
+//      vérifié le 2026-12-27 que la même requête fonctionne depuis
+//      Bruno : endpoint, clé et modèle sont bons, le bug était dans
+//      notre code — voir standalone.mjs, déconnexion res.on('close')).
+//      Note : la page modèle officielle liste « gemini-helium »
+//      (https://aistudio.google.com/docs/models/gemini-helium) ; si
+//      l'upstream rejetait un jour l'ID demandé, le statut et le corps
+//      brut s'affichent dans l'erreur et le backup prend le relais.
 //   2. gemini-3.5-flash-lite (backup)
 // Timeout premier morceau, appliqué à CHAQUE modèle de la cascade : si
 // au bout de 10 secondes aucun morceau de réponse streamée (premier
@@ -53,7 +60,11 @@ export const GEMINI_MODELS = [
 // modèle. Injectable dans createGeminiChat (tests) ; 10 s en production.
 export const GEMINI_FIRST_CHUNK_TIMEOUT_MS = 10_000;
 
-const GEMINI_INTERACTIONS_URL = 'https://generativelanguage.googleapis.com/v1beta/interactions?alt=sse';
+// Endpoint officiel Interactions en SSE (exemple REST multi-tours de
+// la doc : POST /v1beta/interactions?alt=sse, en-têtes x-goog-api-key
+// + Api-Revision). Injectable dans createGeminiChat (tests faux
+// serveur, endpoint alternatif auto-hébergé) ; officiel par défaut.
+export const GEMINI_INTERACTIONS_URL = 'https://generativelanguage.googleapis.com/v1beta/interactions?alt=sse';
 const GEMINI_API_REVISION = '2026-05-20';
 export const AI_MAX_MESSAGES = 40;
 export const AI_MAX_MESSAGE_CHARS = 24_000;
@@ -127,6 +138,7 @@ export function extractInteractionText(interaction) {
 async function streamOneModel({
   model, apiKey, messages, fetchFn, signal, emit,
   firstChunkTimeoutMs = GEMINI_FIRST_CHUNK_TIMEOUT_MS,
+  interactionsUrl = GEMINI_INTERACTIONS_URL,
 }) {
   const timeoutMs = Number.isFinite(firstChunkTimeoutMs) && firstChunkTimeoutMs > 0
     ? firstChunkTimeoutMs
@@ -139,6 +151,15 @@ async function streamOneModel({
   let emitted = 0;
   let timedOut = false;
   let reader = null;
+  // Diagnostic upstream, joint à CHAQUE erreur de cette tentative pour
+  // qu'un retest soit diagnosticable en une capture : statut HTTP,
+  // types d'événements SSE vus, début du flux brut.
+  let upstreamStatus = null;
+  const seenEventTypes = [];
+  let rawSample = '';
+  const diagnosticDetail = () => `statut HTTP upstream: ${upstreamStatus ?? 'aucun (pas de réponse reçue)'}\n`
+    + `événements vus: ${seenEventTypes.join(', ') || 'aucun'}\n`
+    + `début du flux brut: ${rawSample.slice(0, 500) || '(vide)'}`;
   const timeoutError = () => {
     const err = new Error(
       `Gemini ${model} : aucun morceau de réponse après ${formatTimeout(timeoutMs)}, `
@@ -146,6 +167,7 @@ async function streamOneModel({
     );
     err.code = 'first_chunk_timeout';
     err.emitted = 0;
+    err.detail = diagnosticDetail();
     return err;
   };
   // Le timeout fait aussi échouer l'attente en cours (fetch, lecture du
@@ -178,18 +200,21 @@ async function streamOneModel({
   if (signal?.aborted) controller.abort(signal.reason);
   else signal?.addEventListener?.('abort', onParentAbort, { once: true });
   try {
-    const res = await awaitFirstChunk(fetchFn(GEMINI_INTERACTIONS_URL, {
+    const res = await awaitFirstChunk(fetchFn(interactionsUrl, {
       method: 'POST',
+      // En-têtes exactement ceux de l'exemple REST officiel (et d'un
+      // appel Bruno qui fonctionne, vérifié par le propriétaire) :
+      // Content-Type, x-goog-api-key, Api-Revision. Rien d'autre —
+      // pas d'Accept maison, la clé jamais dans l'URL ni loggée.
       headers: {
         'content-type': 'application/json',
-        accept: 'text/event-stream',
-        // Clé en en-tête uniquement : jamais dans l'URL, jamais loggée.
         'x-goog-api-key': apiKey,
         'Api-Revision': GEMINI_API_REVISION,
       },
       body: JSON.stringify(toGeminiBody(model, messages)),
       signal: controller.signal,
     }));
+    upstreamStatus = res.status;
     if (timedOut && emitted === 0) {
       res.body?.cancel?.().catch(() => {});
       throw timeoutError();
@@ -197,20 +222,17 @@ async function streamOneModel({
     if (!res.ok || !res.body) {
       const detail = res.body ? await awaitFirstChunk(res.text().catch(() => '')) : '';
       if (timedOut && emitted === 0) throw timeoutError();
+      // Modèle rejeté / clé refusée / quota : statut + corps brut
+      // upstream dans le détail, jamais un flux vide inexpliqué.
       const err = new Error(`Gemini ${model} : HTTP ${res.status}`);
-      err.detail = detail.slice(0, 500);
+      err.detail = `statut HTTP upstream: ${res.status}\n`
+        + `corps brut upstream: ${detail.slice(0, 500) || '(vide)'}`;
       err.status = res.status;
       throw err;
     }
     reader = res.body.getReader();
     const decoder = new TextDecoder();
     let buffer = '';
-    // Diagnostic brut (types d'événements vus, début du flux) : joint au
-    // détail d'erreur si le flux se termine sans le moindre texte, pour
-    // ne plus jamais laisser un silence inexpliqué (bug 2026-12-27 :
-    // seul l'événement model arrivait côté client).
-    const seenEventTypes = [];
-    let rawSample = '';
     let completedText = '';
     const emitText = (text) => {
       if (!text) return;
@@ -237,7 +259,7 @@ async function streamOneModel({
         ?? (parsed?.interaction?.status === 'failed' ? parsed.interaction : null);
       if (errorPayload) {
         const err = new Error(`Gemini ${model} : ${errorPayload.message ?? 'erreur du modèle'}`);
-        err.detail = JSON.stringify(errorPayload).slice(0, 500);
+        err.detail = `${JSON.stringify(errorPayload).slice(0, 500)}\n${diagnosticDetail()}`;
         err.emitted = emitted;
         throw err;
       }
@@ -306,8 +328,7 @@ async function streamOneModel({
         + `(événements reçus : ${seenEventTypes.join(', ') || 'aucun'})`,
       );
       err.code = 'empty_stream';
-      err.detail = `événements: ${seenEventTypes.join(', ') || 'aucun'}\n`
-        + `début du flux brut: ${rawSample.slice(0, 500) || '(vide)'}`;
+      err.detail = diagnosticDetail();
       err.emitted = 0;
       throw err;
     }
@@ -316,6 +337,12 @@ async function streamOneModel({
     // Timeout premier morceau (et pas un abandon de l'utilisateur) :
     // erreur typée pour que la cascade passe au backup.
     if (timedOut && emitted === 0 && !signal?.aborted) throw timeoutError();
+    // Échec réseau / lecture sans détail propre : joindre le
+    // diagnostic upstream (statut, événements, brut) pour la capture.
+    if (err && typeof err === 'object' && !err.detail
+      && err.name !== 'AbortError' && !signal?.aborted) {
+      err.detail = diagnosticDetail();
+    }
     throw err;
   } finally {
     clearTimer();
@@ -339,6 +366,7 @@ export function createGeminiChat({
   fetchFn = fetch,
   models = GEMINI_MODELS,
   firstChunkTimeoutMs = GEMINI_FIRST_CHUNK_TIMEOUT_MS,
+  interactionsUrl = GEMINI_INTERACTIONS_URL,
 } = {}) {
   return async function geminiChat(messages, emit, signal) {
     if (!apiKey) {
@@ -364,7 +392,8 @@ export function createGeminiChat({
       try {
         emit({ type: 'model', model });
         await streamOneModel({
-          model, apiKey, messages, fetchFn, signal, emit: trackingEmit, firstChunkTimeoutMs,
+          model, apiKey, messages, fetchFn, signal, emit: trackingEmit,
+          firstChunkTimeoutMs, interactionsUrl,
         });
         emit({ type: 'done', model });
         return { ok: true, model };
