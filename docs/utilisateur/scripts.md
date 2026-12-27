@@ -32,6 +32,21 @@ Deux conditions, dites honnêtement :
 
 Les noms de fichiers dans le clone suivent la règle des scripts (lettres, chiffres, `_`) et seuls les fichiers directs de `Assets/Scripts/` en `.ts` / `.cs` sont synchronisés.
 
+### Déclarations de types Udon# intégrées (plus de soulignements rouges)
+
+Le clone embarque les **déclarations de types TypeScript des APIs Udon# / Unity / VRChat** (`vscode/udon.d.ts` dans le repo, copie chargée dans Monaco comme bibliothèque de types, aussi servie sur `/vscode/udon.d.ts` pour un vrai VS Code). Les identifiants du dialecte sont donc connus de l'éditeur : `UdonSharpBehaviour` et ses événements (`Interact`, `OnPlayerJoined`, `OnDeserialization`…), types primitifs (`int`, `float`, `bool`…), `Debug.Log/LogWarning/LogError`, `GameObject`, `Transform`, `Vector2/3/4`, `Quaternion`, `Color`, `Time`, `Mathf`, `Random`, `Input`, `Physics`, `RaycastHit`, `Collider`, `Rigidbody`, `Renderer`, `Material`, `AudioSource`, `Animator`, composants UI et TextMeshPro, `Networking`, `VRCPlayerApi`, `VRCUrl`, `DataToken/DataList/DataDictionary`, `VRCJson`, `SendCustomEvent`, `SendCustomEventDelayedSeconds`, `RequestSerialization`, décorateur `@UdonSynced`… L'autocomplétion et le survol Monaco en profitent aussi.
+
+En session éditeur de map (ou dès qu'un `Assets/Scripts/*.ts` existe), le clone applique en plus les options du dialecte : décorateurs expérimentaux (`@UdonSynced`), champs publics sans initialiseur acceptés (ils sont réglés dans l'Inspector Unity, ex. `public target: GameObject;`), références nullables comme en C#. **Les autres diagnostics restent actifs** : un identifiant inconnu, un mauvais type de champ ou d'argument sont toujours soulignés en rouge — c'est une vraie erreur à corriger.
+
+Ce fichier de déclarations n'est **pas** un script du projet : il n'est ni synchronisé vers l'éditeur, ni exporté dans le zip VRChat.
+
+Approximations du typage, dites honnêtement :
+
+- `int` / `float` / `double` sont des alias de `number` (TypeScript ne distingue pas les nombres C#) : pas de division entière, pas de suffixe `1.5f`.
+- Les opérateurs C# surchargés (`Vector3 + Vector3`, `Quaternion * Vector3`) ne sont pas typables en TypeScript : écris `new Vector3(a.x + b.x, a.y + b.y, a.z + b.z)`, ou passe par `Transform.Translate` / `Vector3.Lerp`.
+- Les paramètres C# `out` (`Physics.Raycast`, `VRCJson.TryDeserializeFromJson`) sont déclarés en paramètre ordinaire : passe un objet, il reçoit le résultat.
+- `GetComponent<T>()` est reconnu par Monaco mais refusé par le convertisseur (génériques non supportés) : préfère un champ typé réglé dans l'Inspector.
+
 ## TypeScript : le sous-ensemble converti
 
 Le convertisseur couvre un sous-ensemble honnête et documenté. La forme attendue :
@@ -60,8 +75,8 @@ export class MonBouton extends UdonSharpBehaviour {
 
 - **Une classe exportée** par fichier, héritant de `UdonSharpBehaviour`. Les `using` UdonSharp / UnityEngine / VRC.SDKBase / VRC.Udon sont générés automatiquement.
 - **Champs typés** : `public nom: Type = valeur;` (aussi `private`, `protected`, `readonly`). Un champ public devient un champ réglable dans l'Inspector Unity. Préfixe un champ de `// @UdonSynced` (ou `@UdonSynced`) pour générer l'attribut `[UdonSynced]` de synchronisation réseau.
-- **Types** : `number`/`float`, `int`, `double`, `string`, `boolean`/`bool`, `void`, `Vector3`, `Vector2`, `Quaternion`, `Color`, `GameObject`, `Transform`, `AudioSource`, `Renderer`, `Material`, `Collider`, `Rigidbody`, `Light`, `Camera`, `VRCPlayerApi`, `UdonBehaviour`, `object`, et les tableaux `Type[]`.
-- **Méthodes** : `Start`, `Update`, tes méthodes propres, et les événements VRChat reconnus, convertis en `public override` automatiquement : `Interact`, `OnPlayerJoined`, `OnPlayerLeft`, `OnPlayerTriggerEnter/Exit/Stay`, `OnPlayerCollisionEnter/Exit/Stay`, `OnPlayerRespawn`, `OnPickup`, `OnDrop`, `OnPickupUseDown/Up`, `OnOwnershipTransferred`, `OnDeserialization`, `OnPostSerialization`, `OnVideoReady/Play/Pause/End`, `OnStationEntered/Exited`.
+- **Types** : `number`/`float`, `int`, `double`, `string`, `boolean`/`bool`, `void`, les autres primitifs C# (`byte`, `uint`, `long`, `char`…), `Vector2/3/4`, `Quaternion`, `Color`/`Color32`, `Rect`, `Bounds`, `Ray`/`RaycastHit`, `GameObject`, `Transform`/`RectTransform`, composants Unity (`AudioSource`, `Renderer`, `MeshRenderer`, `Material`, `Collider` et ses formes, `Rigidbody`, `Light`, `Camera`, `Animator`, `ParticleSystem`…), composants UI et TextMeshPro (`Canvas`, `Button`, `Toggle`, `Slider`, `TextMeshProUGUI`…), types VRChat (`VRCPlayerApi`, `VRCUrl`, `UdonBehaviour`, `VRCPickup`, `VRCStation`, `VRCObjectPool`, lecteurs vidéo…), Data Containers (`DataToken`, `DataList`, `DataDictionary`), enums courants (`KeyCode`, `NetworkEventTarget`, `TokenType`…), `object`, et les tableaux `Type[]`. Les `using` des namespaces utilisés (`VRC.SDK3.Data`, `VRC.SDK3.Components`, `UnityEngine.UI`, `TMPro`…) sont générés automatiquement, seulement quand le script les nomme. Ce sont les mêmes types que les déclarations intégrées au clone VS Code (voir ci-dessus).
+- **Méthodes** : `Start`, `Update`, tes méthodes propres, et les événements VRChat reconnus, convertis en `public override` automatiquement : `Interact`, `OnPlayerJoined`, `OnPlayerLeft`, `OnPlayerTriggerEnter/Exit/Stay`, `OnPlayerCollisionEnter/Exit/Stay`, `OnPlayerRespawn`, `OnPickup`, `OnDrop`, `OnPickupUseDown/Up`, `OnOwnershipTransferred`, `OnOwnershipRequest`, `OnDeserialization`, `OnPreSerialization`, `OnPostSerialization`, `OnMasterTransferred`, `OnVideoReady/Start/Play/Pause/End/Loop/Error`, `OnStationEntered/Exited`, `OnAvatarChanged`, `OnImageLoadSuccess/Error`, `OnStringLoadSuccess/Error`, `OnPlayerDataUpdated`, `OnContactEnter/Exit`, `InputJump/Use/Grab/Drop/Move…/Look…`, `PostLateUpdate`.
 - **Paramètres typés** obligatoires : `MaMethode(compteur: int, nom: string): void`.
 - **Corps de méthode** : `if/else`, `for` classique, `for (const x of liste)` (converti en `foreach`), `while`, opérateurs habituels, déclarations locales typées (`const vitesse: float = 2.5;`) ou `var` implicites, appels Unity/VRChat courants (`Debug.Log`, `transform.position`, `gameObject.SetActive`, `Networking.LocalPlayer`…).
 - **Conversions automatiques** : `===` → `==`, `!==` → `!=`, `console.log` → `Debug.Log`, `Math.` → `Mathf.`, template literals (texte entre backticks avec `${…}`) → chaînes interpolées C# `$"…"`.

@@ -23,6 +23,10 @@
 //                       dans l'URL) et les modifications reviennent dans
 //                       l'éditeur. /vscode redirige vers /vscode/ en
 //                       conservant la query (?session=…).
+//                       /vscode/udon.d.ts sert les déclarations de
+//                       types des APIs Udon# (copie embarquée dans le
+//                       clone, chargée par Monaco en extraLib) ; aucun
+//                       autre fichier de vscode/ n'est exposé.
 //   GET  /docs          documentation utilisateur (docs/utilisateur/*.md,
 //                       rendue en HTML, navigation incluse ; /docs/<page>
 //                       pour chaque page, /docs/<page>.md pour le Markdown
@@ -107,8 +111,10 @@ const DIST_DIR = path.join(rootDir, 'client', 'dist');
 // Documentation utilisateur publique uniquement. docs/specs et docs/adr
 // (repo seulement) ne sont référencés nulle part dans ce serveur.
 const DOCS_DIR = path.join(rootDir, 'docs', 'utilisateur');
-// Clone de VS Code (Monaco) : fichier unique exporté, servi sur /vscode.
+// Clone de VS Code (Monaco) : fichier unique exporté, servi sur /vscode,
+// plus les déclarations de types Udon# canoniques (vscode/udon.d.ts).
 const VSCODE_INDEX = path.join(rootDir, 'vscode', 'index.html');
+const VSCODE_UDON_DTS = path.join(rootDir, 'vscode', 'udon.d.ts');
 const startedAt = Date.now();
 
 const PEER_TTL_MS = 20_000;
@@ -535,8 +541,19 @@ const server = http.createServer((req, res) => {
   }
 
   // Clone de VS Code : /vscode -> /vscode/ (query ?session=… conservée),
-  // puis le fichier unique du clone. Aucun autre fichier de vscode/
-  // n'est servi (le README du dossier reste dans le repo).
+  // puis le fichier unique du clone et ses déclarations de types Udon#.
+  // Aucun autre fichier de vscode/ n'est servi (le README du dossier
+  // reste dans le repo).
+  if (pathname === '/vscode/udon.d.ts' && (req.method === 'GET' || req.method === 'HEAD')) {
+    if (!fs.existsSync(VSCODE_UDON_DTS)) {
+      res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
+      return res.end(req.method === 'HEAD' ? undefined
+        : 'Déclarations de types Udon# absentes de ce déploiement (vscode/udon.d.ts manquant).\n');
+    }
+    res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-cache' });
+    if (req.method === 'HEAD') return res.end();
+    return fs.createReadStream(VSCODE_UDON_DTS).pipe(res);
+  }
   if (pathname === '/vscode' && (req.method === 'GET' || req.method === 'HEAD')) {
     res.writeHead(302, { location: `/vscode/${url.search}` });
     return res.end();

@@ -136,8 +136,9 @@ async function checkDocs(health) {
   }
 }
 // Clone de VS Code : servi sur /vscode (même origine que l'éditeur),
-// redirection /vscode -> /vscode/ avec query de session conservée, et
-// aucun autre fichier du dossier vscode/ exposé.
+// redirection /vscode -> /vscode/ avec query de session conservée,
+// déclarations de types Udon# servies, et aucun autre fichier du
+// dossier vscode/ exposé.
 async function checkVsCode(health) {
   check('/health vscode: true (clone VS Code présent)', health.vscode === true,
     JSON.stringify(health));
@@ -150,8 +151,18 @@ async function checkVsCode(health) {
   check('GET /vscode/ sert le clone Monaco (200 + intégration éditeur)',
     page.status === 200 && html.includes('Clone de VS Code')
       && html.includes('monaco-editor') && html.includes('unity-vrc-webxr:vscode-sessions')
-      && html.includes('vscode-scripts-updated'),
+      && html.includes('vscode-scripts-updated')
+      && html.includes('UDON_TYPES_LIB')
+      && html.includes("addTypeLib(UDON_TYPES_LIB, 'file:///types/udon.d.ts')")
+      && html.includes('declare class UdonSharpBehaviour'),
     `HTTP ${page.status}, ${html.length} caractères`);
+  const dts = await fetch(`${BASE}/vscode/udon.d.ts`);
+  const dtsBody = await dts.text();
+  check('GET /vscode/udon.d.ts sert les déclarations Udon# (200)',
+    dts.status === 200 && dtsBody.includes('declare class UdonSharpBehaviour')
+      && dtsBody.includes('declare class Networking')
+      && dtsBody.includes('declare type int = number;'),
+    `HTTP ${dts.status}, ${dtsBody.length} caractères`);
   const readme = await fetch(`${BASE}/vscode/README.md`);
   check('GET /vscode/README.md = 404 (README repo uniquement)',
     readme.status === 404, `HTTP ${readme.status}`);

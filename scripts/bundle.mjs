@@ -12,6 +12,9 @@
 //   vscode/index.html            clone de VS Code (Monaco), servi sur
 //                                /vscode par le standalone ; son README
 //                                reste dans le repo, non servi
+//   vscode/udon.d.ts             déclarations de types des APIs Udon#
+//                                (copie embarquée dans le clone, aussi
+//                                servie sur /vscode/udon.d.ts)
 //   server/migrate.mjs           migration PostgreSQL dédiée
 //   server/postgres/migrations/  migrations PostgreSQL
 //   server/websocket-relay/      relais WebSocket (logique partagée)
@@ -57,6 +60,7 @@ const requiredFiles = [
   'server/docs.mjs',
   'docs/utilisateur/index.md',
   'vscode/index.html',
+  'vscode/udon.d.ts',
   'server/migrate.mjs',
   'server/websocket-relay/relay.mjs',
   'server/websocket-relay/server.mjs',
@@ -95,8 +99,10 @@ copy('server/docs.mjs', 'server/docs.mjs');
 // Documentation utilisateur publique uniquement (servie sur /docs).
 // docs/specs et docs/adr ne sont volontairement PAS copiés.
 copy('docs/utilisateur', 'docs/utilisateur');
-// Clone de VS Code : seul le fichier de l'éditeur Monaco est déployé.
+// Clone de VS Code : l'éditeur Monaco et ses déclarations de types Udon#
+// sont déployés (le README du dossier reste dans le repo).
 copy('vscode/index.html', 'vscode/index.html');
+copy('vscode/udon.d.ts', 'vscode/udon.d.ts');
 copy('server/migrate.mjs', 'server/migrate.mjs');
 copy('server/postgres/migrations', 'server/postgres/migrations');
 copy('server/websocket-relay/relay.mjs', 'server/websocket-relay/relay.mjs');
