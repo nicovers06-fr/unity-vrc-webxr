@@ -13,9 +13,11 @@ import { readFileSync, existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  SW_BYPASS_PREFIXES, detectDisplayMode, isInstalledDisplayMode,
-  isServiceWorkerBypassPath, launchFileKind, shouldRegisterServiceWorker,
-  titlebarInsets,
+  FRAME_CUSTOM_HINT_KEY, FRAME_CUSTOM_HINT_TEXT, SW_BYPASS_PREFIXES,
+  detectDisplayMode, frameCustomState, isInstalledDisplayMode,
+  isServiceWorkerBypassPath, launchFileKind,
+  readFrameCustomHintDismissed, shouldRegisterServiceWorker, shouldShowCustomTitlebar,
+  shouldShowFrameCustomHint, titlebarInsets, writeFrameCustomHintDismissed,
 } from "./src/pwa";
 
 let failed = false;
@@ -61,6 +63,56 @@ check("installée : overlay/standalone/minimal-ui", isInstalledDisplayMode("wind
   && isInstalledDisplayMode("standalone") && isInstalledDisplayMode("minimal-ui"));
 check("F11 fullscreen ≠ installée", !isInstalledDisplayMode("fullscreen") && !isInstalledDisplayMode("browser"));
 
+// ---- Frame custom : trois états simulés (retour « frame pas custom ») ----
+// 1. Onglet navigateur : API éventuellement présente, jamais de bandeau.
+check("état onglet = browser", frameCustomState({ installed: false, overlaySupported: true, overlayVisible: false }) === "browser"
+  && frameCustomState({ installed: false, overlaySupported: false, overlayVisible: false }) === "browser");
+// 2. App installée, overlay possible mais pas activé (visible=false) :
+//    c'est l'état de Nicolas — bandeau chevron affiché.
+check("état installée sans overlay activé = available",
+  frameCustomState({ installed: true, overlaySupported: true, overlayVisible: false }) === "available");
+// 3. Overlay actif : frame custom réelle, plus de bandeau.
+check("état overlay visible = active",
+  frameCustomState({ installed: true, overlaySupported: true, overlayVisible: true }) === "active");
+// Installée sans API (Firefox/Safari/mobile) : rien à activer.
+check("état installée sans API = unsupported",
+  frameCustomState({ installed: true, overlaySupported: false, overlayVisible: false }) === "unsupported");
+check("bandeau seulement en available, hors téléphone, non fermé",
+  shouldShowFrameCustomHint({ frameCustom: "available", dismissed: false, isPhone: false })
+  && !shouldShowFrameCustomHint({ frameCustom: "available", dismissed: true, isPhone: false })
+  && !shouldShowFrameCustomHint({ frameCustom: "available", dismissed: false, isPhone: true })
+  && !shouldShowFrameCustomHint({ frameCustom: "active", dismissed: false, isPhone: false })
+  && !shouldShowFrameCustomHint({ frameCustom: "browser", dismissed: false, isPhone: false })
+  && !shouldShowFrameCustomHint({ frameCustom: "unsupported", dismissed: false, isPhone: false }));
+check("texte bandeau : chevron ▾ + Masquer la barre de titre + mémorisé",
+  FRAME_CUSTOM_HINT_TEXT.includes("chevron ▾ en haut à droite")
+  && FRAME_CUSTOM_HINT_TEXT.includes("Masquer la barre de titre")
+  && FRAME_CUSTOM_HINT_TEXT.includes("mémorise"));
+// Barre de titre maison SÉPARÉE : installée toujours, onglet jamais
+// (aperçu explicite excepté), téléphone jamais.
+check("barre de titre maison : installée toujours visible (overlay ou non)",
+  shouldShowCustomTitlebar({ installed: true, preview: false, isPhone: false }));
+check("barre de titre maison : absente en onglet, aperçu explicite seulement",
+  !shouldShowCustomTitlebar({ installed: false, preview: false, isPhone: false })
+  && shouldShowCustomTitlebar({ installed: false, preview: true, isPhone: false }));
+check("barre de titre maison : jamais sur téléphone spectateur",
+  !shouldShowCustomTitlebar({ installed: true, preview: true, isPhone: true }));
+// Fermeture mémorisée localement, réaffichage = effacement de la clé.
+const fakeStorage = new Map<string, string>();
+const storage = {
+  getItem: (k: string) => fakeStorage.get(k) ?? null,
+  setItem: (k: string, v: string) => { fakeStorage.set(k, v); },
+  removeItem: (k: string) => { fakeStorage.delete(k); },
+};
+check("bandeau non fermé par défaut", !readFrameCustomHintDismissed(storage));
+writeFrameCustomHintDismissed(storage, true);
+check("fermeture mémorisée (localStorage)", readFrameCustomHintDismissed(storage)
+  && fakeStorage.get(FRAME_CUSTOM_HINT_KEY) === "1");
+writeFrameCustomHintDismissed(storage, false);
+check("réaffichage Help : clé effacée", !readFrameCustomHintDismissed(storage) && !fakeStorage.has(FRAME_CUSTOM_HINT_KEY));
+check("stockage absent/bloqué sans crash", !readFrameCustomHintDismissed(null)
+  && !readFrameCustomHintDismissed({ getItem: () => { throw new Error("bloqué"); } }));
+
 // ---- Enregistrement SW : standalone uniquement ----
 const base = { standalone: true, secureContext: true, hasServiceWorker: true, topLevel: true };
 check("SW enregistré en standalone https premier niveau", shouldRegisterServiceWorker(base));
@@ -71,11 +123,19 @@ check("SW absent sans API serviceWorker", !shouldRegisterServiceWorker({ ...base
 
 // ---- Overlay simulé : marges barre de titre ----
 const win = titlebarInsets({ x: 0, y: 0, width: 1140, height: 33 }, 1280);
-check("overlay Windows : boutons système à droite réservés", win.paddingLeft === 8 && win.paddingRight === 148 && win.height === 33, JSON.stringify(win));
+check("overlay Windows : boutons système à droite réservés, barre ≥44px (vraie frame, pas une disparition)",
+  win.paddingLeft === 8 && win.paddingRight === 148 && win.height === 44 && win.top === 0 && win.spacerHeight === 44, JSON.stringify(win));
 const mac = titlebarInsets({ x: 78, y: 0, width: 1202, height: 28 }, 1280);
-check("overlay macOS : boutons système à gauche réservés", mac.paddingLeft === 86 && mac.paddingRight === 8 && mac.height === 30, JSON.stringify(mac));
+check("overlay macOS : boutons système à gauche réservés", mac.paddingLeft === 86 && mac.paddingRight === 8 && mac.height === 44, JSON.stringify(mac));
+const tall = titlebarInsets({ x: 0, y: 2, width: 1000, height: 52 }, 1280);
+check("zone de titre haute : hauteur système respectée, spacer = top+height",
+  tall.height === 52 && tall.top === 2 && tall.spacerHeight === 54, JSON.stringify(tall));
 const none = titlebarInsets(null, 1280);
-check("sans rect : marges classiques 8/8/30", none.paddingLeft === 8 && none.paddingRight === 8 && none.height === 30);
+check("sans rect : repli env() CSS, barre 44px", none.paddingLeft === 8 && none.paddingRight === 8 && none.height === 44 && none.spacerHeight === 44);
+// Aperçu simulé (rect façon Windows, 138px réservés à droite).
+const preview = titlebarInsets({ x: 0, y: 0, width: 1280 - 138, height: 33 }, 1280);
+check("aperçu frame custom : zone boutons système simulée réservée",
+  preview.paddingRight === 146 && preview.height === 44, JSON.stringify(preview));
 
 // ---- Fichiers ouverts par l'OS ----
 check("launch .zip = projet", launchFileKind("Map.ZIP") === "zip");
@@ -114,15 +174,52 @@ check("standalone sert /sw.js dynamique + manifest en no-cache (pas de version p
 
 // ---- UI : topbar unique, frame custom, menu Help ----
 const app = read("client/src/App.tsx");
-check("une seule barre de menus (pas de doublon de topbar)", (app.match(/data-pwa-titlebar/g) ?? []).length === 1
+check("une seule barre de menus (pas de doublon de topbar)", (app.match(/data-pwa-titlebar=/g) ?? []).length === 1
   && (app.match(/Object\.keys\(menus\)\.map/g) ?? []).length === 1);
-check("frame custom conditionnée à l'overlay, jamais téléphone", app.includes("pwa.state.overlayVisible && !isPhone"));
+check("barre de titre maison conditionnée installée/aperçu, jamais téléphone", app.includes("shouldShowCustomTitlebar({") && app.includes("installed: pwa.state.installed, preview: framePreview, isPhone"));
 check("menu Help installer + guide PWA", app.includes("Installer l'application") && app.includes('openDocumentation("pwa-installation")'));
 check("bandeau mise à jour proposé, pas imposé", app.includes("Nouvelle version de l'application disponible") && app.includes("Plus tard"));
 check("outil WebMCP application_pwa", app.includes('name: "application_pwa"'));
+// Bandeau frame custom non activée : condition, texte, fermeture
+// mémorisée, réaffichage Help + parité WebMCP frame_hint.
+check("bandeau frame custom conditionné (available, non fermé, non téléphone)",
+  app.includes("shouldShowFrameCustomHint({ frameCustom: pwa.state.frameCustom, dismissed: frameHintDismissed, isPhone })")
+  && app.includes('data-frame-custom-hint="available"')
+  && app.includes("FRAME_CUSTOM_HINT_TEXT"));
+check("fermeture bandeau mémorisée + réaffichage Help",
+  app.includes("writeFrameCustomHintDismissed(window.localStorage, true)")
+  && app.includes("writeFrameCustomHintDismissed(window.localStorage, false)")
+  && app.includes("Frame custom disponible : l'activer (chevron ▾)…")
+  && app.includes("Frame custom : état et aide d'activation…"));
+check("WebMCP frame_hint + frameCustom dans status",
+  app.includes('"frame_hint"') && app.includes("showFrameCustomHint()")
+  && app.includes("frameCustomHint: FRAME_CUSTOM_HINT_TEXT"));
 const theme = read("client/src/theme.css");
 check("CSS app-region drag/no-drag + env(titlebar-area-*)",
   theme.includes("app-region: drag") && theme.includes("app-region: no-drag") && theme.includes("env(titlebar-area-height"));
+check("frame active reconnaissable (liseré accent barre de titre maison)",
+  theme.includes("box-shadow: inset 0 -2px 0 var(--accent)"));
+check("barre de titre fixe sur la zone titlebar-area en overlay (env x/y/width/height)",
+  theme.includes(".pwa-titlebar-overlay") && theme.includes("position: fixed") && theme.includes("top: env(titlebar-area-y")
+  && theme.includes("env(titlebar-area-width") && theme.includes("env(titlebar-area-height")
+  && theme.includes("env(titlebar-area-x"));
+check("barre de titre maison séparée : logo + titre app + projet/room + spacer flux",
+  app.includes('data-pwa-titlebar-spacer') && app.includes("Éditeur de map Unity WebXR VRChat")
+  && app.includes("titlebar.spacerHeight") && app.includes("Aperçu frame custom")
+  && app.includes("Barre de titre de l'application"));
+// La barre de titre est AU-DESSUS de la barre de menus, qui reste
+// inchangée (menus, logo 22px, Projet :) en dessous.
+check("barre de titre au-dessus des menus, barre de menus inchangée en dessous",
+  app.indexOf('data-pwa-titlebar={') < app.indexOf("Object.keys(menus).map")
+  && app.includes('className="flex items-center gap-0.5 px-2 h-[30px] bg-[var(--header)]'));
+check("aperçu frame custom : Help (onglet) + WebMCP frame_preview",
+  app.includes("Aperçu de la frame custom…")
+  && app.includes('"frame_preview"') && app.includes("toggleFramePreview()"));
+// Doc utilisateur : étape chevron + dépannage « frame pas custom ».
+const pwaDoc = read("docs/utilisateur/pwa-installation.md");
+check("doc /docs/pwa-installation : chevron + Masquer la barre de titre + dépannage",
+  pwaDoc.includes("chevron ▾") && pwaDoc.includes("Masquer la barre de titre")
+  && pwaDoc.includes("La frame n'est pas custom"));
 
 if (failed) {
   console.error("[test-pwa] ÉCHECS ci-dessus.");

@@ -133,7 +133,7 @@ Les identifiants et le mot de passe **TURN ne transitent jamais par WebMCP**, ni
 | `set_interaction` | Régler l'interaction d'un objet (méthode clic/proximité/touche/regard, fonction du script, texte, distance, touche) |
 | `interact_object` | Déclencher en Play la fonction d'interaction choisie pour un objet |
 | `open_vscode` | Ouvrir le clone VS Code (Monaco) avec les scripts du projet, retour automatique des modifications — **consequential** (auto-hébergé uniquement, explication sinon) |
-| `application_pwa` | État PWA, installer l'application, vérifier/appliquer une mise à jour — **consequential** (installation depuis la production uniquement, explication sinon ; voir [Installer l'application (PWA)](pwa-installation.md)) |
+| `application_pwa` | État PWA (dont frame custom active/disponible), réafficher l'aide d'activation frame custom (chevron ▾), aperçu de la barre de titre custom, installer l'application, vérifier/appliquer une mise à jour — **consequential** (installation depuis la production uniquement, explication sinon ; voir [Installer l'application (PWA)](pwa-installation.md)) |
 
 ## Exemples d'enchaînements pour un agent
 

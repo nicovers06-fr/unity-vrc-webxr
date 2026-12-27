@@ -11,6 +11,27 @@
 // (zone draggable app-region, contrôles no-drag, espace réservé aux
 // boutons système — minimiser/agrandir/fermer restent ceux de l'OS,
 // aucun faux bouton maison qui ne fermerait pas).
+//
+// Frame custom = vraie barre de titre SÉPARÉE au-dessus de la barre
+// de menus (correction littérale de Nicolas : « Parceque la frame
+// custom pour toi c'est la top bar de menu ? Pas du tout ! Il faut
+// refaire la top bar avec le titre de l'app et tout ») : logo, titre
+// de l'application, projet/room, zone draggable, boutons système
+// composés dans le design. La barre de menus reste en dessous,
+// inchangée. Affichage : PWA installée = toujours visible (frame
+// maison, overlay ou non) ; onglet navigateur = absente (pas de
+// fausse frame dans un onglet), aperçu explicite excepté ; téléphone
+// spectateur = jamais.
+//
+// Piège Chromium stable (retour Nicolas : « Mais la frame est pas
+// custom là », dans l'app PWA installée) : le manifest rend l'overlay
+// POSSIBLE, mais la fenêtre installée s'ouvre avec la barre de titre
+// système tant que l'utilisateur n'a pas activé l'overlay via le
+// chevron ▾ dans le coin de la fenêtre (« Masquer la barre de
+// titre »), choix ensuite mémorisé par app. État détecté :
+// installée + API windowControlsOverlay présente + visible=false →
+// bandeau d'aide dismissible (mémorisé localement, réaffichable via
+// Help), jamais affiché en onglet, sur téléphone, ni overlay actif.
 import { useCallback, useEffect, useRef, useState } from "react";
 
 export type PwaDisplayMode =
@@ -22,12 +43,28 @@ export type PwaDisplayMode =
 
 export interface TitlebarRect { x: number; y: number; width: number; height: number }
 
+/**
+ * État de la frame custom, pour distinguer les trois situations que
+ * l'utilisateur confond sinon (« la frame est pas custom là ») :
+ * - "active" : overlay visible, barre de titre maison fusionnée ;
+ * - "available" : app installée, API présente, mais overlay pas encore
+ *   activé (chevron ▾ > « Masquer la barre de titre » à cliquer) ;
+ * - "unsupported" : app installée sans API overlay (Firefox/Safari/
+ *   mobile) : fenêtre classique, rien à activer ;
+ * - "browser" : onglet navigateur classique (ou espace Muse intégré).
+ */
+export type FrameCustomState = "active" | "available" | "unsupported" | "browser";
+
 export interface PwaState {
   displayMode: PwaDisplayMode;
   /** Fenêtre installée (standalone / overlay / minimal-ui / iOS). */
   installed: boolean;
+  /** API navigator.windowControlsOverlay présente (Chrome/Edge bureau). */
+  overlaySupported: boolean;
   /** Window Controls Overlay actif : frame custom affichée. */
   overlayVisible: boolean;
+  /** Synthèse frame custom (voir FrameCustomState). */
+  frameCustom: FrameCustomState;
   /** Zone libre de la barre de titre (hors boutons système), si connue. */
   titlebarRect: TitlebarRect | null;
   /** beforeinstallprompt reçu : installation proposable en un clic. */
@@ -62,6 +99,73 @@ export function isInstalledDisplayMode(mode: PwaDisplayMode): boolean {
   return mode === "window-controls-overlay" || mode === "standalone" || mode === "minimal-ui";
 }
 
+/** Synthèse frame custom à partir des signaux bruts (testée). */
+export function frameCustomState(opts: {
+  installed: boolean;
+  overlaySupported: boolean;
+  overlayVisible: boolean;
+}): FrameCustomState {
+  if (opts.overlayVisible) return "active";
+  if (!opts.installed) return "browser";
+  return opts.overlaySupported ? "available" : "unsupported";
+}
+
+/** Texte unique du bandeau / menu Help / WebMCP (même aide partout). */
+export const FRAME_CUSTOM_HINT_TEXT =
+  "Frame custom : clique le chevron ▾ en haut à droite de la fenêtre, puis « Masquer la barre de titre » pour fusionner la barre de titre maison (logo, titre de l'app, projet) avec la fenêtre et supprimer la barre système au-dessus. Chrome/Edge mémorise ce choix pour l'application, à chaque ouverture.";
+
+/**
+ * Barre de titre maison visible ? PWA installée : toujours (frame
+ * d'application desktop complète, overlay actif ou non — sans overlay
+ * elle vit sous la barre système, avec overlay elle occupe la zone de
+ * titre). Onglet navigateur : jamais, sauf aperçu explicite demandé
+ * (Help > Aperçu de la frame custom). Téléphone : jamais.
+ */
+export function shouldShowCustomTitlebar(opts: {
+  installed: boolean;
+  preview: boolean;
+  isPhone: boolean;
+}): boolean {
+  return (opts.installed || opts.preview) && !opts.isPhone;
+}
+
+/**
+ * Bandeau d'activation : uniquement app installée + overlay possible
+ * mais pas activé, hors téléphone (spectateur, jamais de frame), et
+ * tant que l'utilisateur ne l'a pas fermé (mémorisé localement,
+ * réaffichable via Help > Frame custom…).
+ */
+export function shouldShowFrameCustomHint(opts: {
+  frameCustom: FrameCustomState;
+  dismissed: boolean;
+  isPhone: boolean;
+}): boolean {
+  return opts.frameCustom === "available" && !opts.dismissed && !opts.isPhone;
+}
+
+/** Fermeture du bandeau : localStorage du navigateur uniquement. */
+export const FRAME_CUSTOM_HINT_KEY = "unity-vrc-frame-custom-hint-dismissed";
+
+export function readFrameCustomHintDismissed(
+  storage: Pick<Storage, "getItem"> | null,
+): boolean {
+  try {
+    return storage?.getItem(FRAME_CUSTOM_HINT_KEY) === "1";
+  } catch {
+    return false; // stockage bloqué : le bandeau reste fermable en session
+  }
+}
+
+export function writeFrameCustomHintDismissed(
+  storage: Pick<Storage, "setItem" | "removeItem"> | null,
+  dismissed: boolean,
+): void {
+  try {
+    if (dismissed) storage?.setItem(FRAME_CUSTOM_HINT_KEY, "1");
+    else storage?.removeItem(FRAME_CUSTOM_HINT_KEY);
+  } catch { /* stockage bloqué/plein : état de session seulement */ }
+}
+
 /**
  * Le service worker ne s'enregistre que sur le serveur auto-hébergé
  * (standalone), en contexte sécurisé (https ou localhost), en fenêtre
@@ -78,20 +182,52 @@ export function shouldRegisterServiceWorker(opts: {
 }
 
 /**
+ * Hauteur de la barre de titre maison, séparée au-dessus de la barre
+ * de menus (qui reste inchangée en dessous). En overlay actif elle
+ * occupe la zone titlebar-area et déborde dessous si besoin (44 px
+ * min) : logo, titre de l'app, projet/room — une vraie frame
+ * d'application desktop, pas la topbar de menus recyclée.
+ */
+export const TITLEBAR_MIN_HEIGHT = 44;
+
+export interface TitlebarInsets {
+  paddingLeft: number;
+  paddingRight: number;
+  /** Hauteur totale de la barre de titre maison (≥ zone système). */
+  height: number;
+  /** Décalage haut de la zone libre (env(titlebar-area-y)). */
+  top: number;
+  /** Hauteur à réserver dans le flux sous la barre fixe (top+height). */
+  spacerHeight: number;
+}
+
+/**
  * Marges de la barre de titre custom à partir de la zone libre renvoyée
  * par Window Controls Overlay : on réserve la place des boutons
  * système (à droite sous Windows, à gauche sous macOS selon rect.x)
- * pour que menus et infos projet ne passent jamais dessous.
+ * pour que menus et infos projet ne passent jamais dessous. La barre
+ * elle-même est en position fixed sur la zone titlebar-area
+ * (theme.css, env(titlebar-area-*) en repli) ; spacerHeight réserve
+ * sa place dans le flux pour que l'éditeur commence dessous.
  */
 export function titlebarInsets(
   rect: TitlebarRect | null,
   viewportWidth: number,
-): { paddingLeft: number; paddingRight: number; height: number } {
-  if (!rect || rect.width <= 0) return { paddingLeft: 8, paddingRight: 8, height: 30 };
+): TitlebarInsets {
+  if (!rect || rect.width <= 0) {
+    return {
+      paddingLeft: 8, paddingRight: 8, top: 0,
+      height: TITLEBAR_MIN_HEIGHT, spacerHeight: TITLEBAR_MIN_HEIGHT,
+    };
+  }
+  const height = Math.max(TITLEBAR_MIN_HEIGHT, rect.height);
+  const top = Math.max(0, rect.y);
   return {
     paddingLeft: Math.max(8, rect.x + 8),
     paddingRight: Math.max(8, viewportWidth - (rect.x + rect.width) + 8),
-    height: Math.max(30, rect.height),
+    height,
+    top,
+    spacerHeight: top + height,
   };
 }
 
@@ -137,11 +273,13 @@ function windowControlsOverlay(): WindowControlsOverlayLike | null {
   return nav.windowControlsOverlay ?? null;
 }
 
-function readPwaSnapshot(): Pick<PwaState, "displayMode" | "installed" | "overlayVisible" | "titlebarRect"> {
+function readPwaSnapshot(): Pick<PwaState, "displayMode" | "installed" | "overlaySupported" | "overlayVisible" | "frameCustom" | "titlebarRect"> {
   const iosStandalone = (navigator as Navigator & { standalone?: boolean }).standalone === true;
   const displayMode = detectDisplayMode((q) => window.matchMedia(q).matches, iosStandalone);
   const overlay = windowControlsOverlay();
+  const overlaySupported = overlay !== null;
   const overlayVisible = Boolean(overlay?.visible) || displayMode === "window-controls-overlay";
+  const installed = isInstalledDisplayMode(displayMode);
   let titlebarRect: TitlebarRect | null = null;
   if (overlayVisible && overlay) {
     try {
@@ -149,7 +287,11 @@ function readPwaSnapshot(): Pick<PwaState, "displayMode" | "installed" | "overla
       titlebarRect = { x: r.x, y: r.y, width: r.width, height: r.height };
     } catch { /* rect indisponible : marges par défaut via env() CSS */ }
   }
-  return { displayMode, installed: isInstalledDisplayMode(displayMode), overlayVisible, titlebarRect };
+  return {
+    displayMode, installed, overlaySupported, overlayVisible,
+    frameCustom: frameCustomState({ installed, overlaySupported, overlayVisible }),
+    titlebarRect,
+  };
 }
 
 export interface UsePwa {
@@ -214,7 +356,7 @@ export function usePwa(opts: {
       installPromptRef.current = null;
       setCanInstall(false);
       setSnapshot(readPwaSnapshot());
-      log("Application installée : elle s'ouvre désormais dans sa propre fenêtre (frame custom si le navigateur supporte Window Controls Overlay, Chrome/Edge bureau).");
+      log("Application installée : elle s'ouvre désormais dans sa propre fenêtre, avec sa barre de titre maison au-dessus des menus. Frame custom fusionnée (Chrome/Edge bureau) : si la barre de titre système est encore là au-dessus, clique le chevron ▾ en haut à droite de la fenêtre puis « Masquer la barre de titre » — le choix est mémorisé par app.");
     };
     window.addEventListener("beforeinstallprompt", onBeforeInstall);
     window.addEventListener("appinstalled", onInstalled);

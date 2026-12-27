@@ -1,7 +1,9 @@
 # ADR-0026 — PWA installable et frame custom (Window Controls Overlay)
 
 Statut : Accepté (2026-12-27, demande explicite de Nicolas : « Oui,
-fais la PWA avec frame custom »).
+fais la PWA avec frame custom »). Point 4 (barre de menus en barre
+de titre) remplacé par [ADR-0027](0027-frame-custom-barre-titre-separee.md)
+(barre de titre maison séparée, au-dessus des menus).
 
 ## Contexte
 

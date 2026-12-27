@@ -38,7 +38,7 @@ Tu peux éditer **seul**, ou **à plusieurs** dans une room protégée par un co
 - **WebMCP** : 71 outils structurés pour qu'un agent fasse tout ce qui se fait à la main.
 - **Agentifié tous orchestrateurs** : Claude Code, Codex, OpenClaw, Copilot, Cursor, Gemini… partagent la même source (`AGENTS.md` + skills + spécialistes), avec un serveur MCP local zéro secret pour lire et vérifier le projet.
 - **Agent IA intégré** (menu IA, activable/désactivable, état local) : IA locale de Chrome (LanguageModel) en priorité, repli Gemini en streaming via le serveur, actions sur l'éditeur avec confirmation pour les actions sensibles.
-- **Application installable (PWA)** : depuis la production, fenêtre propre avec frame custom sur Chrome/Edge bureau (la barre de menus Unity sert de barre de titre, boutons système conservés), démarrage hors-ligne de l'interface, ouverture des .zip/.unity/.json depuis l'OS, mise à jour proposée par bandeau — voir [Installer l'application (PWA)](pwa-installation.md).
+- **Application installable (PWA)** : depuis la production, fenêtre propre avec frame custom (barre de titre maison au-dessus des menus, toujours visible dans l'app installée, fusionnée à la fenêtre via le chevron ▾ sur Chrome/Edge bureau, boutons système conservés), démarrage hors-ligne de l'interface, ouverture des .zip/.unity/.json depuis l'OS, mise à jour proposée par bandeau — voir [Installer l'application (PWA)](pwa-installation.md).
 - **Export Unity** : zip avec scène `.unity` en YAML texte, fichiers `.meta`, matériaux, scripts et un README d'import pas à pas.
 
 ## Limites honnêtes, dès le départ

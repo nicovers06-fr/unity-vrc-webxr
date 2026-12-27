@@ -138,7 +138,7 @@ ci-dessus font foi.
     build prêt à publier.
 13. **Sans molette ni clic milieu** : zoom boutons +/− et touches, pan outil
     Main (Q), clavier complet — sans retirer molette/clic milieu.
-14. **PWA/frame custom** (ADR-0026) : installation et service worker sur le standalone uniquement (espace Muse = message clair vers la production), cache d'interface seulement (jamais `/actions`, `/ai/`, `/relay`, `/health`, `/docs`, `/vscode`), mise à jour proposée jamais imposée, frame custom = barre de menus Unity en barre de titre (drag/no-drag, place réservée aux boutons système, **aucun faux — □ ✕ maison**), téléphone spectateur inchangé.
+14. **PWA/frame custom** (ADR-0026/0027) : installation et service worker sur le standalone uniquement (espace Muse = message clair vers la production), cache d'interface seulement (jamais `/actions`, `/ai/`, `/relay`, `/health`, `/docs`, `/vscode`), mise à jour proposée jamais imposée, frame custom = **barre de titre maison séparée au-dessus de la barre de menus inchangée** (logo, titre de l'app, projet/room, drag/no-drag, place réservée aux boutons système, **aucun faux — □ ✕ maison**), toujours visible en PWA installée, absente en onglet (aperçu Help), activation overlay guidée (bandeau chevron ▾ « Masquer la barre de titre »), téléphone spectateur inchangé.
 15. **Jamais de cartes imbriquées** dans l'UI ; paddings de blocs égaux ;
     asymétrie bienvenue quand elle sert la lisibilité Unity.
 

@@ -1,7 +1,9 @@
 # Spec 10 — PWA installable et frame custom (Window Controls Overlay)
 
 > Document interne (repo uniquement, jamais servi sur le web — ADR-0012).
-> Décision : [ADR-0026](../adr/0026-pwa-frame-custom-window-controls-overlay.md).
+> Décisions : [ADR-0026](../adr/0026-pwa-frame-custom-window-controls-overlay.md)
+> (PWA/SW) et [ADR-0027](../adr/0027-frame-custom-barre-titre-separee.md)
+> (barre de titre maison séparée, remplace le point 4 d'ADR-0026).
 > Doc utilisateur : `docs/utilisateur/pwa-installation.md` (`/docs/pwa-installation`).
 
 ## 1. Périmètre
@@ -11,10 +13,12 @@
   interne non partageable), aucun service worker n'est enregistré et
   Help > Installer l'application… explique d'installer depuis la
   production en l'ouvrant (message clair, pas de lien mort).
-- Frame custom quand **Window Controls Overlay** est actif
-  (Chrome/Edge bureau, app installée) ; replis : fenêtre classique
-  (Firefox/Safari/onglet), plein écran mobile avec mode téléphone
-  spectateur inchangé (ADR-0020).
+- Frame custom = **barre de titre maison séparée** au-dessus des
+  menus inchangés (ADR-0027) : toujours visible en PWA installée,
+  fusionnée à la fenêtre quand **Window Controls Overlay** est actif
+  (Chrome/Edge bureau) ; absente en onglet (aperçu explicite),
+  plein écran mobile avec mode téléphone spectateur inchangé
+  (ADR-0020).
 
 ## 2. Manifest (`client/public-assets/manifest.webmanifest`)
 
@@ -76,19 +80,58 @@ production versionnée à jour ; ne pas en inventer).
   display-mode overlay/standalone/minimal-ui ou
   `navigator.standalone` (iOS) ; `fullscreen` seul (F11) ne prouve
   rien.
-- La **barre de menus Unity existante** devient la barre de titre (une
-  seule topbar, aucun doublon) : classe `pwa-titlebar`
-  (`app-region: drag`, contrôles `no-drag`), hauteur et marges depuis
-  `getTitlebarAreaRect()` via `titlebarInsets()` — place réservée aux
-  boutons système à droite (Windows) ou à gauche (macOS), repli CSS
-  `env(titlebar-area-*)`. Dropdowns des menus décalés à la hauteur de
-  titre réelle.
+- **Activation manuelle Chromium** (retour Nicolas 2026-12-27, app
+  installée : « Mais la frame est pas custom là ») : le manifest rend
+  l'overlay possible, mais la fenêtre installée s'ouvre avec la barre
+  de titre normale tant que l'utilisateur n'a pas cliqué le chevron ▾
+  dans le coin de la fenêtre > « Masquer la barre de titre » (choix
+  mémorisé par app côté navigateur). `pwa.ts` expose donc
+  `overlaySupported` (API présente) et la synthèse `frameCustom` :
+  `active` (overlay visible) / `available` (installée + API +
+  `visible=false`) / `unsupported` (installée sans API) / `browser`
+  (onglet). En `available` hors téléphone : bandeau bleu non intrusif
+  sous la barre de menus (« Frame custom disponible : clique le
+  chevron ▾ en haut à droite de la fenêtre, puis « Masquer la barre
+  de titre »… », schéma chevron, lien guide), fermable — fermeture
+  mémorisée en localStorage (`unity-vrc-frame-custom-hint-dismissed`,
+  local uniquement), réaffichable via Help > « Frame custom
+  disponible : l'activer (chevron ▾)… » (libellé Help selon l'état :
+  active / available / installée / installer) et WebMCP
+  `application_pwa` `action=frame_hint` (même fonction
+  `showFrameCustomHint`, message clair dans les autres états).
+  `status`/`get_editor_state.pwa` exposent `frameCustom` +
+  `frameCustomHint` en `available`.
+- **Barre de titre maison séparée** (ADR-0027, correction littérale
+  de Nicolas : « la frame custom pour toi c'est la top bar de menu ?
+  Pas du tout ! Il faut refaire la top bar avec le titre de l'app et
+  tout ») : élément distinct **au-dessus de la barre de menus Unity,
+  qui reste en dessous inchangée** (logo 22 px, menus, Projet :…).
+  Logo 30 px, titre « Éditeur de map Unity WebXR VRChat » + sous-titre,
+  projet/room à droite, fond sombre dégradé + liseré accent, 44 px,
+  `app-region: drag`, contrôles `no-drag`.
+  Affichage (`shouldShowCustomTitlebar`) : **PWA installée = toujours
+  visible** (overlay actif : fixe sur la zone titlebar-area,
+  `theme.css` `.pwa-titlebar-overlay`, `top/padding` depuis
+  `env(titlebar-area-x/y/width/height)`, pleine largeur sous les
+  boutons système, spacer `titlebarInsets.spacerHeight` dans le
+  flux, marges inline depuis `getTitlebarAreaRect()`, boutons système
+  réservés à droite Windows / à gauche macOS ; sans overlay : dans
+  le flux, sous la barre système) ; **onglet navigateur = absente**
+  (pas de fausse frame), sauf aperçu explicite ; téléphone = jamais.
+  Dropdowns des menus décalés sous barre maison + barre de menus
+  (`menuBarTop + 30`).
+- **Aperçu de la frame custom** (Help en onglet / WebMCP
+  `frame_preview`) : même barre de titre maison rendue en simulation
+  overlay (rect façon Windows, 138 px réservés à droite, étiquette
+  « Aperçu », bouton Quitter), session uniquement — permet de voir le
+  résultat avant installation et de capturer/tester l'overlay
+  simulé. En installée, l'aperçu répond que la barre est déjà là.
 - **Aucun bouton — □ ✕ maison** : l'API ne permet pas de minimiser/
   fermer honnêtement ; les boutons système restent dans le coin libre.
   Double-clic sur la zone draggable = agrandir/restaurer natif.
 - `document.title` = projet (+ room) — barre des tâches, dock, onglet.
-- Téléphone : jamais de frame custom (`overlayVisible && !isPhone`),
-  barre spectateur inchangée.
+- Téléphone : jamais de barre maison (`shouldShowCustomTitlebar`
+  exclut `isPhone`), barre spectateur inchangée.
 
 ## 5. Installation et fichiers ouverts
 
@@ -104,17 +147,23 @@ production versionnée à jour ; ne pas en inventer).
 
 ## 6. WebMCP (71 outils)
 
-`application_pwa` (consequential) : `status` (état complet, lecture),
-`install` (même fonction que le menu Help), `check_update`,
-`apply_update` (refus explicite si aucune mise à jour en attente).
+`application_pwa` (consequential) : `status` (état complet dont
+`frameCustom`, lecture), `frame_hint` (réaffiche le bandeau
+d'activation chevron, même fonction que Help), `frame_preview`
+(bascule l'aperçu de la barre de titre maison), `install` (même
+fonction que le menu Help), `check_update`, `apply_update` (refus
+explicite si aucune mise à jour en attente).
 `get_editor_state` expose aussi `pwa`. Compteur 70 → 71 partout
 (AGENTS.md, agent-sync/verify, docs, specs).
 
 ## 7. Tests
 
 - `bun client/test-pwa.ts` : manifest valide, icônes présentes,
-  display modes, enregistrement standalone uniquement, overlay simulé
-  Windows/macOS (marges), routage fichiers, bypass cache (miroir
+  display modes, trois états frame custom simulés (onglet /
+  installée sans overlay activé = bandeau / overlay actif) +
+  fermeture mémorisée/réaffichage, enregistrement standalone
+  uniquement, overlay simulé Windows/macOS (marges), routage
+  fichiers, bypass cache (miroir
   pwa.ts ↔ sw.js), mise à jour sur accord, topbar unique, CSS
   app-region/env.
 - `node server/test-standalone.mjs` : `/sw.js` et

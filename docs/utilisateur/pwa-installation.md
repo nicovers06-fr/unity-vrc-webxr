@@ -4,11 +4,25 @@ L'éditeur peut s'**installer comme une vraie application** depuis la
 production auto-hébergée
 [unity-multi-vrc.nicovers06.fr](https://unity-multi-vrc.nicovers06.fr/) :
 icône sur le bureau ou l'écran d'accueil, fenêtre propre sans barre
-d'adresse, démarrage hors-ligne de l'interface. Sur **Chrome et Edge
-bureau**, la fenêtre installée utilise en plus une **frame custom** :
-pas de barre de titre du système, c'est la barre de menus Unity
-(logo, File / Edit / Assets / GameObject / Component / Window / Multi /
-IA / Help, nom du projet et de la room) qui sert de barre de titre.
+d'adresse, démarrage hors-ligne de l'interface.
+
+La **frame custom** est une **vraie barre de titre maison, séparée**,
+au-dessus de la barre de menus Unity (qui reste en dessous, inchangée) :
+**logo, titre « Éditeur de map Unity WebXR VRChat », projet et room
+courants**, liseré orange, zone draggable — comme une application
+desktop complète. Elle est **toujours visible dans l'application
+installée** ; dans un **onglet navigateur, elle est absente** (pas de
+fausse frame dans un onglet — mais tu peux la prévisualiser via
+**Help > Aperçu de la frame custom…**).
+
+> **La barre système est encore au-dessus de la barre maison ? Il
+> reste une étape sur Chrome/Edge.** Le navigateur ouvre d'abord la
+> fenêtre installée avec sa barre de titre système, au-dessus de la
+> barre maison : clique le **chevron ▾ en haut à droite de la
+> fenêtre**, puis **« Masquer la barre de titre »** pour fusionner la
+> barre maison avec la fenêtre. Le choix est **mémorisé pour
+> l'application**. L'éditeur détecte cet état et affiche un bandeau
+> bleu d'aide tant que ce n'est pas fait (voir plus bas).
 
 > **Important** : l'installation se fait depuis la production
 > auto-hébergée, **pas depuis l'espace Muse intégré** (fenêtre
@@ -27,20 +41,53 @@ IA / Help, nom du projet et de la room) qui sert de barre de titre.
 4. L'application s'ouvre dans **sa propre fenêtre**. Une icône
    « Map VRChat » est ajoutée au bureau / menu Démarrer / Launchpad,
    et l'app peut être épinglée à la barre des tâches ou au dock.
-5. Vérifie la **frame custom** : en haut de la fenêtre, il n'y a plus
-   la barre de titre du navigateur — seulement la barre de menus de
-   l'éditeur, avec le logo à gauche et le nom du projet / la room à
-   droite. Les boutons **minimiser / agrandir / fermer** restent ceux
-   de ton système (Windows : coin haut-droit ; macOS : coin
-   haut-gauche) : ce sont les vrais boutons de la fenêtre, l'éditeur
-   ne dessine pas de faux boutons.
-6. Pour **déplacer la fenêtre**, glisse une zone vide de la barre de
-   menus. **Double-clic** sur cette zone = agrandir / restaurer, comme
-   une barre de titre classique. Les menus restent cliquables
-   normalement.
+5. Vérifie la **barre de titre maison** : juste sous la barre système,
+   tu dois voir le **logo, le titre « Éditeur de map Unity WebXR
+   VRChat », le projet et la room**, liseré orange en dessous — et
+   **en dessous, la barre de menus Unity inchangée** (File / Edit /
+   Assets / GameObject / Component / Window / Multi / IA / Help).
+6. **Fusionne la frame avec la fenêtre** (étape chevron, une seule
+   fois) : clique le **chevron ▾ en haut à droite de la fenêtre** (à
+   côté des boutons minimiser / agrandir / fermer), puis **« Masquer
+   la barre de titre »**. La barre système disparaît, la barre maison
+   occupe le haut de la fenêtre, les boutons système restent dans le
+   coin (Windows : haut-droit ; macOS : haut-gauche — vrais boutons,
+   aucun faux bouton maison). Chrome/Edge **mémorise ce choix pour
+   l'application**. Tant que ce n'est pas fait, l'éditeur affiche un
+   **bandeau bleu** d'aide ; tu peux le fermer avec **J'ai compris**
+   (fermeture mémorisée sur ce navigateur) et le réafficher via
+   **Help > Frame custom disponible : l'activer (chevron ▾)…**.
+7. Pour **déplacer la fenêtre**, glisse une zone vide de la **barre de
+   titre maison**. **Double-clic** dessus = agrandir / restaurer,
+   comme une barre de titre classique. Pour revenir en arrière : même
+   chevron ▾, puis **« Afficher la barre de titre »** (la barre maison
+   reste visible sous la barre système).
 
-Si le menu Help affiche **« Application installée ✓ »**, tu es déjà
-dans l'application installée : rien à faire.
+```
+Fenêtre installée, fusion PAS encore activée :
+
+┌──────────────────────────────────────────────────────────┐
+│ Map VRChat                        [ ▾ ]  [ — ] [ □ ] [ ✕ ] │ ← barre système
+├──────────────────────────────────────────────────────────┤
+│ logo  Éditeur de map Unity WebXR VRChat   Projet · Solo │ ← barre de titre maison
+├──────────────────────────────────────────────────────────┤
+│ logo  File  Edit  Assets  …  Help      Projet : …  Solo  │ ← barre de menus (inchangée)
+│ …                                                        │
+└──────────────────────────────────────────────────────────┘
+                              ↑
+              1. clique ce chevron ▾
+              2. puis « Masquer la barre de titre »
+
+Après : la barre système disparaît, la barre de titre maison
+occupe le haut de la fenêtre (boutons système dans le coin),
+la barre de menus reste en dessous, inchangée.
+```
+
+Le menu Help te dit où tu en es : **« Application installée ✓ — frame
+custom active »** (tout est fait), **« Frame custom disponible :
+l'activer (chevron ▾)… »** (il reste l'étape 5), ou **« Application
+installée ✓ »** (navigateur sans fusion overlay : barre maison sous
+la barre système, voir ci-dessous).
 
 ## Installer sur téléphone / tablette — pas à pas
 
@@ -58,15 +105,16 @@ dans l'application installée : rien à faire.
 
 ## Firefox et Safari (bureau)
 
-Ces navigateurs ne supportent pas la frame custom (Window Controls
-Overlay) :
+Ces navigateurs ne supportent pas la fusion overlay (Window Controls
+Overlay) ; la barre de titre maison reste visible sous la barre
+système dans l'app installée :
 
 - **Firefox** : pas d'installation PWA bureau comparable ; utilise
   l'éditeur dans un onglet, ou crée un raccourci bureau. La fenêtre
   reste classique, tout le reste (menus, rooms, VR) fonctionne.
 - **Safari macOS** : Fichier > **Ajouter au Dock** crée une app web
-  dans sa fenêtre, mais sans frame custom (barre de titre système
-  conservée).
+  dans sa fenêtre ; la barre de titre maison est visible sous la
+  barre système, sans fusion possible.
 
 Dans tous les cas, aucun faux bouton de fenêtre n'est dessiné : seuls
 les vrais boutons du système ferment/minimisent la fenêtre.
@@ -128,9 +176,31 @@ Clic droit sur l'icône installée (barre des tâches / dock) :
   menu du navigateur (icône d'installation dans la barre d'adresse,
   ou « Ajouter à l'écran d'accueil »), ou réessaie après quelques
   visites.
-- **Pas de frame custom après installation** : tu es sur Firefox,
-  Safari, ou mobile (plein écran sans barre de titre, c'est normal).
-  La frame custom exige Chrome ou Edge bureau, app installée.
+- **« Ça fait juste disparaître la frame d'origine »** : après le
+  chevron ▾, la barre système disparaît mais aucune barre maison
+  n'apparaît. La vraie frame custom doit occuper le haut de la
+  fenêtre : logo, titre « Éditeur de map Unity WebXR VRChat »,
+  projet/room, liseré orange, **au-dessus de la barre de menus**.
+  Ferme complètement l'app puis rouvre-la (la nouvelle version de
+  l'interface se charge, bandeau de mise à jour si proposé). En
+  onglet navigateur, compare avec **Help > Aperçu de la frame
+  custom…**, qui affiche la même barre en simulation. Si l'aperçu est
+  correct mais pas la fenêtre installée, réactive via le chevron ▾
+  (« Afficher » puis « Masquer la barre de titre »), ou
+  désinstalle/réinstalle l'app.
+- **La frame n'est pas custom dans l'app installée** : deux cas.
+  (a) La barre maison est là mais la barre système aussi, au-dessus :
+  fusion pas encore activée — clique le **chevron ▾ en haut à droite
+  de la fenêtre**, puis **« Masquer la barre de titre »** (choix
+  mémorisé par app) ; bandeau bleu réaffichable via **Help > Frame
+  custom disponible : l'activer (chevron ▾)…**. (b) Aucune barre
+  maison : vérifie que tu es bien dans la **fenêtre installée** (en
+  onglet navigateur elle est absente par design — aperçu via Help),
+  sur **Chrome ou Edge bureau** à jour, app installée depuis la
+  production après la mise en place de la PWA ; sinon désinstalle
+  puis réinstalle l'app (tes projets vivent côté serveur), puis
+  refais l'étape chevron. Sur mobile, plein écran sans barre maison
+  (téléphone spectateur), c'est normal.
 - **L'app installée semble périmée** : ferme-la complètement puis
   rouvre-la ; si un bandeau de mise à jour apparaît, clique **Mettre
   à jour et recharger**. En dernier recours, désinstalle l'app
