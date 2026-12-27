@@ -55,7 +55,18 @@ Version de référence, celle supportée par VRChat via le Creator Companion
   locales** à chaque navigateur (localStorage), bornées, retrouvées au
   rechargement, et **jamais synchronisées** avec les autres créateurs
   d'une room : elles ne font partie ni du projet, ni des ops P2P, ni du
-  snapshot serveur de la room.
+  snapshot serveur de la room. **Onglets déplaçables de zone en zone**
+  (docking façon Unity, drag & drop souris/tactile ou Alt+flèches au
+  clavier), même règle strictement locale.
+- **Agent IA intégré** (menu **IA** de la topbar, activable/désactivable,
+  état local à chaque navigateur ; désactivé = aucun appel) : priorité à
+  l'API `LanguageModel` de Chrome (modèle local téléchargé au premier
+  appel, progression affichée), sinon repli **Gemini** en streaming via
+  la route serveur `POST /ai/chat` (modèles `gemini-4-hydrogen`, puis
+  `gemini-4-helium`, puis `gemini-3.5-flash-lite`), clé lue côté serveur
+  uniquement dans `GEMINI_API_KEY`. L'agent agit sur l'éditeur via les
+  mêmes outils que WebMCP, confirmation pour les actions sensibles.
+  Voir `docs/utilisateur/ia.md`.
 - **1 projet par room, solo à part** : le projet solo n'est jamais
   synchronisé ; chaque room a son projet complet (scène, scripts, Blueprint
   ID, prefabs) sauvegardé côté serveur et synchronisé en quasi temps réel
@@ -594,7 +605,7 @@ branche. Une concurrence (`alwaysdata-production`, sans annulation)
 empêche deux déploiements/redémarrages simultanés, et les permissions du
 workflow sont minimales (`contents: read`).
 
-### Secrets GitHub à renseigner (exactement sept, aucun doublon)
+### Secrets GitHub à renseigner (sept obligatoires + un optionnel, aucun doublon)
 
 Dans le repo GitHub : **Settings > Secrets and variables > Actions >
 New repository secret**. Ce sont les seuls secrets nécessaires — pas de
@@ -612,6 +623,7 @@ dérivable redemandée :
 | `ALWAYSDATA_TARGET` | Dossier de destination du bundle sur alwaysdata (dossier dédié à l'app) | `/home/compte/www/unity-vrc-webxr` |
 | `ALWAYSDATA_API_TOKEN` | Token API alwaysdata, pour le redémarrage du site via l'API REST | `token-api-alwaysdata` |
 | `ALWAYSDATA_SITE_ID` | ID numérique du site Node.js alwaysdata à redémarrer | `123456` |
+| `GEMINI_API_KEY` *(optionnel)* | Clé API Google Gemini du repli de l'agent IA, écrite dans le `.env` déployé et lue côté serveur uniquement. Absent = repli Gemini désactivé proprement (l'IA locale de Chrome reste utilisable). Attention quota : la route `/ai/chat` est publique, règle un quota côté Google AI Studio | `cle-gemini-fictive` |
 
 Où trouver les deux secrets du redémarrage, dans l'administration
 alwaysdata :

@@ -50,22 +50,80 @@ input,select,textarea{font:inherit}
 ::-webkit-scrollbar-thumb{background:var(--scroll);border:3px solid transparent;background-clip:padding-box;border-radius:8px}
 ::-webkit-scrollbar-track{background:transparent}
 svg.ic{width:16px;height:16px;flex:none;display:block}
-#app{display:flex;flex-direction:column;height:100%}
+/* Fenêtre SANS frame : le clone occupe toute la surface de l'onglet,
+   sans fausse bordure, marge, coin arrondi ni ombre de fenêtre autour.
+   Sa seule « chrome » est sa barre de titre, avec les 3 boutons
+   fonctionnels — (réduire), □ (agrandir/restaurer), ✕ (fermer). */
+html,body{margin:0;border:0}
+#app{
+  display:flex;flex-direction:column;height:100%;width:100%;
+  margin:0;border:0;border-radius:0;box-shadow:none;
+}
+body.window-maximized #app{position:fixed;inset:0;height:100dvh;width:100dvw}
+body.window-minimized #app{display:none}
 
 /* ---------- Title bar ---------- */
 #titlebar{
-  height:35px;flex:none;display:flex;align-items:center;gap:2px;padding:0 6px 0 10px;
+  height:35px;flex:none;display:flex;align-items:center;gap:2px;padding:0 0 0 10px;
   background:var(--titlebar);color:var(--fg);user-select:none;position:relative;z-index:60;
 }
 #titlebar .logo{width:18px;height:18px;flex:none;margin-right:6px}
-.menu-btn{padding:3px 8px;border-radius:4px;font-size:13px;min-height:26px}
+#menus{display:flex;align-items:center;min-width:0;overflow:hidden;flex:0 1 auto}
+.menu-btn{padding:3px 8px;border-radius:4px;font-size:13px;min-height:26px;white-space:nowrap;flex:none}
 .menu-btn:hover,.menu-btn.open{background:var(--hover);color:var(--fg-bright)}
-#win-title{flex:1;text-align:center;font-size:12.5px;color:var(--fg);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:0 10px}
-.win-controls{display:flex;flex:none}
-.win-controls button{width:44px;height:35px;display:grid;place-items:center;color:var(--fg)}
+#win-title{flex:1;min-width:0;text-align:center;font-size:12.5px;color:var(--fg);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:0 10px}
+.win-controls{display:flex;flex:none;align-self:stretch}
+.win-controls button{width:44px;height:35px;min-height:35px;display:grid;place-items:center;color:var(--fg);cursor:pointer}
 .win-controls button:hover{background:var(--hover)}
+.win-controls button:active{background:var(--sel-inactive)}
+.win-controls button:focus-visible{outline:1px solid var(--accent);outline-offset:-1px}
 .win-controls button.close:hover{background:#e81123;color:#fff}
-.win-controls svg{width:11px;height:11px}
+.win-controls button.close:active{background:#c50f1f;color:#fff}
+.win-controls svg{width:11px;height:11px;display:block}
+
+/* Réduit (—) : bureau + barre des tâches simulés DANS la page (une page
+   web ne peut pas se minimiser dans la barre des tâches du système).
+   Le clone garde tout son état (Monaco, onglets, scripts) : cliquer son
+   icône dans la barre des tâches le restaure à l'identique. */
+#desktop{
+  position:fixed;inset:0 0 calc(48px + env(safe-area-inset-bottom,0px)) 0;z-index:400;
+  display:none;place-items:center;background:var(--activity);color:var(--fg);
+  text-align:center;padding:24px;
+}
+body.window-minimized #desktop{display:grid}
+#desktop-vscode{
+  display:flex;flex-direction:column;align-items:center;gap:10px;padding:18px 22px;
+  border-radius:8px;color:var(--fg);cursor:pointer;max-width:min(440px,90vw);
+}
+#desktop-vscode:hover{background:var(--hover)}
+#desktop-vscode:focus-visible{outline:1px solid var(--accent)}
+#desktop-vscode .logo{width:52px;height:52px}
+#desktop-vscode b{color:var(--fg-bright);font-size:15px;font-weight:600}
+#desktop-vscode span{color:var(--fg-dim);font-size:12.5px;line-height:1.55}
+#taskbar{
+  position:fixed;left:0;right:0;bottom:0;z-index:410;
+  height:calc(48px + env(safe-area-inset-bottom,0px));
+  padding:0 10px env(safe-area-inset-bottom,0px);
+  display:none;align-items:center;gap:8px;
+  background:var(--titlebar);color:var(--fg);user-select:none;
+  border-top:1px solid var(--border-soft);
+}
+body.window-minimized #taskbar{display:flex}
+#taskbar-vscode{
+  display:flex;align-items:center;gap:9px;min-height:40px;max-width:min(340px,72vw);
+  padding:5px 14px 5px 10px;border-radius:6px;background:var(--hover);color:var(--fg-bright);
+  cursor:pointer;position:relative;
+}
+#taskbar-vscode:hover{background:var(--sel-inactive)}
+#taskbar-vscode:focus-visible{outline:1px solid var(--accent)}
+#taskbar-vscode::after{
+  content:"";position:absolute;left:50%;bottom:2px;width:16px;height:3px;
+  transform:translateX(-50%);border-radius:2px;background:var(--accent);
+}
+#taskbar-vscode .logo{width:22px;height:22px;flex:none}
+#taskbar-title{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:12.5px}
+#taskbar .spacer{flex:1}
+#taskbar-clock{font-size:12.5px;color:var(--fg);white-space:nowrap;padding:0 4px}
 #menu-dropdown{
   position:absolute;top:35px;min-width:260px;background:var(--menu);border:1px solid var(--menu-border);
   border-radius:6px;box-shadow:0 6px 24px rgba(0,0,0,.45);padding:5px;z-index:200;display:none;
@@ -365,7 +423,7 @@ button.sb-item:hover{background:rgba(255,255,255,.16)}
   #sidebar-resizer{display:none}
   .menu-btn.optional{display:none}
   #win-title{text-align:left}
-  .win-controls{display:none}
+  .win-controls button{width:38px}
   .welcome-inner{padding:28px 20px 50px}
   .welcome-grid{grid-template-columns:1fr;gap:6px}
   .settings-inner{padding:24px 18px 60px}
@@ -386,10 +444,10 @@ button.sb-item:hover{background:rgba(255,255,255,.16)}
     <svg class="logo" viewBox="0 0 24 24" aria-hidden="true"><path fill="#23a9f2" d="M17.2 2.1 8.6 9.4 5.9 6.9c-.5-.4-1.2-.4-1.7 0L2.6 8.3c-.4.3-.5.9-.2 1.3L5.5 12l-3.1 2.4c-.3.4-.2 1 .2 1.3l1.6 1.4c.5.4 1.2.4 1.7 0l2.7-2.5 8.6 7.3c.5.4 1.2.5 1.8.2l2.2-1.1c.5-.3.8-.8.8-1.4V4.4c0-.6-.3-1.1-.8-1.4L19 1.9c-.6-.3-1.3-.2-1.8.2Z"/><path fill="#007acc" opacity=".55" d="M17.2 2.1 8.6 9.4v5.2l8.6 7.3c.5.4 1.2.5 1.8.2l2.2-1.1c.5-.3.8-.8.8-1.4V4.4c0-.6-.3-1.1-.8-1.4L19 1.9c-.6-.3-1.3-.2-1.8.2Z"/></svg>
     <nav id="menus" aria-label="Menus"></nav>
     <div id="win-title">Bienvenue — Clone de VS Code</div>
-    <div class="win-controls" aria-hidden="true">
-      <button tabindex="-1"><svg viewBox="0 0 12 12"><path d="M1 6h10" stroke="currentColor"/></svg></button>
-      <button tabindex="-1"><svg viewBox="0 0 12 12"><rect x="1.5" y="1.5" width="9" height="9" fill="none" stroke="currentColor"/></svg></button>
-      <button class="close" tabindex="-1"><svg viewBox="0 0 12 12"><path d="M1 1l10 10M11 1L1 11" stroke="currentColor"/></svg></button>
+    <div class="win-controls" role="group" aria-label="Contrôles de la fenêtre">
+      <button id="win-minimize" type="button" title="Réduire dans la barre des tâches" aria-label="Réduire dans la barre des tâches"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M1 6h10" stroke="currentColor"/></svg></button>
+      <button id="win-maximize" type="button" title="Agrandir (quasi plein écran)" aria-label="Agrandir (quasi plein écran)" aria-pressed="false"><svg id="win-icon-maximize" viewBox="0 0 12 12" aria-hidden="true"><rect x="1.5" y="1.5" width="9" height="9" fill="none" stroke="currentColor"/></svg><svg id="win-icon-restore" viewBox="0 0 12 12" aria-hidden="true" style="display:none"><path d="M3.5 3.5v-2h7v7h-2" fill="none" stroke="currentColor"/><rect x="1.5" y="3.5" width="7" height="7" fill="none" stroke="currentColor"/></svg></button>
+      <button id="win-close" class="close" type="button" title="Fermer la fenêtre" aria-label="Fermer la fenêtre"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M1 1l10 10M11 1L1 11" stroke="currentColor"/></svg></button>
     </div>
     <div id="menu-dropdown" role="menu"></div>
   </header>
@@ -458,6 +516,23 @@ button.sb-item:hover{background:rgba(255,255,255,.16)}
     <button class="sb-item" id="sb-lang" title="Changer le mode de langage">Texte brut</button>
     <button class="sb-item" id="sb-bell" title="Notifications"></button>
   </footer>
+</div>
+
+<!-- Réduit (—) : bureau + barre des tâches dans la page, état conservé -->
+<div id="desktop">
+  <button id="desktop-vscode" type="button" aria-label="Restaurer le clone de VS Code">
+    <svg class="logo" viewBox="0 0 24 24" aria-hidden="true"><path fill="#23a9f2" d="M17.2 2.1 8.6 9.4 5.9 6.9c-.5-.4-1.2-.4-1.7 0L2.6 8.3c-.4.3-.5.9-.2 1.3L5.5 12l-3.1 2.4c-.3.4-.2 1 .2 1.3l1.6 1.4c.5.4 1.2.4 1.7 0l2.7-2.5 8.6 7.3c.5.4 1.2.5 1.8.2l2.2-1.1c.5-.3.8-.8.8-1.4V4.4c0-.6-.3-1.1-.8-1.4L19 1.9c-.6-.3-1.3-.2-1.8.2Z"/><path fill="#007acc" opacity=".55" d="M17.2 2.1 8.6 9.4v5.2l8.6 7.3c.5.4 1.2.5 1.8.2l2.2-1.1c.5-.3.8-.8.8-1.4V4.4c0-.6-.3-1.1-.8-1.4L19 1.9c-.6-.3-1.3-.2-1.8.2Z"/></svg>
+    <b>Clone de VS Code réduit</b>
+    <span>Il est dans la barre des tâches ci-dessous, avec tes onglets et tes scripts intacts. Clique son icône pour le restaurer.</span>
+  </button>
+</div>
+<div id="taskbar" role="toolbar" aria-label="Barre des tâches">
+  <button id="taskbar-vscode" type="button" title="Restaurer le clone de VS Code" aria-label="Restaurer le clone de VS Code">
+    <svg class="logo" viewBox="0 0 24 24" aria-hidden="true"><path fill="#23a9f2" d="M17.2 2.1 8.6 9.4 5.9 6.9c-.5-.4-1.2-.4-1.7 0L2.6 8.3c-.4.3-.5.9-.2 1.3L5.5 12l-3.1 2.4c-.3.4-.2 1 .2 1.3l1.6 1.4c.5.4 1.2.4 1.7 0l2.7-2.5 8.6 7.3c.5.4 1.2.5 1.8.2l2.2-1.1c.5-.3.8-.8.8-1.4V4.4c0-.6-.3-1.1-.8-1.4L19 1.9c-.6-.3-1.3-.2-1.8.2Z"/><path fill="#007acc" opacity=".55" d="M17.2 2.1 8.6 9.4v5.2l8.6 7.3c.5.4 1.2.5 1.8.2l2.2-1.1c.5-.3.8-.8.8-1.4V4.4c0-.6-.3-1.1-.8-1.4L19 1.9c-.6-.3-1.3-.2-1.8.2Z"/></svg>
+    <span id="taskbar-title">Clone de VS Code</span>
+  </button>
+  <span class="spacer"></span>
+  <span id="taskbar-clock" aria-hidden="true"></span>
 </div>
 
 <div id="palette-wrap"><div id="palette">
@@ -1004,6 +1079,144 @@ $('modal-ok').onclick = function () { closeModal(true); };
 $('modal-cancel').onclick = function () { closeModal(false); };
 $('modal-wrap').addEventListener('click', function (e) { if (e.target === this) closeModal(false); });
 
+/* ---------------- Fenêtre sans frame : — □ ✕ ----------------
+   Comportement normal des 3 boutons, dans les limites d'une page web :
+   - ✕ ferme la fenêtre (window.close) : possible quand l'onglet a été
+     ouvert par le bouton « Ouvrir dans VSCode » de l'éditeur ; sinon le
+     navigateur refuse et on le dit clairement (pas de bouton mort).
+   - — réduit le clone dans une barre des tâches affichée en bas de la
+     page (une page ne peut pas se minimiser dans celle du système) ;
+     état, onglets et scripts conservés, restauration à l'identique en
+     cliquant l'icône de la barre des tâches.
+   - □ bascule agrandi (quasi plein écran) / restauré :
+     requestFullscreen quand le navigateur l'autorise (Échap en sort,
+     géré par le navigateur), sinon maximisation CSS pleine surface.
+     L'icône reflète l'état (carré ⇄ restaurer). Double-clic sur la
+     barre de titre = même bascule, comme une vraie fenêtre. */
+var windowChrome = { minimized: false, cssMaximized: false, restoreMaximized: false };
+function isWindowMaximized() {
+  return !!(document.fullscreenElement || document.webkitFullscreenElement ||
+            windowChrome.cssMaximized);
+}
+function layoutEditorSoon() {
+  if (!state.editor) return;
+  requestAnimationFrame(function () { if (state.editor) state.editor.layout(); });
+  setTimeout(function () { if (state.editor) state.editor.layout(); }, 60);
+}
+function updateWindowControls() {
+  var max = isWindowMaximized();
+  document.body.classList.toggle('window-maximized', max);
+  var btn = $('win-maximize');
+  btn.setAttribute('aria-pressed', max ? 'true' : 'false');
+  btn.setAttribute('aria-label', max ? 'Restaurer la fenêtre' : 'Agrandir (quasi plein écran)');
+  btn.title = max ? 'Restaurer la fenêtre' : 'Agrandir (quasi plein écran)';
+  $('win-icon-maximize').style.display = max ? 'none' : '';
+  $('win-icon-restore').style.display = max ? '' : 'none';
+}
+function setCssMaximized(on, explain) {
+  windowChrome.cssMaximized = !!on;
+  updateWindowControls();
+  layoutEditorSoon();
+  if (on && explain) {
+    toast('Agrandissement CSS pleine surface',
+      'Le navigateur a refusé le vrai plein écran ici : la fenêtre occupe toute la surface de l’onglet. □ à nouveau pour restaurer.');
+  }
+}
+function enterWindowFullscreen() {
+  var el = document.documentElement;
+  var req = el.requestFullscreen || el.webkitRequestFullscreen;
+  if (!req) { setCssMaximized(true, true); return Promise.resolve(false); }
+  var attempt = function (withOptions) {
+    var result = withOptions ? req.call(el, { navigationUI: 'hide' }) : req.call(el);
+    return Promise.resolve(result);
+  };
+  return attempt(true)
+    .catch(function () { return attempt(false); })
+    .then(function () { updateWindowControls(); layoutEditorSoon(); return true; })
+    .catch(function () { setCssMaximized(true, true); return false; });
+}
+function exitWindowFullscreen() {
+  var exit = document.exitFullscreen || document.webkitExitFullscreen;
+  if (!exit) return Promise.resolve(false);
+  try { return Promise.resolve(exit.call(document)).then(function () { return true; }); }
+  catch (e) { return Promise.resolve(false); }
+}
+function toggleWindowMaximize() {
+  if (document.fullscreenElement || document.webkitFullscreenElement) {
+    exitWindowFullscreen().then(function () { updateWindowControls(); layoutEditorSoon(); });
+  } else if (windowChrome.cssMaximized) {
+    setCssMaximized(false, false);
+  } else {
+    enterWindowFullscreen();
+  }
+}
+function updateTaskbarClock() {
+  $('taskbar-clock').textContent =
+    new Date().toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+}
+function minimizeWindow() {
+  if (windowChrome.minimized) return;
+  windowChrome.restoreMaximized = isWindowMaximized();
+  windowChrome.minimized = true;
+  document.body.classList.add('window-minimized');
+  updateTaskbarClock();
+  if (document.fullscreenElement || document.webkitFullscreenElement) {
+    exitWindowFullscreen();
+  }
+  $('taskbar-vscode').focus();
+}
+function restoreWindow() {
+  if (!windowChrome.minimized) return;
+  windowChrome.minimized = false;
+  document.body.classList.remove('window-minimized');
+  layoutEditorSoon();
+  if (windowChrome.restoreMaximized && !windowChrome.cssMaximized) {
+    enterWindowFullscreen();
+  }
+  windowChrome.restoreMaximized = false;
+  if (state.editor) state.editor.focus();
+}
+function closeWindow() {
+  // Dernier renvoi des scripts vers l'éditeur avant de fermer (le
+  // beforeunload de la session le refait, ceinture et bretelles).
+  if (typeof syncVscodeSession === 'function') {
+    try { syncVscodeSession(); } catch (e) { /* la fermeture prime */ }
+  }
+  window.close();
+  setTimeout(function () {
+    if (!window.closed) {
+      toast('Fermeture bloquée par le navigateur',
+        'Cet onglet n’a pas été ouvert par le bouton « Ouvrir dans VSCode », donc le navigateur interdit à la page de le fermer elle-même. Ferme l’onglet manuellement (Ctrl+W) : tes modifications déjà synchronisées sont conservées.');
+    }
+  }, 400);
+}
+$('win-minimize').addEventListener('click', minimizeWindow);
+$('win-maximize').addEventListener('click', toggleWindowMaximize);
+$('win-close').addEventListener('click', closeWindow);
+$('taskbar-vscode').addEventListener('click', restoreWindow);
+$('desktop-vscode').addEventListener('click', restoreWindow);
+$('titlebar').addEventListener('dblclick', function (e) {
+  if (e.target.closest('button, nav, #menu-dropdown')) return;
+  toggleWindowMaximize();
+});
+document.addEventListener('fullscreenchange', function () {
+  updateWindowControls(); layoutEditorSoon();
+});
+document.addEventListener('webkitfullscreenchange', function () {
+  updateWindowControls(); layoutEditorSoon();
+});
+setInterval(function () { if (windowChrome.minimized) updateTaskbarClock(); }, 30000);
+updateWindowControls();
+// Surface de test (assertions navigateur) : mêmes fonctions que les boutons.
+window.vscodeWindowControls = {
+  minimize: minimizeWindow,
+  restore: restoreWindow,
+  toggleMaximize: toggleWindowMaximize,
+  close: closeWindow,
+  isMinimized: function () { return windowChrome.minimized; },
+  isMaximized: isWindowMaximized
+};
+
 /* ---------------- Persistance session / réglages ---------------- */
 var sessionTimer = null;
 function persistSession() {
@@ -1366,6 +1579,8 @@ function updateTitle() {
     : ' — Clone de VS Code';
   $('win-title').textContent = label + suffix;
   document.title = label + suffix;
+  var taskbarTitle = $('taskbar-title');
+  if (taskbarTitle) taskbarTitle.textContent = label + suffix;
 }
 function runEditorAction(id) {
   if (!state.editor) return;

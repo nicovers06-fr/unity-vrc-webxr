@@ -34,6 +34,18 @@
 //                       fonctionnelles (docs/specs/) et les ADR (docs/adr/)
 //                       du repo ne sont JAMAIS servis (404), ni copiés dans
 //                       le bundle de déploiement.
+//   POST /ai/chat       proxy Gemini en streaming (SSE) pour l'agent IA :
+//                       clé GEMINI_API_KEY côté serveur uniquement (jamais
+//                       dans le bundle client, jamais en URL, jamais
+//                       loggée), modèles en cascade gemini-4-hydrogen ->
+//                       gemini-4-helium -> gemini-3.5-flash-lite.
+//                       GET /ai/status dit si la clé est configurée
+//                       (booléen, jamais la clé). Sans clé : erreur
+//                       claire en français dans le flux. Attention : la
+//                       route est publique comme le reste du serveur —
+//                       qui peut ouvrir l'éditeur peut consommer le
+//                       quota de la clé (limite de débit par IP ci-dessous,
+//                       quota à régler côté Google AI Studio).
 //   GET  /health        santé du serveur unique (front, base, relais, docs)
 //
 // Base de données : PostgreSQL, via DATABASE_URL (obligatoire pour le back
@@ -93,6 +105,7 @@ import { fileURLToPath } from 'node:url';
 import { createRelay, loadDotEnv, MAX_PEERS_PER_ROOM } from './websocket-relay/relay.mjs';
 import { runPostgresMigrations } from './migrate.mjs';
 import { serveDocs, docsAvailable } from './docs.mjs';
+import { GEMINI_MODELS, createGeminiChat, validateAiMessages } from './ai-proxy.mjs';
 
 const serverDir = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.join(serverDir, '..');
@@ -120,6 +133,23 @@ const startedAt = Date.now();
 const PEER_TTL_MS = 20_000;
 const SIGNAL_TTL_MS = 5 * 60_000;
 const MAX_BODY_BYTES = 1024 * 1024;
+// Agent IA : clé Gemini lue côté serveur uniquement (environnement ou
+// .env chargé ci-dessus). Jamais exposée au client, jamais loggée.
+const GEMINI_API_KEY = process.env.GEMINI_API_KEY || '';
+const geminiChat = createGeminiChat({ apiKey: GEMINI_API_KEY });
+// Limite de débit simple par IP pour /ai/chat (la clé est celle du
+// propriétaire : on borne la consommation par visiteur).
+const AI_RATE_LIMIT = 30;
+const AI_RATE_WINDOW_MS = 10 * 60_000;
+const aiRateByIp = new Map();
+function aiRateLimited(ip) {
+  const now = Date.now();
+  const hits = (aiRateByIp.get(ip) ?? []).filter((t) => now - t < AI_RATE_WINDOW_MS);
+  if (hits.length >= AI_RATE_LIMIT) { aiRateByIp.set(ip, hits); return true; }
+  hits.push(now);
+  aiRateByIp.set(ip, hits);
+  return false;
+}
 
 // ---------------------------------------------------------- PostgreSQL ---
 let pool = null;
@@ -498,6 +528,7 @@ const server = http.createServer((req, res) => {
       database: dbStatus, ...(dbStatus === 'ok' ? {} : { databaseError: dbError }),
       docs: docsAvailable(DOCS_DIR),
       vscode: fs.existsSync(VSCODE_INDEX),
+      ai: { geminiConfigured: Boolean(GEMINI_API_KEY), models: GEMINI_MODELS },
       relay: relay.stats(), uptimeSec: Math.floor((Date.now() - startedAt) / 1000),
     }));
   }
@@ -536,6 +567,59 @@ const server = http.createServer((req, res) => {
         res.writeHead(status, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ error: err instanceof Error ? err.message : 'erreur serveur' }));
       }
+    });
+    return;
+  }
+
+  // Agent IA : statut (booléen, jamais la clé) + proxy Gemini en SSE.
+  if (pathname === '/ai/status' && req.method === 'GET') {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    return res.end(JSON.stringify({
+      geminiConfigured: Boolean(GEMINI_API_KEY), models: GEMINI_MODELS,
+    }));
+  }
+  if (pathname === '/ai/chat') {
+    if (req.method !== 'POST') {
+      res.writeHead(405, { 'content-type': 'application/json' });
+      return res.end(JSON.stringify({ error: 'POST attendu : {messages}' }));
+    }
+    if (aiRateLimited(req.socket.remoteAddress ?? 'inconnue')) {
+      res.writeHead(429, { 'content-type': 'application/json' });
+      return res.end(JSON.stringify({
+        error: 'Trop de demandes IA depuis cette adresse : réessaie dans quelques minutes.',
+      }));
+    }
+    let size = 0;
+    const chunks = [];
+    req.on('data', (chunk) => {
+      size += chunk.length;
+      if (size > 256 * 1024) { req.destroy(); return; }
+      chunks.push(chunk);
+    });
+    req.on('end', async () => {
+      let body;
+      try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); }
+      catch {
+        res.writeHead(400, { 'content-type': 'application/json' });
+        return res.end(JSON.stringify({ error: 'corps JSON invalide' }));
+      }
+      const messages = validateAiMessages(body?.messages);
+      if (!messages) {
+        res.writeHead(400, { 'content-type': 'application/json' });
+        return res.end(JSON.stringify({ error: 'messages invalides (liste de {role, content} attendue)' }));
+      }
+      res.writeHead(200, {
+        'content-type': 'text/event-stream; charset=utf-8',
+        'cache-control': 'no-cache',
+        connection: 'keep-alive',
+      });
+      const abort = new AbortController();
+      req.on('close', () => abort.abort());
+      const emit = (event) => {
+        if (!res.writableEnded) res.write(`data: ${JSON.stringify(event)}\n\n`);
+      };
+      await geminiChat(messages, emit, abort.signal);
+      if (!res.writableEnded) res.end();
     });
     return;
   }
@@ -606,6 +690,7 @@ server.listen(PORT, HOST, () => {
   console.log(`[standalone]   relais : ws://${HOST}:${PORT}/relay (signalisation WebRTC, même port)`);
   console.log(`[standalone]   docs   : http://${HOST}:${PORT}/docs (documentation utilisateur${docsAvailable(DOCS_DIR) ? '' : ' — docs/utilisateur absent, /docs répondra 404'} ; specs/ADR du repo jamais servis)`);
   console.log(`[standalone]   vscode : http://${HOST}:${PORT}/vscode/ (clone de VS Code Monaco, scripts du projet via le bouton « Ouvrir dans VSCode »${fs.existsSync(VSCODE_INDEX) ? '' : ' — vscode/index.html absent, /vscode répondra 404'})`);
+  console.log(`[standalone]   ia     : POST /ai/chat (proxy Gemini streaming, modèles ${GEMINI_MODELS.join(' -> ')} ; clé GEMINI_API_KEY ${GEMINI_API_KEY ? 'configurée côté serveur' : 'ABSENTE : repli Gemini désactivé, message clair dans l\'éditeur'})`);
   console.log(`[standalone]   santé  : http://${HOST}:${PORT}/health`);
   console.log('[standalone]   propriétaire = accès loopback direct (sans reverse-proxy) ; tout visiteur distant est invité, sans accès aux préférences/TURN.');
 });

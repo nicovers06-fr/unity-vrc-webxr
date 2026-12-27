@@ -24,7 +24,7 @@ Les identifiants et le mot de passe **TURN ne transitent jamais par WebMCP**, ni
 
 | Outil | Rôle |
 | --- | --- |
-| `get_editor_state` | État complet : projet, objets, sélection, outil, snap, Play, onglets, tailles locales des zones (`panelSizes`, jamais synchronisées), room, Undo |
+| `get_editor_state` | État complet : projet, objets, sélection, outil, snap, Play, onglets, tailles locales des zones (`panelSizes`) et docking des onglets par zone (`dockLayout`), jamais synchronisés, room, Undo |
 | `list_objects` | Hiérarchie complète avec id, nom, type, parent, Transform |
 | `get_object` | Détail d'un GameObject, comme l'Inspector |
 | `validate_vrchat` | Validations VRChat et budgets (PC ou Quest) |
@@ -97,7 +97,7 @@ Les identifiants et le mot de passe **TURN ne transitent jamais par WebMCP**, ni
 | `set_play_state` | Play, Pause, reprise, Step, Stop |
 | `set_tool` | Outil Main / Déplacer / Rotation / Échelle |
 | `set_snap` | Snap to Grid et incrément |
-| `set_editor_view` | Onglets, panneaux et leurs tailles locales (`hierarchyWidth`, `inspectorWidth`, `bottomHeight`, `projectTreeWidth`, `scriptListWidth`, `mobilePanelHeight`, `resetLayout` — navigateur uniquement, jamais synchronisées avec la room), plateforme, dialogues, documentation |
+| `set_editor_view` | Onglets, docking façon Unity (`dockTab` + `dockZone` left/center/right/bottom + `dockIndex` : déplace l'onglet comme le drag & drop ; `dockTab` seul l'active), panneaux et leurs tailles locales (`hierarchyWidth`, `inspectorWidth`, `bottomHeight`, `projectTreeWidth`, `scriptListWidth`, `mobilePanelHeight`, `resetLayout` tailles + docking — navigateur uniquement, jamais synchronisées avec la room), agent IA (`aiEnabled`/`aiPanel`, état local), plateforme, dialogues, documentation |
 | `clear_console` | Vider la Console |
 | `set_preferences` | Pseudo, couleur, URL du relais |
 | `enter_vr` | Entrer en VR immersive — **consequential** |

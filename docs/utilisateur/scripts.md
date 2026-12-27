@@ -32,6 +32,14 @@ Deux conditions, dites honnêtement :
 
 Les noms de fichiers dans le clone suivent la règle des scripts (lettres, chiffres, `_`) et seuls les fichiers directs de `Assets/Scripts/` en `.ts` / `.cs` sont synchronisés.
 
+### Fenêtre sans frame : les boutons — □ ✕
+
+Le clone s'ouvre **sans frame** : il occupe toute la surface de l'onglet, sans fausse bordure de fenêtre autour. Sa barre de titre garde les 3 boutons habituels, fonctionnels :
+
+- **✕** ferme la fenêtre (tes modifications sont renvoyées à l'éditeur avant). Si tu as ouvert l'onglet du clone manuellement plutôt que par le bouton **Ouvrir dans VSCode**, le navigateur interdit à la page de se fermer : un message te le dit, ferme alors l'onglet toi-même (Ctrl+W).
+- **—** réduit le clone dans une **barre des tâches en bas de la page** — une page web ne peut pas se minimiser dans la barre des tâches de Windows/macOS, c'est donc simulé dans la page. Tes onglets et scripts restent intacts : clique l'icône du clone dans cette barre pour le restaurer à l'identique.
+- **□** agrandit en quasi plein écran, et recliquer restaure (l'icône devient « restaurer » quand c'est agrandi ; Échap sort aussi du plein écran). Si le navigateur refuse le vrai plein écran, la fenêtre occupe toute la surface de l'onglet. Double-clic sur la barre de titre = même bascule.
+
 ### Déclarations de types Udon# intégrées (plus de soulignements rouges)
 
 Le clone embarque les **déclarations de types TypeScript des APIs Udon# / Unity / VRChat** (`vscode/udon.d.ts` dans le repo, copie ouverte dans Monaco comme fichier lecture seule `types/udon.d.ts`, aussi servie sur `/vscode/udon.d.ts` pour un vrai VS Code). Les identifiants du dialecte sont donc connus de l'éditeur : `UdonSharpBehaviour` et ses événements (`Interact`, `OnPlayerJoined`, `OnDeserialization`…), types primitifs (`int`, `float`, `bool`…), `Debug.Log/LogWarning/LogError`, `GameObject`, `Transform`, `Vector2/3/4`, `Quaternion`, `Color`, `Time`, `Mathf`, `Random`, `Input`, `Physics`, `RaycastHit`, `Collider`, `Rigidbody`, `Renderer`, `Material`, `AudioSource`, `Animator`, composants UI et TextMeshPro, `Networking`, `VRCPlayerApi`, `VRCUrl`, `DataToken/DataList/DataDictionary`, `VRCJson`, `SendCustomEvent`, `SendCustomEventDelayedSeconds`, `RequestSerialization`, décorateur `@UdonSynced`… L'autocomplétion et le survol Monaco en profitent aussi.

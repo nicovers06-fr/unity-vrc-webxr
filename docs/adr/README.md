@@ -20,3 +20,4 @@ Format : contexte, décision, structure de données (diagrammes Mermaid `erDiagr
 | [0012](0012-documentation-publique-specs-adr-internes.md) | Documentation utilisateur publique sur /docs, specs/ADR hors web | Accepté |
 | [0013](0013-un-projet-par-room-solo-non-synchronise.md) | 1 projet par room, projet solo jamais synchronisé, sync remote fluide (ops incrémentales) | Accepté |
 | [0014](0014-clone-vscode-meme-origine.md) | Clone VS Code exporté dans le repo, servi sur /vscode même origine, aller-retour des scripts par session localStorage | Accepté |
+| [0015](0015-agent-ia-languagemodel-gemini-proxy.md) | Agent IA : LanguageModel Chrome en priorité, proxy Gemini streaming côté serveur (clé en variable d'environnement) | Accepté |

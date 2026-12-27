@@ -2,7 +2,7 @@
 // l'éditeur Unity par défaut : menus File/Edit/Assets/GameObject/Component/
 // Window/Help, Hierarchy à gauche, Scene/Game au centre, Inspector à droite,
 // Project + Console (+ Room) en bas, raccourcis Q/W/E/R, Ctrl+D, Ctrl+Z/Y, F…
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import {
   Box, Camera, Check, ChevronDown, ChevronRight, Circle, Copy, Download, Eye, EyeOff,
   File, Flag, Folder, Hand, Headset, Lightbulb, Magnet, Mic, MicOff, MoreVertical, Move,
@@ -32,10 +32,15 @@ import {
 import { api } from "./api";
 import { FIELDS } from "./fields";
 import {
-  DEFAULT_EDITOR_LAYOUT, EDITOR_LAYOUT_LIMITS, clampLayoutValue, normalizeEditorLayout,
-  readEditorLayout, writeEditorLayout, type EditorLayout,
+  DEFAULT_DOCK_LAYOUT, DEFAULT_EDITOR_LAYOUT, DOCK_TAB_LABELS, DOCK_ZONES,
+  DOCK_ZONE_LABELS, EDITOR_LAYOUT_LIMITS, activateDockTab, clampLayoutValue,
+  dockZoneOf, moveDockTab, normalizeEditorLayout, readDockLayout,
+  readEditorLayout, writeDockLayout, writeEditorLayout,
+  type DockLayout, type DockTabId, type DockZoneId, type EditorLayout,
 } from "./layout";
 import { LayoutSeparator } from "./LayoutSeparator";
+import { AiPanel } from "./AiPanel";
+import { readAiEnabled, writeAiEnabled } from "./aiAgent";
 
 type LogType = "log" | "warning" | "error";
 interface LogEntry { id: number; type: LogType; text: string; time: string }
@@ -73,10 +78,10 @@ const PLAYER_COLORS = ["#ff7a1a", "#2dd4ee", "#4ade80", "#f472b6", "#facc15", "#
 // uniquement ; createRoom/joinRoom/saveScene/getScene = projet de LA room
 // concernée. Aucun projet dans le stockage navigateur : c'était lui qui
 // bloquait la publication du lien public de l'espace. Seule exception,
-// strictement locale : les tailles des zones (layout.ts) vivent dans le
-// localStorage de chaque navigateur — jamais dans un projet, jamais dans
-// les ops P2P ni le snapshot d'une room, donc jamais synchronisées entre
-// créateurs.
+// strictement locale : les tailles des zones et le docking des onglets
+// (layout.ts) vivent dans le localStorage de chaque navigateur — jamais
+// dans un projet, jamais dans les ops P2P ni le snapshot d'une room,
+// donc jamais synchronisés entre créateurs.
 
 function NumField({ label, value, onCommit, step = 0.1, ariaLabel }: { label: string; value: number; onCommit: (v: number) => void; step?: number; ariaLabel?: string }) {
   const [text, setText] = useState<string | null>(null);
@@ -179,8 +184,36 @@ export function App() {
   const [snapOn, setSnapOn] = useState(false);
   const [snapInc, setSnapInc] = useState(0.5);
   const [playState, setPlayState] = useState<"edit" | "play" | "paused">("edit");
-  const [centerTab, setCenterTab] = useState<"scene" | "game">("scene");
-  const [bottomTab, setBottomTab] = useState<"project" | "console" | "room" | "vrcsdk" | "scripts">("project");
+  // Docking des onglets façon Unity : disposition STRICTEMENT LOCALE
+  // (layout.ts, localStorage), jamais synchronisée avec la room.
+  const [initialDock] = useState<DockLayout>(() => readDockLayout());
+  const [dock, setDock] = useState<DockLayout>(initialDock);
+  const dockRef = useRef(dock);
+  dockRef.current = dock;
+  const initialViewport: "scene" | "game" =
+    initialDock.active[dockZoneOf(initialDock, "game")] === "game"
+    && initialDock.active[dockZoneOf(initialDock, "scene")] !== "scene" ? "game" : "scene";
+  const [centerTab, setCenterTab] = useState<"scene" | "game">(initialViewport);
+  // Scene et Game partagent le même canvas WebGL : l'onglet qui héberge
+  // la vue 3D est le dernier des deux activé, où qu'il soit docké.
+  const [viewportTab, setViewportTab] = useState<"scene" | "game">(initialViewport);
+  const [bottomTab, setBottomTab] = useState<"project" | "console" | "room" | "vrcsdk" | "scripts">(
+    () => {
+      const active = initialDock.active.bottom;
+      return active === "console" || active === "room" || active === "vrcsdk" || active === "scripts"
+        ? active : "project";
+    },
+  );
+  const [tabDrag, setTabDrag] = useState<{
+    tab: DockTabId; fromZone: DockZoneId; x: number; y: number;
+    dropZone: DockZoneId | null; dropIndex: number;
+  } | null>(null);
+  const tabDragRef = useRef<{
+    tab: DockTabId; fromZone: DockZoneId; startX: number; startY: number;
+    pointerId: number; dragging: boolean;
+    dropZone: DockZoneId | null; dropIndex: number;
+  } | null>(null);
+  const suppressTabClickRef = useRef(0);
   const [showHierarchy, setShowHierarchy] = useState(true);
   const [showInspector, setShowInspector] = useState(true);
   const [showBottom, setShowBottom] = useState(true);
@@ -211,6 +244,17 @@ export function App() {
   const [compMenu, setCompMenu] = useState<string | null>(null);
   const [addCompOpen, setAddCompOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
+  // Agent IA (menu IA de la topbar) : activable/désactivable, état
+  // STRICTEMENT LOCAL à ce navigateur (aiAgent.ts), jamais synchronisé
+  // avec la room. Désactivé = panneau fermé, aucun appel LanguageModel
+  // ni Gemini, aucun téléchargement de modèle.
+  const [aiEnabled, setAiEnabled] = useState<boolean>(() => readAiEnabled());
+  const [aiPanelOpen, setAiPanelOpen] = useState(false);
+  const setAiEnabledPersisted = useCallback((enabled: boolean) => {
+    setAiEnabled(enabled);
+    writeAiEnabled(enabled);
+    if (!enabled) setAiPanelOpen(false);
+  }, []);
   const [vrHelpOpen, setVrHelpOpen] = useState(false);
   // Vrai quand la fenêtre intégrée qui héberge l'éditeur n'a pas la
   // permission WebXR (xr-spatial-tracking) : « Entrer en VR » guide alors
@@ -260,7 +304,16 @@ export function App() {
   const [selectedScriptId, setSelectedScriptId] = useState<string | null>(null);
   const [showCompiled, setShowCompiled] = useState(false);
 
-  const containerRef = useRef<HTMLDivElement>(null);
+  // Nœud hôte du canvas WebGL, créé une fois et déplacé tel quel dans
+  // l'onglet Scene/Game actif, quelle que soit sa zone de docking :
+  // déplacer l'onglet ne recrée ni le moteur 3D ni la caméra.
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  if (containerRef.current === null && typeof document !== "undefined") {
+    const node = document.createElement("div");
+    node.className = "absolute inset-0";
+    node.setAttribute("aria-label", "Vue 3D de la scène");
+    containerRef.current = node;
+  }
   const editorRef = useRef<Editor3D | null>(null);
   const zoomTimer = useRef<number | null>(null);
   const startZoom = (factor: number) => {
@@ -428,7 +481,17 @@ export function App() {
     layoutRef.current = next;
     setLayout(next);
     writeEditorLayout(next);
-    log("Disposition réinitialisée localement (tailles Unity par défaut). Les autres créateurs de la room ne sont pas affectés.");
+    const dockNext = structuredClone(DEFAULT_DOCK_LAYOUT);
+    dockRef.current = dockNext;
+    setDock(dockNext);
+    writeDockLayout(dockNext);
+    setCenterTab("scene");
+    setViewportTab("scene");
+    setBottomTab("project");
+    setShowHierarchy(true);
+    setShowInspector(true);
+    setShowBottom(true);
+    log("Disposition réinitialisée localement (tailles et onglets Unity par défaut). Les autres créateurs de la room ne sont pas affectés.");
   }, [log]);
   const setLayoutSizes = useCallback((partial: Partial<EditorLayout>) => {
     const merged = { ...layoutRef.current };
@@ -441,6 +504,111 @@ export function App() {
     writeEditorLayout(merged);
     return merged;
   }, [layoutMax]);
+
+  // ---- Docking des onglets (drag & drop de zone en zone, local) ----
+  const syncTabCompat = useCallback((tab: DockTabId) => {
+    if (tab === "scene" || tab === "game") { setCenterTab(tab); setViewportTab(tab); }
+    if (tab === "project" || tab === "console" || tab === "room" || tab === "vrcsdk" || tab === "scripts") {
+      setBottomTab(tab);
+    }
+  }, []);
+  const showDockZone = useCallback((zone: DockZoneId) => {
+    if (zone === "left") setShowHierarchy(true);
+    else if (zone === "right") setShowInspector(true);
+    else if (zone === "bottom") setShowBottom(true);
+  }, []);
+  const activateTab = useCallback((tab: DockTabId, opts?: { mobile?: boolean }) => {
+    const next = activateDockTab(dockRef.current, tab);
+    dockRef.current = next;
+    setDock(next);
+    writeDockLayout(next);
+    const zone = dockZoneOf(next, tab);
+    showDockZone(zone);
+    syncTabCompat(tab);
+    if (opts?.mobile) {
+      setMobilePanel(zone === "center" ? "none" : zone === "left" ? "hierarchy" : zone === "right" ? "inspector" : "bottom");
+    }
+    return next;
+  }, [showDockZone, syncTabCompat]);
+  const moveTab = useCallback((tab: DockTabId, zone: DockZoneId, index?: number) => {
+    const next = moveDockTab(dockRef.current, tab, zone, index);
+    dockRef.current = next;
+    setDock(next);
+    writeDockLayout(next);
+    showDockZone(zone);
+    syncTabCompat(tab);
+    log(`Onglet ${DOCK_TAB_LABELS[tab]} déplacé dans la zone ${DOCK_ZONE_LABELS[zone]} (disposition locale à ton navigateur, non synchronisée avec la room).`);
+    return next;
+  }, [log, showDockZone, syncTabCompat]);
+
+  // Drag pointeur (souris + tactile, sans molette ni clic milieu) :
+  // seuil de 7 px pour ne pas gêner le clic d'activation, capture du
+  // pointeur, cible de dépôt calculée sous le pointeur (onglet = index
+  // d'insertion, corps de zone = fin de zone).
+  const onTabPointerDown = useCallback((tab: DockTabId, zone: DockZoneId, e: ReactPointerEvent<HTMLButtonElement>) => {
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    tabDragRef.current = {
+      tab, fromZone: zone, startX: e.clientX, startY: e.clientY,
+      pointerId: e.pointerId, dragging: false, dropZone: null, dropIndex: 0,
+    };
+    e.currentTarget.setPointerCapture(e.pointerId);
+  }, []);
+  const onTabPointerMove = useCallback((e: ReactPointerEvent<HTMLButtonElement>) => {
+    const drag = tabDragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    if (!drag.dragging && Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY) < 7) return;
+    drag.dragging = true;
+    const el = document.elementFromPoint(e.clientX, e.clientY);
+    const tabEl = el?.closest<HTMLElement>("[data-dock-tab]");
+    const zoneEl = el?.closest<HTMLElement>("[data-dock-zone]");
+    let dropZone: DockZoneId | null = null;
+    let dropIndex = 0;
+    if (tabEl?.dataset.dockTab && tabEl.dataset.zone) {
+      dropZone = tabEl.dataset.zone as DockZoneId;
+      const rect = tabEl.getBoundingClientRect();
+      dropIndex = dockRef.current.zones[dropZone].indexOf(tabEl.dataset.dockTab as DockTabId)
+        + (e.clientX > rect.left + rect.width / 2 ? 1 : 0);
+    } else if (zoneEl?.dataset.dockZone) {
+      dropZone = zoneEl.dataset.dockZone as DockZoneId;
+      dropIndex = dockRef.current.zones[dropZone].length;
+    }
+    drag.dropZone = dropZone;
+    drag.dropIndex = dropIndex;
+    setTabDrag({ tab: drag.tab, fromZone: drag.fromZone, x: e.clientX, y: e.clientY, dropZone, dropIndex });
+  }, []);
+  const onTabPointerUp = useCallback((e: ReactPointerEvent<HTMLButtonElement>) => {
+    const drag = tabDragRef.current;
+    tabDragRef.current = null;
+    setTabDrag(null);
+    if (!drag || drag.pointerId !== e.pointerId || !drag.dragging) return;
+    suppressTabClickRef.current = Date.now();
+    if (drag.dropZone) moveTab(drag.tab, drag.dropZone, drag.dropIndex);
+  }, [moveTab]);
+  const onTabPointerCancel = useCallback(() => {
+    tabDragRef.current = null;
+    setTabDrag(null);
+  }, []);
+  // Alternative clavier : Alt+←/→ réordonne dans la zone,
+  // Alt+↑/↓ déplace vers la zone précédente/suivante (cycle).
+  const onTabKeyDown = useCallback((tab: DockTabId, zone: DockZoneId, e: ReactKeyboardEvent<HTMLButtonElement>) => {
+    if (!e.altKey) return;
+    const tabs = dockRef.current.zones[zone];
+    const index = tabs.indexOf(tab);
+    let handled = true;
+    if (e.key === "ArrowLeft" && index > 0) moveTab(tab, zone, index - 1);
+    else if (e.key === "ArrowRight" && index < tabs.length - 1) moveTab(tab, zone, index + 2);
+    else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+      const zi = DOCK_ZONES.indexOf(zone);
+      const nextZone = DOCK_ZONES[(zi + (e.key === "ArrowDown" ? 1 : DOCK_ZONES.length - 1)) % DOCK_ZONES.length] as DockZoneId;
+      moveTab(tab, nextZone);
+    } else handled = false;
+    if (handled) {
+      e.preventDefault();
+      requestAnimationFrame(() => {
+        document.querySelector<HTMLElement>(`[data-dock-tab="${tab}"]`)?.focus();
+      });
+    }
+  }, [moveTab]);
 
   const enterVR = useCallback(async () => {
     const spawn = sceneRef.current.objects.find((o) => o.kind === "spawn");
@@ -528,8 +696,8 @@ export function App() {
     playSnapshot.current = null;
     setPlayState("edit");
     playRef.current = "edit";
-    setCenterTab("scene");
-  }, []);
+    activateTab("scene");
+  }, [activateTab]);
 
   // ---- Chargement du projet SOLO + préférences (base intégrée) ----
   useEffect(() => {
@@ -892,9 +1060,9 @@ export function App() {
       const msg = err instanceof Error ? err.message : String(err);
       log(`Import refusé : ${msg}`, "error");
       setNotice(msg);
-      setBottomTab("console");
+      activateTab("console");
     }
-  }, [importSceneText, log]);
+  }, [importSceneText, log, activateTab]);
 
   // ---- Play / Pause / Step ----
   const physicsStep = useCallback((dt: number) => {
@@ -928,7 +1096,7 @@ export function App() {
       editor.paused = false;
       editor.startPlay(spawn?.pos ?? [0, 0, -2]);
       setPlayState("play");
-      setCenterTab("game");
+      activateTab("game");
       log("Play : WASD/ZQSD pour marcher, glisser pour regarder, Espace pour sauter. La scène sera restaurée à l'arrêt (comme Unity).");
     } else {
       editor.stopPlay();
@@ -936,10 +1104,10 @@ export function App() {
       if (playSnapshot.current) setScene(parseSceneJson(playSnapshot.current), { remote: true });
       playSnapshot.current = null;
       setPlayState("edit");
-      setCenterTab("scene");
+      activateTab("scene");
       log("Stop : scène restaurée à l'état d'avant Play.");
     }
-  }, [physicsStep, setScene, log]);
+  }, [physicsStep, setScene, log, activateTab]);
 
   const togglePause = useCallback(() => {
     const editor = editorRef.current;
@@ -1272,7 +1440,7 @@ export function App() {
       setRoomCode(roomCodeResult);
       setSignalingMode(net.mode);
       setEntered(true);
-      setBottomTab("room");
+      activateTab("room");
       log(net.mode === "relais"
         ? (standalone && !relayUrl.trim()
           ? "Signalisation : relais WebSocket du serveur auto-hébergé (/relay, même port que le front et le back)."
@@ -1450,7 +1618,7 @@ export function App() {
       : isOwnerRef.current === true
         ? " (prefab du projet solo, sauvegardé dans l'espace)"
         : " (session invité solo : non persisté)"}`);
-    setBottomTab("project"); setProjectFolder("Prefabs");
+    activateTab("project"); setProjectFolder("Prefabs");
     return obj.name;
   }, [persistPrefabs, log]);
 
@@ -1512,8 +1680,7 @@ export function App() {
     const script: ScriptAsset = { id: newId(), name, language, source: finalSource };
     mutate((sc) => ({ ...sc, scripts: [...(sc.scripts ?? []), script] }));
     setSelectedScriptId(script.id);
-    setShowBottom(true);
-    setBottomTab("scripts");
+    activateTab("scripts");
     log(`Script créé : Assets/Scripts/${name}.${language === "typescript" ? "ts (converti en Udon# à l'export)" : "cs (Udon# direct, exporté tel quel)"}.`);
     return script;
   }, [mutate, log]);
@@ -1632,8 +1799,7 @@ export function App() {
       const message = "« Ouvrir dans VSCode » est disponible sur le serveur auto-hébergé (production unity-multi-vrc.nicovers06.fr ou ton instance), où le clone Monaco est servi sur /vscode, même origine que l'éditeur. Ici, dans l'espace Muse hébergé, cette route n'existe pas : tes scripts restent éditables dans l'onglet Scripts, avec coloration syntaxique TypeScript / Udon#.";
       setNotice(message);
       log(message, "warning");
-      setShowBottom(true);
-      setBottomTab("scripts");
+      activateTab("scripts");
       return { ok: false, url: null as string | null, context, roomCode: code, projectName, scripts: [] as string[], error: message as string | null };
     }
     // Modifications du clone en attente pour ce contexte : appliquées
@@ -1668,8 +1834,7 @@ export function App() {
     lastVsCodeSessionRef.current = sessionId;
     const url = new URL(`vscode/?session=${encodeURIComponent(sessionId)}`, window.location.href).toString();
     const win = window.open(url, "_blank", "noopener");
-    setShowBottom(true);
-    setBottomTab("scripts");
+    activateTab("scripts");
     if (!win) {
       setNotice(`Clone VS Code prêt avec les ${scripts.length} script(s) du projet « ${projectName} », mais l'onglet a été bloqué par le navigateur : ouvre ${url} manuellement.`);
     } else {
@@ -1742,6 +1907,7 @@ export function App() {
     scene, selectedId, tool, snapOn, snapInc, playState, centerTab, bottomTab,
     showHierarchy, showInspector, showBottom, platform, blueprintId, prefabs,
     layout: effectiveLayout, setLayoutSizes, resetLayout,
+    dock, activateTab, moveTab, aiEnabled, aiPanelOpen, setAiEnabledPersisted, setAiPanelOpen,
     pseudo, playerColor, relayUrl, standalone, isOwner, roomCode, signalingMode,
     soloProjectName: soloProjectRef.current?.scene.name ?? null,
     players, micOn, voicePeers, logs, turnConfigured: Boolean(turnUrl.trim()),
@@ -1898,6 +2064,9 @@ export function App() {
         // Tailles des zones : préférence strictement locale à ce
         // navigateur, jamais synchronisée avec la room.
         panelSizes: { ...a.layout, scope: "local-browser" },
+        // Docking des onglets : même règle, strictement local.
+        dockLayout: { ...a.dock, scope: "local-browser" },
+        ai: { enabled: a.aiEnabled, panelOpen: a.aiPanelOpen, scope: "local-browser" },
         platform: a.platform, blueprintId: a.blueprintId,
         isOwner: a.isOwner, standalone: a.standalone,
         undoDepth: a.undoDepth, redoDepth: a.redoDepth,
@@ -1913,7 +2082,7 @@ export function App() {
       // ---------- Lecture ----------
       {
         name: "get_editor_state",
-        description: "État complet de l'éditeur : projet/scène et son contexte (context solo = projet solo du workspace, context room = projet propre à la room rejointe, avec soloProjectName = projet solo mis de côté intact), nombre d'objets, sélection, outil actif, snap, Play/Pause, onglets, panneaux et leurs tailles locales (panelSizes, scope local-browser : jamais synchronisées avec la room), plateforme VRChat, Blueprint ID du projet courant, propriétaire/invité, historique undo/redo, prefabs du projet courant et room (code, joueurs, micro).",
+        description: "État complet de l'éditeur : projet/scène et son contexte (context solo = projet solo du workspace, context room = projet propre à la room rejointe, avec soloProjectName = projet solo mis de côté intact), nombre d'objets, sélection, outil actif, snap, Play/Pause, onglets, panneaux, leurs tailles locales (panelSizes) et le docking des onglets par zone (dockLayout left/center/right/bottom + onglet actif par zone), scope local-browser : jamais synchronisés avec la room, plateforme VRChat, Blueprint ID du projet courant, propriétaire/invité, historique undo/redo, prefabs du projet courant et room (code, joueurs, micro).",
         inputSchema: schema({}),
         annotations: { readOnly: true },
         execute: () => toolOk({ state: editorState() }),
@@ -2703,10 +2872,15 @@ export function App() {
       },
       {
         name: "set_editor_view",
-        description: "Disposition de l'éditeur comme le menu Window et les onglets : vue centrale Scene/Game, onglet du bas (Project, Console, VRChat SDK, Room, Scripts), panneaux Hierarchy/Inspector/bas affichés ou masqués, tailles locales des zones (hierarchyWidth/inspectorWidth/bottomHeight/projectTreeWidth/scriptListWidth en px, mobilePanelHeight en % ; bornées, persistées dans ce navigateur uniquement, jamais synchronisées avec les autres créateurs d'une room), resetLayout pour revenir aux tailles Unity par défaut, plateforme VRChat PC/Quest, dossier Project, recherche Hierarchy, et ouverture d'un dialogue (Aide, Preferences, aide VR, New Project) ou de la documentation utilisateur (Help > Documentation, /docs dans un nouvel onglet).",
+        description: "Disposition de l'éditeur comme le menu Window et les onglets : vue centrale Scene/Game, onglet du bas (Project, Console, VRChat SDK, Room, Scripts), docking des onglets façon Unity (dockTab + dockZone left/center/right/bottom + dockIndex optionnel : déplace l'onglet dans la zone, comme le drag & drop ; dockTab seul = activer l'onglet là où il est docké), panneaux Hierarchy/Inspector/bas affichés ou masqués, tailles locales des zones (hierarchyWidth/inspectorWidth/bottomHeight/projectTreeWidth/scriptListWidth en px, mobilePanelHeight en % ; bornées, persistées dans ce navigateur uniquement, jamais synchronisées avec les autres créateurs d'une room), resetLayout pour revenir aux tailles et au docking Unity par défaut, agent IA (aiEnabled/aiPanel, menu IA, état local), plateforme VRChat PC/Quest, dossier Project, recherche Hierarchy, et ouverture d'un dialogue (Aide, Preferences, aide VR, New Project) ou de la documentation utilisateur (Help > Documentation, /docs dans un nouvel onglet).",
         inputSchema: schema({
           centerTab: { type: "string", enum: ["scene", "game"], description: "Onglet central." },
           bottomTab: { type: "string", enum: ["project", "console", "vrcsdk", "room", "scripts"], description: "Onglet du panneau du bas." },
+          dockTab: { type: "string", enum: ["hierarchy", "scene", "game", "inspector", "project", "console", "vrcsdk", "room", "scripts"], description: "Onglet à activer (seul) ou à déplacer (avec dockZone), docking façon Unity, local à ce navigateur." },
+          dockZone: { type: "string", enum: ["left", "center", "right", "bottom"], description: "Zone de dépôt de dockTab (gauche/centre/droite/bas)." },
+          dockIndex: { type: "number", minimum: 0, maximum: 9, description: "Index d'insertion dans la zone (défaut : fin de zone)." },
+          aiEnabled: { type: "boolean", description: "Agent IA activé (menu IA) : false = panneau fermé, aucun appel LanguageModel ni Gemini. État local à ce navigateur." },
+          aiPanel: { type: "boolean", description: "Ouvrir (true) ou fermer (false) le panneau de chat IA (sans effet si l'agent est désactivé, sauf activation simultanée)." },
           showHierarchy: { type: "boolean", description: "Panneau Hierarchy visible." },
           showInspector: { type: "boolean", description: "Panneau Inspector visible." },
           showBottom: { type: "boolean", description: "Panneau du bas visible." },
@@ -2716,7 +2890,7 @@ export function App() {
           projectTreeWidth: { type: "number", minimum: EDITOR_LAYOUT_LIMITS.projectTreeWidth.min, maximum: EDITOR_LAYOUT_LIMITS.projectTreeWidth.max, description: "Largeur locale de l'arbre de dossiers Project (px)." },
           scriptListWidth: { type: "number", minimum: EDITOR_LAYOUT_LIMITS.scriptListWidth.min, maximum: EDITOR_LAYOUT_LIMITS.scriptListWidth.max, description: "Largeur locale de la liste des scripts (px)." },
           mobilePanelHeight: { type: "number", minimum: EDITOR_LAYOUT_LIMITS.mobilePanelHeight.min, maximum: EDITOR_LAYOUT_LIMITS.mobilePanelHeight.max, description: "Hauteur locale du panneau mobile (% de l'écran)." },
-          resetLayout: { type: "boolean", description: "true = réinitialiser toutes les tailles locales aux valeurs Unity par défaut." },
+          resetLayout: { type: "boolean", description: "true = réinitialiser tailles locales et docking des onglets aux valeurs Unity par défaut." },
           platform: { type: "string", enum: ["pc", "quest"], description: "Plateforme cible VRChat (onglet SDK)." },
           projectFolder: { type: "string", enum: ["Assets", "Scenes", "Materials", "Prefabs", "Scripts", "Packages", "VRChat SDK - Worlds", "SDK Prefabs"], description: "Dossier affiché dans Project (SDK Prefabs = Packages > VRChat SDK - Worlds > Prefabs, prefabs officiels du SDK)." },
           hierarchySearch: { type: "string", description: "Recherche dans la Hierarchy (chaîne vide pour effacer)." },
@@ -2729,8 +2903,21 @@ export function App() {
           const platform = asEnum(args, "platform", ["pc", "quest"] as const);
           const projectFolder = asEnum(args, "projectFolder", ["Assets", "Scenes", "Materials", "Prefabs", "Scripts", "Packages", "VRChat SDK - Worlds", "SDK Prefabs"] as const);
           const dialog = asEnum(args, "dialog", ["none", "help", "settings", "vrHelp", "newProject", "documentation"] as const);
-          if (centerTab) a.setCenterTab(centerTab);
-          if (bottomTab) { a.setShowBottom(true); a.setBottomTab(bottomTab); }
+          if (centerTab) a.activateTab(centerTab);
+          if (bottomTab) a.activateTab(bottomTab);
+          const aiEnabledArg = asBool(args, "aiEnabled");
+          if (aiEnabledArg !== undefined) a.setAiEnabledPersisted(aiEnabledArg);
+          const aiPanelArg = asBool(args, "aiPanel");
+          if (aiPanelArg !== undefined) {
+            if (aiPanelArg && (aiEnabledArg ?? a.aiEnabled)) a.setAiPanelOpen(true);
+            else if (!aiPanelArg) a.setAiPanelOpen(false);
+          }
+          const dockTab = asEnum(args, "dockTab", ["hierarchy", "scene", "game", "inspector", "project", "console", "vrcsdk", "room", "scripts"] as const);
+          const dockZone = asEnum(args, "dockZone", ["left", "center", "right", "bottom"] as const);
+          const dockIndex = asNum(args, "dockIndex");
+          let dockLayout = a.dock;
+          if (dockTab && dockZone) dockLayout = a.moveTab(dockTab, dockZone, dockIndex);
+          else if (dockTab) dockLayout = a.activateTab(dockTab);
           if (platform) a.setPlatform(platform);
           if (projectFolder) a.setProjectFolder(projectFolder);
           const showHierarchy = asBool(args, "showHierarchy");
@@ -2750,6 +2937,7 @@ export function App() {
           if (asBool(args, "resetLayout")) {
             a.resetLayout();
             panelSizes = { ...DEFAULT_EDITOR_LAYOUT };
+            dockLayout = structuredClone(DEFAULT_DOCK_LAYOUT);
           }
           if (Object.keys(layoutPartial).length) panelSizes = a.setLayoutSizes(layoutPartial);
           const hierarchySearch = asString(args, "hierarchySearch");
@@ -2765,6 +2953,12 @@ export function App() {
               centerTab: centerTab ?? a.centerTab, bottomTab: bottomTab ?? a.bottomTab,
               platform: platform ?? a.platform, dialog: dialog ?? null,
               panelSizes: { ...panelSizes, scope: "local-browser" },
+              dockLayout: { ...dockLayout, scope: "local-browser" },
+              ai: {
+                enabled: aiEnabledArg ?? a.aiEnabled,
+                panelOpen: aiPanelArg ?? a.aiPanelOpen,
+                scope: "local-browser",
+              },
             },
           });
         },
@@ -3212,7 +3406,7 @@ export function App() {
           { sep: true, label: "" },
           {
             label: "Ouvrir dans Project (recherche)",
-            action: () => { setShowBottom(true); setBottomTab("project"); setProjectFolder("SDK Prefabs"); setMobilePanel("bottom"); },
+            action: () => { activateTab("project", { mobile: true }); setProjectFolder("SDK Prefabs"); },
           },
         ],
       },
@@ -3254,19 +3448,45 @@ export function App() {
       { label: "Project / Console", checked: showBottom, action: () => setShowBottom(!showBottom) },
       { label: "Réinitialiser la disposition (locale)", action: () => resetLayout() },
       { sep: true, label: "" },
-      { label: "VRChat SDK (Control Panel)", action: () => { setShowBottom(true); setBottomTab("vrcsdk"); setMobilePanel("bottom"); } },
-      { label: "Room & Vocal", action: () => { setShowBottom(true); setBottomTab("room"); setMobilePanel("bottom"); } },
+      { label: "VRChat SDK (Control Panel)", action: () => activateTab("vrcsdk", { mobile: true }) },
+      { label: "Room & Vocal", action: () => activateTab("room", { mobile: true }) },
       { label: "Popup de démarrage (créer / rejoindre une room)", disabled: Boolean(roomCode), action: () => reopenWelcome() },
-      { label: "Console", action: () => { setShowBottom(true); setBottomTab("console"); setMobilePanel("bottom"); } },
+      { label: "Console", action: () => activateTab("console", { mobile: true }) },
       { label: "Ouvrir dans VSCode (scripts du projet)", action: () => { openVsCode(); } },
       { label: "Entrer en VR (WebXR)", action: () => void enterVR() },
+    ],
+    IA: [
+      {
+        label: aiEnabled ? "Agent IA activé" : "Activer l'agent IA",
+        checked: aiEnabled,
+        action: () => {
+          if (aiEnabled) {
+            setAiEnabledPersisted(false);
+            log("Agent IA désactivé : panneau fermé, aucun appel LanguageModel ni Gemini, aucun téléchargement de modèle.");
+          } else {
+            setAiEnabledPersisted(true);
+            setAiPanelOpen(true);
+            log("Agent IA activé : IA locale de Chrome (LanguageModel) en priorité, repli Gemini via le serveur si elle est indisponible.");
+          }
+        },
+      },
+      {
+        label: "Ouvrir le panneau IA",
+        disabled: !aiEnabled,
+        action: () => setAiPanelOpen(true),
+      },
+      {
+        label: "Fermer le panneau IA",
+        disabled: !aiPanelOpen,
+        action: () => setAiPanelOpen(false),
+      },
     ],
     Help: [
       { label: "Documentation", action: () => { openDocumentation(); } },
       { sep: true, label: "" },
       { label: "Raccourcis Unity", action: () => setHelpOpen(true) },
       { label: "Outils WebMCP", action: () => setHelpOpen(true) },
-      { label: "Scripts TypeScript / Udon#", action: () => { setShowBottom(true); setBottomTab("scripts"); setMobilePanel("bottom"); } },
+      { label: "Scripts TypeScript / Udon#", action: () => activateTab("scripts", { mobile: true }) },
       { label: "Limites VRChat / multi", action: () => setHelpOpen(true) },
     ],
   };
@@ -3429,6 +3649,766 @@ export function App() {
     </fieldset>
   );
 
+
+  // ---- Rendu docking : contenus d'onglets + zones ----
+  const attachViewport = useCallback((el: HTMLDivElement | null) => {
+    const node = containerRef.current;
+    if (el && node && node.parentElement !== el) el.appendChild(node);
+  }, []);
+
+  const dockTabLabel = (tab: DockTabId): ReactNode => {
+    if (tab === "console") return <>Console{logCounts.error > 0 ? ` (${logCounts.error})` : ""}</>;
+    if (tab === "vrcsdk") {
+      const errs = validateVRChat(scene, platform).filter((i) => i.level === "error").length;
+      return <>VRChat SDK{errs ? ` (${errs} erreur${errs > 1 ? "s" : ""})` : ""}</>;
+    }
+    if (tab === "room") return <>Room &amp; Vocal{roomCode ? ` · ${players.length}/8` : ""}</>;
+    if (tab === "scripts") {
+      const errs = (scene.scripts ?? []).filter((sc) => !compileScript(sc).ok).length;
+      return <>Scripts{(scene.scripts ?? []).length ? ` (${(scene.scripts ?? []).length})` : ""}{errs ? ` · ${errs} erreur${errs > 1 ? "s" : ""}` : ""}</>;
+    }
+    return DOCK_TAB_LABELS[tab];
+  };
+
+  const renderViewportContent = (tab: "scene" | "game"): ReactNode => {
+    if (tab !== viewportTab) {
+      return (
+        <div className="flex-1 min-h-0 flex flex-col items-center justify-center gap-3 p-6 text-center">
+          <p className="text-xs text-[var(--dim)] max-w-[340px]">
+            La vue 3D partagée Scene/Game est affichée dans l'onglet {DOCK_TAB_LABELS[viewportTab]},
+            zone {DOCK_ZONE_LABELS[dockZoneOf(dock, viewportTab)]}.
+          </p>
+          <button type="button" className="btn" onClick={() => activateTab(tab)}>
+            Afficher la vue 3D dans {DOCK_TAB_LABELS[tab]}
+          </button>
+        </div>
+      );
+    }
+    return (
+      <>
+                <div className="relative flex-1 min-h-0">
+                  <div ref={attachViewport} className="absolute inset-0" />
+                  <div className="absolute bottom-2 left-2 z-10 pointer-events-none bg-black/55 text-white/90 text-[11px] leading-snug px-2.5 py-1.5 rounded max-w-[calc(100%-72px)]">
+                    {playState === "edit"
+                      ? "Alt + glisser gauche : orbiter · Alt + glisser droit, boutons +/− ou touches +/− : zoom · Outil Main (Q) + glisser : pan · Clic droit maintenu + WASD/QE : vol · F : cadrer"
+                      : "WASD/ZQSD : marcher · glisser : regarder · Espace : sauter · Shift : courir"}
+                  </div>
+                  {playState === "edit" && (
+                    <div className="absolute bottom-2 right-2 z-10 flex flex-col gap-1">
+                      <button
+                        type="button"
+                        aria-label="Zoomer"
+                        title="Zoomer (appui maintenu ou touche +)"
+                        className="w-9 h-9 flex items-center justify-center rounded bg-black/55 text-white hover:bg-black/75 active:bg-[var(--sel)] touch-none"
+                        onPointerDown={(e) => { e.preventDefault(); startZoom(0.92); }}
+                        onPointerUp={stopZoom}
+                        onPointerLeave={stopZoom}
+                        onPointerCancel={stopZoom}
+                        onContextMenu={(e) => e.preventDefault()}
+                      >
+                        <Plus size={18} />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="Dézoomer"
+                        title="Dézoomer (appui maintenu ou touche −)"
+                        className="w-9 h-9 flex items-center justify-center rounded bg-black/55 text-white hover:bg-black/75 active:bg-[var(--sel)] touch-none"
+                        onPointerDown={(e) => { e.preventDefault(); startZoom(1.09); }}
+                        onPointerUp={stopZoom}
+                        onPointerLeave={stopZoom}
+                        onPointerCancel={stopZoom}
+                        onContextMenu={(e) => e.preventDefault()}
+                      >
+                        <Minus size={18} />
+                      </button>
+                    </div>
+                  )}
+                  {tab === "game" && playState === "edit" && (
+                    <div className="absolute inset-x-0 top-3 flex justify-center pointer-events-none">
+                      <span className="bg-black/60 text-white text-xs px-3 py-1.5 rounded">Game view — appuie sur Play pour incarner ton avatar au Spawn Point.</span>
+                    </div>
+                  )}
+                  {roomCode && (
+                    <div className="absolute top-2 left-2 flex flex-wrap gap-1.5 max-w-[80%]">
+                      {players.map((p) => (
+                        <span key={p.id} className="flex items-center gap-1.5 bg-black/55 text-white text-[11px] px-2 py-1 rounded-full">
+                          <span className="w-2 h-2 rounded-full flex-none" style={{ background: p.color }} />
+                          {p.pseudo}
+                          {p.mic ? <Mic size={11} className="text-green-400" /> : <MicOff size={11} className="text-zinc-400" />}
+                          {voicePeers.has(p.id) && <Volume2 size={11} className="text-green-400" />}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+      </>
+    );
+  };
+
+  const renderTabContent = (tab: DockTabId): ReactNode => {
+    switch (tab) {
+      case "hierarchy": return (<>
+                  <div className="flex items-center gap-1.5 px-2 py-1.5 border-b border-[var(--border)]">
+                    <Search size={13} className="text-[var(--dim)]" />
+                    <input aria-label="Rechercher dans la Hierarchy" className="field flex-1" placeholder="Search" value={hierSearch} onChange={(e) => setHierSearch(e.target.value)} />
+                  </div>
+                  <div
+                    className="flex-1 overflow-y-auto py-1"
+                    onContextMenu={(e) => { e.preventDefault(); setContextMenu({ x: e.clientX, y: e.clientY, id: null }); }}
+                  >
+                    <div className="hier-row font-semibold" onClick={() => setSelectedId(null)}>
+                      <ChevronDown size={12} className="text-[var(--dim)]" />
+                      <span>{scene.name}</span>
+                    </div>
+                    {renderHierarchy(null, 1)}
+                    {scene.objects.length === 0 && <p className="px-3 py-2 text-xs text-[var(--dim)]">Scène vide — GameObject &gt; 3D Object &gt; Cube pour commencer.</p>}
+                  </div>
+      </>);
+      case "scene": return renderViewportContent("scene");
+      case "game": return renderViewportContent("game");
+      case "inspector": return (<>
+                  <div className="flex-1 overflow-y-auto">
+                    {!selected ? (
+                      <p className="p-3 text-xs text-[var(--dim)]">Sélectionne un GameObject dans la Hierarchy ou dans la Scene pour éditer ses Components.</p>
+                    ) : (
+                      <InspectorBody
+                        obj={selected}
+                        scene={scene}
+                        compOpen={compOpen}
+                        setCompOpen={setCompOpen}
+                        compMenu={compMenu}
+                        setCompMenu={setCompMenu}
+                        addCompOpen={addCompOpen}
+                        setAddCompOpen={setAddCompOpen}
+                        update={(patch, undo = true) => updateObject(selected.id, patch, undo)}
+                        log={log}
+                        attachScript={(scriptId) => attachScript(selected.id, scriptId)}
+                        openScripts={(scriptId) => { if (scriptId) setSelectedScriptId(scriptId); activateTab("scripts", { mobile: true }); }}
+                      />
+                    )}
+                  </div>
+      </>);
+      case "project": return (
+
+                    <div className="relative flex flex-1 min-h-0">
+                      <div
+                        className="flex-none border-r border-[var(--border)] py-1 overflow-y-auto hidden sm:block"
+                        style={{ width: effectiveLayout.projectTreeWidth }}
+                      >
+                        {["Assets", "Scenes", "Materials", "Prefabs", "Scripts"].map((folder) => (
+                          <button
+                            key={folder}
+                            type="button"
+                            className={`hier-row w-full ${projectFolder === folder ? "selected" : ""}`}
+                            style={{ paddingLeft: folder === "Assets" ? 8 : 22 }}
+                            onClick={() => setProjectFolder(folder)}
+                          >
+                            <Folder size={13} className="text-amber-200/80" /> {folder}
+                          </button>
+                        ))}
+                        {/* Packages du SDK, comme dans Unity : distinct des
+                            assets du projet, en lecture seule. */}
+                        {([
+                          ["Packages", 8],
+                          ["VRChat SDK - Worlds", 22],
+                          ["SDK Prefabs", 36],
+                        ] as [string, number][]).map(([folder, indent]) => (
+                          <button
+                            key={folder}
+                            type="button"
+                            aria-label={folder === "SDK Prefabs" ? "Prefabs du SDK VRChat Worlds" : folder}
+                            className={`hier-row w-full ${projectFolder === folder ? "selected" : ""}`}
+                            style={{ paddingLeft: indent }}
+                            onClick={() => setProjectFolder(folder)}
+                          >
+                            <Folder size={13} className="text-cyan-300/80" /> {folder === "SDK Prefabs" ? "Prefabs" : folder}
+                          </button>
+                        ))}
+                      </div>
+                      <LayoutSeparator
+                        label="Redimensionner l'arbre Project"
+                        orientation="vertical"
+                        direction={1}
+                        value={effectiveLayout.projectTreeWidth}
+                        min={EDITOR_LAYOUT_LIMITS.projectTreeWidth.min}
+                        max={layoutMax("projectTreeWidth")}
+                        onResize={(v) => setLayoutSize("projectTreeWidth", v)}
+                        onCommit={commitLayout}
+                        onReset={() => resetLayoutSize("projectTreeWidth")}
+                        className="hidden sm:block"
+                        style={{ left: effectiveLayout.projectTreeWidth - 4, top: 0, bottom: 0 }}
+                      />
+                      <div className="flex-1 overflow-y-auto p-2 min-w-0">
+                        <div className="flex flex-wrap gap-2">
+                          {(projectFolder === "Assets" || projectFolder === "Scenes") && (
+                            <button
+                              type="button"
+                              className="flex flex-col items-center gap-1 w-[86px] p-2 rounded hover:bg-[var(--surface2)] text-center"
+                              onClick={() => log(`Asset : Assets/Scenes/${scene.name}.unity — ${scene.objects.length} GameObjects.`)}
+                              onDoubleClick={() => void saveLocal()}
+                            >
+                              <File size={30} className="text-sky-300" />
+                              <span className="text-[11px] break-all">{scene.name}.unity</span>
+                            </button>
+                          )}
+                          {(projectFolder === "Assets" || projectFolder === "Materials") && materials.map(([name, o]) => (
+                            <button
+                              key={name}
+                              type="button"
+                              className="flex flex-col items-center gap-1 w-[86px] p-2 rounded hover:bg-[var(--surface2)] text-center"
+                              onClick={() => { setSelectedId(o.id); log(`Matériau ${name}.mat — utilisé par ${o.name}.`); }}
+                            >
+                              <span className="w-[30px] h-[30px] rounded-full border border-black/40" style={{ background: o.color }} />
+                              <span className="text-[11px] break-all">{name}.mat</span>
+                            </button>
+                          ))}
+                          {(projectFolder === "Assets" || projectFolder === "Prefabs") && prefabs.map((p) => (
+                            <button
+                              key={p.name}
+                              type="button"
+                              className="flex flex-col items-center gap-1 w-[86px] p-2 rounded hover:bg-[var(--surface2)] text-center"
+                              title="Double-clic : instancier dans la scène"
+                              onClick={() => log(`Prefab ${p.name}.prefab — double-clic pour instancier.`)}
+                              onDoubleClick={() => instantiatePrefab(p.name)}
+                            >
+                              <Box size={30} className="text-sky-400" />
+                              <span className="text-[11px] break-all">{p.name}.prefab</span>
+                            </button>
+                          ))}
+                          {(projectFolder === "Assets" || projectFolder === "Scripts") && (scene.scripts ?? []).map((sc) => (
+                            <button
+                              key={sc.id}
+                              type="button"
+                              className="flex flex-col items-center gap-1 w-[86px] p-2 rounded hover:bg-[var(--surface2)] text-center"
+                              title={sc.language === "typescript" ? "TypeScript converti en Udon# à l'export" : "Udon# direct, exporté tel quel"}
+                              onClick={() => { setSelectedScriptId(sc.id); activateTab("scripts"); }}
+                            >
+                              <File size={30} className={sc.language === "typescript" ? "text-sky-300" : "text-violet-300"} />
+                              <span className="text-[11px] break-all">{sc.name}.{sc.language === "typescript" ? "ts" : "cs"}</span>
+                            </button>
+                          ))}
+                          {projectFolder !== "Packages" && projectFolder !== "VRChat SDK - Worlds" && projectFolder !== "SDK Prefabs" && (
+                          <button
+                            type="button"
+                            className="flex flex-col items-center gap-1 w-[86px] p-2 rounded hover:bg-[var(--surface2)] text-center text-[var(--dim)]"
+                            onClick={() => fileInputRef.current?.click()}
+                          >
+                            <Upload size={30} />
+                            <span className="text-[11px]">Import .unity / .json</span>
+                          </button>
+                          )}
+                        </div>
+                        {(projectFolder === "Assets" || projectFolder === "Packages"
+                          || projectFolder === "VRChat SDK - Worlds" || projectFolder === "SDK Prefabs") && (() => {
+                          const q = sdkPrefabSearch.trim().toLowerCase();
+                          const visible = SDK_PREFABS.filter((pf) => !q
+                            || `${pf.label} ${pf.fileName} ${pf.description} ${pf.keywords}`.toLowerCase().includes(q));
+                          const chosen = sdkPrefabById(selectedSdkPrefabId ?? undefined);
+                          return (
+                            <div className="mt-3 border-t border-[var(--border)] pt-2">
+                              <div className="flex flex-wrap items-center gap-2 px-1">
+                                <h3 className="text-[12px] font-semibold">
+                                  Packages <span className="text-[var(--dim)]">›</span> VRChat SDK - Worlds <span className="text-[var(--dim)]">›</span> Samples <span className="text-[var(--dim)]">›</span> UdonExampleScene <span className="text-[var(--dim)]">›</span> Prefabs
+                                </h3>
+                                <span className="text-[11px] text-[var(--dim)]">
+                                  {SDK_PREFABS.length} prefabs officiels du SDK — distincts des prefabs de ton projet (Assets/Prefabs)
+                                </span>
+                                <label className="flex items-center gap-1.5 ml-auto">
+                                  <Search size={13} className="text-[var(--dim)]" />
+                                  <input
+                                    aria-label="Rechercher un prefab SDK"
+                                    className="field w-[170px]"
+                                    placeholder="Rechercher (miroir, chaise…)"
+                                    value={sdkPrefabSearch}
+                                    onChange={(e) => setSdkPrefabSearch(e.target.value)}
+                                  />
+                                </label>
+                              </div>
+                              <div className="flex flex-wrap gap-2 mt-1">
+                                {visible.map((pf) => (
+                                  <div
+                                    key={pf.id}
+                                    draggable
+                                    onDragStart={(e) => {
+                                      e.dataTransfer.setData("application/x-sdk-prefab", pf.id);
+                                      e.dataTransfer.effectAllowed = "copy";
+                                    }}
+                                    className={`flex flex-col items-center gap-1 w-[118px] p-2 rounded text-center cursor-grab ${selectedSdkPrefabId === pf.id ? "bg-[var(--sel)]/40 outline outline-1 outline-[var(--sel)]" : "hover:bg-[var(--surface2)]"}`}
+                                    title={`${pf.description} Double-clic ou bouton Instancier pour poser dans la scène ; glisser-déposer sur la vue Scene accepté.`}
+                                  >
+                                    <button
+                                      type="button"
+                                      aria-label={`Prefab SDK ${pf.label} (${pf.fileName})`}
+                                      className="flex flex-col items-center gap-1 w-full"
+                                      onClick={() => {
+                                        setSelectedSdkPrefabId(pf.id);
+                                        log(`Prefab SDK ${pf.label} — ${pf.packagePath}. ${pf.description} Double-clic pour instancier.`);
+                                      }}
+                                      onDoubleClick={() => instantiateSdkPrefab(pf.id)}
+                                    >
+                                      <Box size={30} className="text-cyan-300" />
+                                      <span className="text-[11px] break-all font-medium">{pf.fileName}</span>
+                                      <span className="text-[10px] text-[var(--dim)] leading-tight">{pf.label}</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      aria-label={`Instancier le prefab SDK ${pf.label}`}
+                                      className="btn !py-0.5 !px-2 text-[11px]"
+                                      onClick={() => instantiateSdkPrefab(pf.id)}
+                                    >
+                                      <Plus size={11} /> Instancier
+                                    </button>
+                                  </div>
+                                ))}
+                                {visible.length === 0 && (
+                                  <p className="text-[11.5px] text-[var(--dim)] px-1 py-2">
+                                    Aucun prefab SDK ne correspond à « {sdkPrefabSearch} » — essaie miroir, chaise, portail, vidéo, stylo…
+                                  </p>
+                                )}
+                              </div>
+                              {chosen && (
+                                <p className="text-[11.5px] text-[var(--dim)] mt-1 px-1">
+                                  <strong className="text-[var(--text)]">{chosen.label}</strong> — {chosen.description}{" "}
+                                  <span className="mono">{chosen.packagePath}</span>. Composants préconfigurés : {chosen.components.join(", ")}.
+                                  {chosen.rootOnly ? " Racine de la hiérarchie obligatoire." : ""}
+                                </p>
+                              )}
+                            </div>
+                          );
+                        })()}
+                        <p className="text-[11px] text-[var(--dim)] mt-2 px-1">
+                          Assets/Scenes, Assets/Materials et Assets/Prefabs correspondent aux dossiers du zip « Builder pour VRChat ».
+                          Les prefabs SDK (Packages) ne sont pas copiés dans le zip : l'export les référence par leur chemin dans le package com.vrchat.worlds.
+                        </p>
+                      </div>
+                    </div>
+      );
+      case "console": return (
+
+                    <div className="flex-1 overflow-y-auto mono text-[12px] py-1" aria-label="Console">
+                      {logs.filter((l) => logFilters[l.type]).map((l) => (
+                        <div
+                          key={l.id}
+                          className={`px-3 py-1 border-b border-black/20 select-text break-words ${l.type === "error" ? "text-red-300 bg-red-950/30" : l.type === "warning" ? "text-amber-200 bg-amber-950/20" : "text-zinc-300"}`}
+                        >
+                          <span className="text-zinc-500 mr-2">{l.time}</span>{l.text}
+                        </div>
+                      ))}
+                      {logs.length === 0 && <p className="px-3 py-2 text-[var(--dim)]">Console vide.</p>}
+                    </div>
+      );
+      case "vrcsdk": return (
+      () => {
+                    const budgets = vrcBudgets(scene);
+                    const issues = validateVRChat(scene, platform);
+                    const errors = issues.filter((i) => i.level === "error");
+                    return (
+                      <div className="flex-1 overflow-y-auto p-3 grid md:grid-cols-[240px_1fr_260px] gap-4 text-[12.5px]">
+                        <div>
+                          <h3 className="font-semibold mb-1.5">Builder</h3>
+                          <p className="text-[11px] text-[var(--dim)] mb-2">{UNITY_REFERENCE_LABEL}</p>
+                          <div className="flex gap-1 mb-2" role="group" aria-label="Plateforme cible">
+                            {(["pc", "quest"] as const).map((pf) => (
+                              <button key={pf} type="button" className={`tab ${platform === pf ? "active" : ""}`} onClick={() => setPlatform(pf)}>
+                                {pf === "pc" ? "PC" : "Quest (Android)"}
+                              </button>
+                            ))}
+                          </div>
+                          <button type="button" className="btn w-full justify-center mb-1.5" disabled={errors.length > 0} onClick={() => buildVRChat()}>
+                            Build &amp; Test (export Unity)
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-accent w-full justify-center"
+                            disabled={errors.length > 0}
+                            onClick={() => { buildVRChat(); setNotice("Zip prêt : import dans Unity (projet Worlds via Creator Companion), branche les scripts SDK, puis Build & Publish en privé d'abord — le SDK attribue le blueprint ID."); }}
+                          >
+                            Build &amp; Publish (guidé)
+                          </button>
+                          <p className="text-[11px] text-[var(--dim)] mt-2">
+                            L'espace prépare une map prête à builder ; le build, l'upload et le blueprint ID
+                            se font dans Unity avec le SDK Worlds — aucune publication directe depuis ici.
+                          </p>
+                          <label className="flex flex-col gap-1 text-[11px] text-[var(--dim)] mt-2">
+                            Content Manager — Blueprint ID du projet {roomCode ? `de la room ${roomCode}` : "solo"} (wrld_…)
+                            <input
+                              {...FIELDS.saveProject.blueprintId}
+                              aria-label="Blueprint ID"
+                              className="field mono"
+                              placeholder="wrld_xxxxxxxx-… (après 1er publish)"
+                              value={blueprintId}
+                              onChange={(e) => setBlueprintId(e.target.value)}
+                            />
+                          </label>
+                        </div>
+                        <div className="min-w-0">
+                          <h3 className="font-semibold mb-1.5">Validations VRChat ({platform === "pc" ? "PC" : "Quest"})</h3>
+                          <ul className="space-y-1">
+                            {issues.map((issue, i) => (
+                              <li key={i} className={`px-2 py-1 rounded text-[12px] ${issue.level === "error" ? "bg-red-950/50 text-red-200" : "bg-amber-950/40 text-amber-100"}`}>
+                                {issue.level === "error" ? "✕ " : "⚠ "}{issue.message}
+                              </li>
+                            ))}
+                          </ul>
+                          <p className="text-[11px] text-[var(--dim)] mt-2">
+                            Layers VRChat : Default, Player, PlayerLocal, Pickup, MirrorReflection, Walkthrough…
+                            Matrice de collision par défaut du SDK (Player ne collide pas avec PlayerLocal, etc.) — à vérifier dans Unity.
+                          </p>
+                        </div>
+                        <div>
+                          <h3 className="font-semibold mb-1.5">Budgets performance</h3>
+                          <dl className="grid grid-cols-2 gap-y-1 text-[12px]">
+                            <dt className="text-[var(--dim)]">Triangles (est.)</dt><dd className="mono text-right">{budgets.triangles.toLocaleString("fr-FR")}</dd>
+                            <dt className="text-[var(--dim)]">Matériaux</dt><dd className="mono text-right">{budgets.materials}</dd>
+                            <dt className="text-[var(--dim)]">Lumières temps réel</dt><dd className="mono text-right">{budgets.realtimeLights}</dd>
+                            <dt className="text-[var(--dim)]">Audio sources</dt><dd className="mono text-right">{budgets.audioSources}</dd>
+                            <dt className="text-[var(--dim)]">Pickups</dt><dd className="mono text-right">{budgets.pickups}</dd>
+                            <dt className="text-[var(--dim)]">PhysBones + Colliders</dt><dd className="mono text-right">{budgets.physBones} / 1024</dd>
+                            <dt className="text-[var(--dim)]">Contacts</dt><dd className="mono text-right">{budgets.contacts} / 1024</dd>
+                            <dt className="text-[var(--dim)]">Object Sync</dt><dd className="mono text-right">{budgets.objectSyncs}</dd>
+                            <dt className="text-[var(--dim)]">Udon Behaviours</dt><dd className="mono text-right">{budgets.udonBehaviours}</dd>
+                            <dt className="text-[var(--dim)]">Canvas UI</dt><dd className="mono text-right">{budgets.canvases}</dd>
+                            <dt className="text-[var(--dim)]">Éléments UI</dt><dd className="mono text-right">{budgets.uiElements}</dd>
+                            <dt className="text-[var(--dim)]">Particules max</dt><dd className="mono text-right">{budgets.particles.toLocaleString("fr-FR")}</dd>
+                            <dt className="text-[var(--dim)]">Rang PC (est.)</dt><dd className="text-right font-semibold">{budgets.rankPC}</dd>
+                            <dt className="text-[var(--dim)]">Rang Quest (est.)</dt><dd className="text-right font-semibold">{budgets.rankQuest}</dd>
+                          </dl>
+                          <p className="text-[11px] text-[var(--dim)] mt-2">
+                            Quest est très strict : vise ≤ 250k triangles, ≤ 30 matériaux, lumières baked.
+                            Le rang réel est calculé par le SDK au build.
+                          </p>
+                        </div>
+                      </div>
+                    );
+                  })(
+      );
+      case "scripts": return (
+      () => {
+                    const scripts = scene.scripts ?? [];
+                    const current = scripts.find((sc) => sc.id === selectedScriptId) ?? scripts[0] ?? null;
+                    const compiled = current ? compileScript(current) : null;
+                    const attached = current ? scene.objects.filter((o) => o.scriptId === current.id) : [];
+                    return (
+                      <div className="relative flex flex-1 min-h-0">
+                        <div
+                          className="flex-none border-r border-[var(--border)] flex flex-col min-h-0"
+                          style={{ width: `min(${effectiveLayout.scriptListWidth}px, 55%)` }}
+                        >
+                          <div className="flex gap-1 p-1.5 border-b border-[var(--border)]">
+                            <button type="button" className="btn flex-1 justify-center !px-1 text-[11px]" onClick={() => createScript("typescript")}>
+                              <Plus size={12} /> TypeScript
+                            </button>
+                            <button type="button" className="btn flex-1 justify-center !px-1 text-[11px]" onClick={() => createScript("udonsharp")}>
+                              <Plus size={12} /> Udon#
+                            </button>
+                          </div>
+                          <div className="px-1.5 pb-1.5 border-b border-[var(--border)]">
+                            <button
+                              type="button"
+                              className="btn btn-accent w-full justify-center text-[11.5px]"
+                              onClick={() => openVsCode()}
+                              title={standalone
+                                ? "Ouvre le clone de VS Code (Monaco) dans un nouvel onglet, avec tous les scripts du projet courant dans Assets/Scripts. Les modifications reviennent automatiquement ici."
+                                : "Disponible sur le serveur auto-hébergé (production), où le clone VS Code est servi sur /vscode, même origine. Clique pour l'explication."}
+                            >
+                              <SquareCode size={13} /> Ouvrir dans VSCode
+                            </button>
+                          </div>
+                          <div className="flex-1 overflow-y-auto py-1">
+                            {scripts.map((sc) => {
+                              const ok = compileScript(sc).ok;
+                              return (
+                                <button
+                                  key={sc.id}
+                                  type="button"
+                                  aria-label={`Script ${sc.name}`}
+                                  className={`hier-row w-full ${current?.id === sc.id ? "selected" : ""}`}
+                                  onClick={() => { setSelectedScriptId(sc.id); setShowCompiled(false); }}
+                                >
+                                  <File size={13} className={sc.language === "typescript" ? "text-sky-300 flex-none" : "text-violet-300 flex-none"} />
+                                  <span className="truncate flex-1 text-left mono text-[12px]">{sc.name}.{sc.language === "typescript" ? "ts" : "cs"}</span>
+                                  {!ok && <span className="text-red-400 text-[11px] flex-none" title="Erreurs de compilation">✕</span>}
+                                </button>
+                              );
+                            })}
+                            {scripts.length === 0 && (
+                              <p className="px-2.5 py-2 text-[11.5px] text-[var(--dim)]">
+                                Aucun script. Crée un script TypeScript (converti en Udon# à l'export)
+                                ou Udon# direct (exporté tel quel), puis attache-le à un objet.
+                              </p>
+                            )}
+                          </div>
+                          <p className="px-2.5 py-1.5 text-[10.5px] text-[var(--dim)] border-t border-[var(--border)]">
+                            .ts → .cs UdonSharp à l'export · .cs tel quel.
+                            Compilation Udon finale dans Unity.
+                          </p>
+                        </div>
+                        <LayoutSeparator
+                          label="Redimensionner la liste des scripts"
+                          orientation="vertical"
+                          direction={1}
+                          value={effectiveLayout.scriptListWidth}
+                          min={EDITOR_LAYOUT_LIMITS.scriptListWidth.min}
+                          max={layoutMax("scriptListWidth")}
+                          onResize={(v) => setLayoutSize("scriptListWidth", v)}
+                          onCommit={commitLayout}
+                          onReset={() => resetLayoutSize("scriptListWidth")}
+                          style={{ left: `calc(min(${effectiveLayout.scriptListWidth}px, 55%) - 4px)`, top: 0, bottom: 0 }}
+                        />
+                        {current && compiled ? (
+                          <div className="flex-1 flex flex-col min-w-0 min-h-0">
+                            <div className="flex flex-wrap items-center gap-1.5 px-2 py-1.5 border-b border-[var(--border)]">
+                              <input
+                                aria-label="Nom du script"
+                                className="field mono w-44"
+                                defaultValue={current.name}
+                                key={current.id}
+                                onBlur={(e) => { if (e.target.value.trim() && e.target.value.trim() !== current.name) renameScript(current.id, e.target.value); }}
+                                onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); }}
+                              />
+                              <span className="text-[11px] px-1.5 py-0.5 rounded bg-[var(--header)] text-[var(--dim)]">
+                                {current.language === "typescript" ? "TypeScript → Udon#" : "Udon# direct"}
+                              </span>
+                              <label className="flex items-center gap-1 text-[11.5px] text-[var(--dim)]">
+                                Attacher à
+                                <select
+                                  aria-label="Attacher le script à un objet"
+                                  className="field max-w-[170px]"
+                                  value={selected?.scriptId === current.id ? selected.id : ""}
+                                  onChange={(e) => { if (e.target.value) { attachScript(e.target.value, current.id); setSelectedId(e.target.value); } }}
+                                >
+                                  <option value="">{attached.length ? `Attaché : ${attached.map((o) => o.name).join(", ")}` : "(aucun objet)"}</option>
+                                  {scene.objects.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
+                                </select>
+                              </label>
+                              {attached.length > 0 && (
+                                <button type="button" className="btn !py-0.5 !px-2 text-[11px]" onClick={() => attached.forEach((o) => attachScript(o.id, null))}>
+                                  Détacher
+                                </button>
+                              )}
+                              <span className="flex-1" />
+                              <button type="button" className={`btn !py-0.5 !px-2 text-[11px] ${showCompiled ? "btn-accent" : ""}`} onClick={() => setShowCompiled(!showCompiled)}>
+                                {current.language === "typescript" ? "Voir le C# généré" : "Validation"}
+                              </button>
+                              <button
+                                type="button"
+                                className="btn !py-0.5 !px-2 text-[11px] text-red-300"
+                                aria-label={`Supprimer le script ${current.name}`}
+                                onClick={() => deleteScript(current.id)}
+                              >
+                                <Trash2 size={12} /> Supprimer
+                              </button>
+                            </div>
+                            {compiled.issues.length > 0 && (
+                              <ul className="px-2 py-1 space-y-0.5 border-b border-[var(--border)] max-h-[86px] overflow-y-auto">
+                                {compiled.issues.map((issue, i) => (
+                                  <li key={i} className={`text-[11.5px] px-2 py-0.5 rounded ${issue.level === "error" ? "bg-red-950/50 text-red-200" : "bg-amber-950/40 text-amber-100"}`}>
+                                    {issue.level === "error" ? "✕ " : "⚠ "}{issue.line ? `Ligne ${issue.line} : ` : ""}{issue.message}
+                                  </li>
+                                ))}
+                              </ul>
+                            )}
+                            {showCompiled ? (
+                              <pre
+                                className="script-editor-text flex-1 overflow-auto bg-[#1c1f24] p-3 select-text whitespace-pre"
+                                aria-label="C# généré"
+                                data-syntax-highlight="udonsharp"
+                              >
+                                {compiled.csharp
+                                  ? <HighlightedCode source={compiled.csharp} language="udonsharp" />
+                                  : "Aucun C# généré : corrige les erreurs ci-dessus (jamais de C# silencieusement faux)."}
+                              </pre>
+                            ) : (
+                              <ScriptEditor
+                                key={current.id}
+                                value={current.source}
+                                language={current.language}
+                                ariaLabel={`Source du script ${current.name}`}
+                                errorLines={new Set(compiled.issues.filter((issue) => issue.line > 0).map((issue) => issue.line))}
+                                onChange={(next) => updateScriptSource(current.id, next)}
+                              />
+                            )}
+                          </div>
+                        ) : (
+                          <div className="flex-1 flex items-center justify-center p-4 text-center text-[12.5px] text-[var(--dim)]">
+                            Crée un script TypeScript ou Udon# direct pour commencer — un template
+                            Interact (changement d'état au clic en VRChat) est fourni pour chaque langage.
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })(
+      );
+      case "room": return (
+
+                    <div className="flex-1 overflow-y-auto p-3">
+                      {!roomCode ? (
+                        <div className="flex flex-wrap items-end gap-3">
+                          <label className="flex flex-col gap-1 text-xs text-[var(--dim)]">
+                            Pseudo
+                            <input {...FIELDS.savePreferences.pseudo} aria-label="Pseudo" className="field w-44" value={pseudo} onChange={(e) => setPseudo(e.target.value)} placeholder="Ton pseudo" />
+                          </label>
+                          <button type="button" className="btn btn-accent" disabled={joining} onClick={() => void enterRoom("create")}>
+                            <Users size={14} /> Créer une room
+                          </button>
+                          {entered && <div className="w-full max-w-[560px]">{createRoomChoice}</div>}
+                          <label className="flex flex-col gap-1 text-xs text-[var(--dim)]">
+                            Code de la room
+                            <input aria-label="Code de la room" className="field mono w-44 uppercase" value={joinCode} onChange={(e) => setJoinCode(e.target.value.toUpperCase())} placeholder="MAP-XXXX-XXXX" />
+                          </label>
+                          <button type="button" className="btn" disabled={joining || !joinCode.trim()} onClick={() => void enterRoom("join")}>
+                            Rejoindre
+                          </button>
+                          <button type="button" className="btn" onClick={reopenWelcome}>
+                            Popup de démarrage
+                          </button>
+                          <p className="text-[11px] text-[var(--dim)] w-full">
+                            1 projet par room : créer une room lui donne son propre projet (copie de ton solo ou nouveau,
+                            au choix ci-dessus), rejoindre charge le projet de cette room. Ton projet solo « {scene.name} »
+                            n'est jamais écrasé : il est restauré tel quel quand tu quittes la room.
+                            Rooms protégées par code, mesh P2P WebRTC (max ~8 joueurs), vocal client-à-client.
+                            Signalisation {relayUrl.trim()
+                              ? "via ton relais WebSocket public"
+                              : standalone
+                                ? "via le relais /relay de ce serveur (front + back, un seul port)"
+                                : "intégrée via le serveur de l'espace"}.
+                          </p>
+                        </div>
+                      ) : (
+                        <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-[12.5px]">
+                          <span className="flex items-center gap-2">
+                            Code : <strong className="mono text-green-400">{roomCode}</strong>
+                            <button
+                              type="button"
+                              className="btn !py-0.5 !px-2"
+                              onClick={() => { void navigator.clipboard?.writeText(roomCode).catch(() => undefined); setNotice("Code copié : " + roomCode); }}
+                            >
+                              <Copy size={12} /> Copier
+                            </button>
+                          </span>
+                          <span>Signalisation : {signalingMode === "relais" ? "relais WebSocket public" : "intégrée (serveur de l'espace)"}</span>
+                          <span>Joueurs : {players.length}/8</span>
+                          <button type="button" className="btn" onClick={() => void toggleMic()}>
+                            {micOn ? <Mic size={13} /> : <MicOff size={13} />} {micOn ? "Micro actif" : "Activer le micro"}
+                          </button>
+                          <button type="button" className="btn" onClick={() => setSettingsOpen(true)}>
+                            <Settings size={13} /> Relais / TURN
+                          </button>
+                          <button type="button" className="btn" onClick={() => void leaveRoom()}>Quitter la room (restaurer mon projet solo)</button>
+                          <span className="w-full text-[11.5px] text-[var(--dim)]">
+                            Projet de cette room : <strong className="text-[var(--text)]">« {scene.name} »</strong> — scène, scripts,
+                            Blueprint ID et prefabs propres à la room {roomCode}, sauvegardés côté serveur.
+                            Ton projet solo est mis de côté intact : quitter la room le restaure tel quel,
+                            et revenir dans cette room avec son code retrouvera ce projet-ci.
+                          </span>
+                          <span className="w-full flex flex-wrap gap-1.5">
+                            {players.map((p) => (
+                              <span key={p.id} className="flex items-center gap-1.5 bg-[var(--header)] px-2 py-1 rounded-full text-[11.5px]">
+                                <span className="w-2 h-2 rounded-full" style={{ background: p.color }} />
+                                {p.pseudo}{networkRef.current?.peerId === p.id ? " (toi)" : ""}
+                                {p.mic ? <Mic size={11} className="text-green-400" /> : <MicOff size={11} className="text-zinc-500" />}
+                                {voicePeers.has(p.id) ? <span className="text-green-400">vocal P2P</span> : <span className="text-zinc-500">vocal —</span>}
+                              </span>
+                            ))}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+      );
+    }
+  };
+
+  const renderDockZone = (zone: DockZoneId): ReactNode => {
+    const tabs = dock.zones[zone];
+    const active = dock.active[zone];
+    const visible = zone === "center" ? true
+      : zone === "left" ? showHierarchy
+      : zone === "right" ? showInspector : showBottom;
+    const mobileKey = zone === "left" ? "hierarchy" : zone === "right" ? "inspector" : zone === "bottom" ? "bottom" : null;
+    const isMobile = mobileKey !== null && isMobilePanel(mobileKey);
+    const dragging = tabDrag !== null;
+    // Zone vide ou masquée : repliée (pas de trou), sauf pendant un drag
+    // où elle réapparaît en bande de dépôt pour pouvoir y déposer.
+    if (zone !== "center" && !isMobile && !dragging && (!visible || tabs.length === 0)) return null;
+    const strip = zone !== "center" && dragging && !isMobile && (!visible || tabs.length === 0);
+    const areaClass = zone === "left" ? "area-hierarchy" : zone === "center" ? "area-scene"
+      : zone === "right" ? "area-inspector" : "area-bottom";
+    const dropHere = tabDrag?.dropZone === zone;
+    return (
+      <section
+        key={zone}
+        data-dock-zone={zone}
+        aria-label={`Zone ${DOCK_ZONE_LABELS[zone]}`}
+        className={`panel ${areaClass} dock-zone ${zone === "right" ? "border-r-0" : ""} ${zone === "bottom" ? "border-t border-[var(--border)]" : ""} ${zone !== "center" && !isMobile ? "mobile-hidden" : ""} ${dropHere ? "dock-drop-target" : ""} ${strip ? "dock-strip" : ""}`}
+        onDragOver={(e) => { if (e.dataTransfer.types.includes("application/x-sdk-prefab")) e.preventDefault(); }}
+        onDrop={(e) => {
+          const id = e.dataTransfer.getData("application/x-sdk-prefab") as SdkPrefabId;
+          if (id && sdkPrefabById(id)) { e.preventDefault(); instantiateSdkPrefab(id); }
+        }}
+      >
+        {strip ? (
+          <div className="dock-strip-label">Déposer ici · zone {DOCK_ZONE_LABELS[zone]}</div>
+        ) : (
+          <>
+            <div className="panel-head" role="tablist" aria-label={`Onglets zone ${DOCK_ZONE_LABELS[zone]}`}>
+              {tabs.map((tab, index) => (
+                <button
+                  key={tab}
+                  type="button"
+                  role="tab"
+                  aria-selected={active === tab}
+                  aria-label={DOCK_TAB_LABELS[tab]}
+                  data-dock-tab={tab}
+                  data-zone={zone}
+                  title={`${DOCK_TAB_LABELS[tab]} — glisser pour déplacer de zone (Alt+flèches au clavier)`}
+                  className={`tab dock-tab ${active === tab ? "active" : ""} ${tabDrag?.tab === tab ? "dock-dragging" : ""} ${dropHere && tabDrag.dropIndex === index ? "dock-drop-before" : ""} ${dropHere && tabDrag.dropIndex === tabs.length && index === tabs.length - 1 ? "dock-drop-after" : ""}`}
+                  onPointerDown={(e) => onTabPointerDown(tab, zone, e)}
+                  onPointerMove={onTabPointerMove}
+                  onPointerUp={onTabPointerUp}
+                  onPointerCancel={onTabPointerCancel}
+                  onKeyDown={(e) => onTabKeyDown(tab, zone, e)}
+                  onClick={() => {
+                    if (Date.now() - suppressTabClickRef.current < 250) return;
+                    activateTab(tab);
+                  }}
+                >
+                  {dockTabLabel(tab)}
+                </button>
+              ))}
+              <span className="flex-1" />
+              {active === "hierarchy" && (
+                <button type="button" aria-label="Create GameObject" title="Create" className="tool-btn" onClick={(e) => { e.stopPropagation(); setContextMenu({ x: e.clientX, y: e.clientY + 16, id: selectedId }); }}>
+                  <Plus size={14} />
+                </button>
+              )}
+              {active === "console" && (
+                <>
+                  <button type="button" className="btn !py-0.5 !px-2 text-[11px]" onClick={() => setLogs([])}>Clear</button>
+                  {(["log", "warning", "error"] as LogType[]).map((t) => (
+                    <button
+                      key={t}
+                      type="button"
+                      aria-label={`Filtrer ${t}`}
+                      className={`tab ${logFilters[t] ? "active" : ""}`}
+                      onClick={() => setLogFilters({ ...logFilters, [t]: !logFilters[t] })}
+                    >
+                      {t === "log" ? "Log" : t === "warning" ? "Warning" : "Error"} {logCounts[t]}
+                    </button>
+                  ))}
+                </>
+              )}
+            </div>
+            {active ? renderTabContent(active) : (
+              <div className="flex-1 min-h-0 flex items-center justify-center p-6 text-center">
+                <p className="text-xs text-[var(--dim)]">Zone {DOCK_ZONE_LABELS[zone]} vide — glisse un onglet ici pour l'y ancrer.</p>
+              </div>
+            )}
+          </>
+        )}
+      </section>
+    );
+  };
+
   return (
     <div className="flex flex-col h-dvh-safe bg-[var(--bg)] overflow-hidden select-none" onClick={() => { setOpenMenu(null); setContextMenu(null); setCompMenu(null); }}>
       <input
@@ -3575,21 +4555,29 @@ export function App() {
         </div>
       )}
 
-      {/* Grille Unity — tailles locales redimensionnables (layout.ts),
-          jamais synchronisées avec les autres créateurs d'une room. */}
+      {/* Grille Unity — tailles locales redimensionnables et docking des
+          onglets (layout.ts), jamais synchronisés avec les autres
+          créateurs d'une room. Zone vide/masquée = repliée, sauf pendant
+          un drag où elle réapparaît en bande de dépôt. */}
       <div
         ref={gridRef}
-        className={`unity-grid flex-1 min-h-0 ${showHierarchy ? "" : "no-hierarchy"} ${showInspector ? "" : "no-inspector"} ${showBottom ? "" : "no-bottom"}`}
+        className="unity-grid flex-1 min-h-0"
         style={{
           "--hierarchy-width": `${effectiveLayout.hierarchyWidth}px`,
           "--inspector-width": `${effectiveLayout.inspectorWidth}px`,
           "--bottom-height": `${effectiveLayout.bottomHeight}px`,
           "--mobile-panel-height": `${effectiveLayout.mobilePanelHeight}dvh`,
+          "--dock-left": showHierarchy && dock.zones.left.length > 0
+            ? `${effectiveLayout.hierarchyWidth}px` : tabDrag ? "56px" : "0px",
+          "--dock-right": showInspector && dock.zones.right.length > 0
+            ? `${effectiveLayout.inspectorWidth}px` : tabDrag ? "56px" : "0px",
+          "--dock-bottom": showBottom && dock.zones.bottom.length > 0
+            ? `${effectiveLayout.bottomHeight}px` : tabDrag ? "44px" : "0px",
         } as CSSProperties}
       >
-        {showHierarchy && (
+        {showHierarchy && dock.zones.left.length > 0 && (
           <LayoutSeparator
-            label="Redimensionner la Hierarchy"
+            label="Redimensionner la zone gauche"
             orientation="vertical"
             direction={1}
             value={effectiveLayout.hierarchyWidth}
@@ -3602,13 +4590,13 @@ export function App() {
             style={{
               left: effectiveLayout.hierarchyWidth - 4,
               top: 0,
-              height: showBottom ? `calc(100% - ${effectiveLayout.bottomHeight}px)` : "100%",
+              height: showBottom && dock.zones.bottom.length > 0 ? `calc(100% - ${effectiveLayout.bottomHeight}px)` : "100%",
             }}
           />
         )}
-        {showInspector && (
+        {showInspector && dock.zones.right.length > 0 && (
           <LayoutSeparator
-            label="Redimensionner l'Inspector"
+            label="Redimensionner la zone droite"
             orientation="vertical"
             direction={-1}
             value={effectiveLayout.inspectorWidth}
@@ -3621,13 +4609,13 @@ export function App() {
             style={{
               right: effectiveLayout.inspectorWidth - 4,
               top: 0,
-              height: showBottom ? `calc(100% - ${effectiveLayout.bottomHeight}px)` : "100%",
+              height: showBottom && dock.zones.bottom.length > 0 ? `calc(100% - ${effectiveLayout.bottomHeight}px)` : "100%",
             }}
           />
         )}
-        {showBottom && (
+        {showBottom && dock.zones.bottom.length > 0 && (
           <LayoutSeparator
-            label="Redimensionner le panneau du bas"
+            label="Redimensionner la zone du bas"
             orientation="horizontal"
             direction={-1}
             value={effectiveLayout.bottomHeight}
@@ -3663,695 +4651,20 @@ export function App() {
             }}
           />
         )}
-        {/* Hierarchy */}
-        {(showHierarchy || isMobilePanel("hierarchy")) && (
-          <section className={`panel area-hierarchy ${isMobilePanel("hierarchy") ? "" : "mobile-hidden"}`} aria-label="Hierarchy">
-            <div className="panel-head">
-              <span className="tab active">Hierarchy</span>
-              <span className="flex-1" />
-              <button type="button" aria-label="Create GameObject" title="Create" className="tool-btn" onClick={(e) => { e.stopPropagation(); setContextMenu({ x: e.clientX, y: e.clientY + 16, id: selectedId }); }}>
-                <Plus size={14} />
-              </button>
-            </div>
-            <div className="flex items-center gap-1.5 px-2 py-1.5 border-b border-[var(--border)]">
-              <Search size={13} className="text-[var(--dim)]" />
-              <input aria-label="Rechercher dans la Hierarchy" className="field flex-1" placeholder="Search" value={hierSearch} onChange={(e) => setHierSearch(e.target.value)} />
-            </div>
-            <div
-              className="flex-1 overflow-y-auto py-1"
-              onContextMenu={(e) => { e.preventDefault(); setContextMenu({ x: e.clientX, y: e.clientY, id: null }); }}
-            >
-              <div className="hier-row font-semibold" onClick={() => setSelectedId(null)}>
-                <ChevronDown size={12} className="text-[var(--dim)]" />
-                <span>{scene.name}</span>
-              </div>
-              {renderHierarchy(null, 1)}
-              {scene.objects.length === 0 && <p className="px-3 py-2 text-xs text-[var(--dim)]">Scène vide — GameObject &gt; 3D Object &gt; Cube pour commencer.</p>}
-            </div>
-          </section>
-        )}
-
-        {/* Scene / Game */}
-        <section
-          className="panel area-scene"
-          aria-label="Scene"
-          onDragOver={(e) => { if (e.dataTransfer.types.includes("application/x-sdk-prefab")) e.preventDefault(); }}
-          onDrop={(e) => {
-            const id = e.dataTransfer.getData("application/x-sdk-prefab") as SdkPrefabId;
-            if (id && sdkPrefabById(id)) { e.preventDefault(); instantiateSdkPrefab(id); }
-          }}
-        >
-          <div className="panel-head">
-            <button type="button" className={`tab ${centerTab === "scene" ? "active" : ""}`} onClick={() => setCenterTab("scene")}>Scene</button>
-            <button type="button" className={`tab ${centerTab === "game" ? "active" : ""}`} onClick={() => setCenterTab("game")}>Game</button>
+        {/* Zones dockables façon Unity : onglets déplaçables en
+            drag & drop de zone en zone, disposition strictement locale. */}
+        {renderDockZone("left")}
+        {renderDockZone("center")}
+        {renderDockZone("right")}
+        {renderDockZone("bottom")}
+        {tabDrag && (
+          <div
+            className="dock-ghost"
+            style={{ left: tabDrag.x + 12, top: tabDrag.y + 14 }}
+            aria-hidden="true"
+          >
+            {DOCK_TAB_LABELS[tabDrag.tab]}
           </div>
-          <div className="relative flex-1 min-h-0">
-            <div ref={containerRef} className="absolute inset-0" aria-label="Vue 3D de la scène" />
-            <div className="absolute bottom-2 left-2 z-10 pointer-events-none bg-black/55 text-white/90 text-[11px] leading-snug px-2.5 py-1.5 rounded max-w-[calc(100%-72px)]">
-              {playState === "edit"
-                ? "Alt + glisser gauche : orbiter · Alt + glisser droit, boutons +/− ou touches +/− : zoom · Outil Main (Q) + glisser : pan · Clic droit maintenu + WASD/QE : vol · F : cadrer"
-                : "WASD/ZQSD : marcher · glisser : regarder · Espace : sauter · Shift : courir"}
-            </div>
-            {playState === "edit" && (
-              <div className="absolute bottom-2 right-2 z-10 flex flex-col gap-1">
-                <button
-                  type="button"
-                  aria-label="Zoomer"
-                  title="Zoomer (appui maintenu ou touche +)"
-                  className="w-9 h-9 flex items-center justify-center rounded bg-black/55 text-white hover:bg-black/75 active:bg-[var(--sel)] touch-none"
-                  onPointerDown={(e) => { e.preventDefault(); startZoom(0.92); }}
-                  onPointerUp={stopZoom}
-                  onPointerLeave={stopZoom}
-                  onPointerCancel={stopZoom}
-                  onContextMenu={(e) => e.preventDefault()}
-                >
-                  <Plus size={18} />
-                </button>
-                <button
-                  type="button"
-                  aria-label="Dézoomer"
-                  title="Dézoomer (appui maintenu ou touche −)"
-                  className="w-9 h-9 flex items-center justify-center rounded bg-black/55 text-white hover:bg-black/75 active:bg-[var(--sel)] touch-none"
-                  onPointerDown={(e) => { e.preventDefault(); startZoom(1.09); }}
-                  onPointerUp={stopZoom}
-                  onPointerLeave={stopZoom}
-                  onPointerCancel={stopZoom}
-                  onContextMenu={(e) => e.preventDefault()}
-                >
-                  <Minus size={18} />
-                </button>
-              </div>
-            )}
-            {centerTab === "game" && playState === "edit" && (
-              <div className="absolute inset-x-0 top-3 flex justify-center pointer-events-none">
-                <span className="bg-black/60 text-white text-xs px-3 py-1.5 rounded">Game view — appuie sur Play pour incarner ton avatar au Spawn Point.</span>
-              </div>
-            )}
-            {roomCode && (
-              <div className="absolute top-2 left-2 flex flex-wrap gap-1.5 max-w-[80%]">
-                {players.map((p) => (
-                  <span key={p.id} className="flex items-center gap-1.5 bg-black/55 text-white text-[11px] px-2 py-1 rounded-full">
-                    <span className="w-2 h-2 rounded-full flex-none" style={{ background: p.color }} />
-                    {p.pseudo}
-                    {p.mic ? <Mic size={11} className="text-green-400" /> : <MicOff size={11} className="text-zinc-400" />}
-                    {voicePeers.has(p.id) && <Volume2 size={11} className="text-green-400" />}
-                  </span>
-                ))}
-              </div>
-            )}
-          </div>
-        </section>
-
-        {/* Inspector */}
-        {(showInspector || isMobilePanel("inspector")) && (
-          <section className={`panel area-inspector border-r-0 ${isMobilePanel("inspector") ? "" : "mobile-hidden"}`} aria-label="Inspector">
-            <div className="panel-head"><span className="tab active">Inspector</span></div>
-            <div className="flex-1 overflow-y-auto">
-              {!selected ? (
-                <p className="p-3 text-xs text-[var(--dim)]">Sélectionne un GameObject dans la Hierarchy ou dans la Scene pour éditer ses Components.</p>
-              ) : (
-                <InspectorBody
-                  obj={selected}
-                  scene={scene}
-                  compOpen={compOpen}
-                  setCompOpen={setCompOpen}
-                  compMenu={compMenu}
-                  setCompMenu={setCompMenu}
-                  addCompOpen={addCompOpen}
-                  setAddCompOpen={setAddCompOpen}
-                  update={(patch, undo = true) => updateObject(selected.id, patch, undo)}
-                  log={log}
-                  attachScript={(scriptId) => attachScript(selected.id, scriptId)}
-                  openScripts={(scriptId) => { if (scriptId) setSelectedScriptId(scriptId); setShowBottom(true); setBottomTab("scripts"); setMobilePanel("bottom"); }}
-                />
-              )}
-            </div>
-          </section>
-        )}
-
-        {/* Project / Console / Room */}
-        {(showBottom || isMobilePanel("bottom")) && (
-          <section className={`panel area-bottom border-t border-[var(--border)] ${isMobilePanel("bottom") ? "" : "mobile-hidden"}`} aria-label="Project et Console">
-            <div className="panel-head">
-              <button type="button" className={`tab ${bottomTab === "project" ? "active" : ""}`} onClick={() => setBottomTab("project")}>Project</button>
-              <button type="button" className={`tab ${bottomTab === "console" ? "active" : ""}`} onClick={() => setBottomTab("console")}>
-                Console{logCounts.error > 0 ? ` (${logCounts.error})` : ""}
-              </button>
-              <button type="button" className={`tab ${bottomTab === "vrcsdk" ? "active" : ""}`} onClick={() => setBottomTab("vrcsdk")}>
-                VRChat SDK{(() => { const errs = validateVRChat(scene, platform).filter((i) => i.level === "error").length; return errs ? ` (${errs} erreur${errs > 1 ? "s" : ""})` : ""; })()}
-              </button>
-              <button type="button" className={`tab ${bottomTab === "room" ? "active" : ""}`} onClick={() => setBottomTab("room")}>
-                Room &amp; Vocal{roomCode ? ` · ${players.length}/8` : ""}
-              </button>
-              <button type="button" className={`tab ${bottomTab === "scripts" ? "active" : ""}`} onClick={() => setBottomTab("scripts")}>
-                Scripts{(scene.scripts ?? []).length ? ` (${(scene.scripts ?? []).length})` : ""}
-                {(() => { const errs = (scene.scripts ?? []).filter((sc) => !compileScript(sc).ok).length; return errs ? ` · ${errs} erreur${errs > 1 ? "s" : ""}` : ""; })()}
-              </button>
-              <span className="flex-1" />
-              {bottomTab === "console" && (
-                <>
-                  <button type="button" className="btn !py-0.5 !px-2 text-[11px]" onClick={() => setLogs([])}>Clear</button>
-                  {(["log", "warning", "error"] as LogType[]).map((t) => (
-                    <button
-                      key={t}
-                      type="button"
-                      aria-label={`Filtrer ${t}`}
-                      className={`tab ${logFilters[t] ? "active" : ""}`}
-                      onClick={() => setLogFilters({ ...logFilters, [t]: !logFilters[t] })}
-                    >
-                      {t === "log" ? "Log" : t === "warning" ? "Warning" : "Error"} {logCounts[t]}
-                    </button>
-                  ))}
-                </>
-              )}
-            </div>
-
-            {bottomTab === "project" && (
-              <div className="relative flex flex-1 min-h-0">
-                <div
-                  className="flex-none border-r border-[var(--border)] py-1 overflow-y-auto hidden sm:block"
-                  style={{ width: effectiveLayout.projectTreeWidth }}
-                >
-                  {["Assets", "Scenes", "Materials", "Prefabs", "Scripts"].map((folder) => (
-                    <button
-                      key={folder}
-                      type="button"
-                      className={`hier-row w-full ${projectFolder === folder ? "selected" : ""}`}
-                      style={{ paddingLeft: folder === "Assets" ? 8 : 22 }}
-                      onClick={() => setProjectFolder(folder)}
-                    >
-                      <Folder size={13} className="text-amber-200/80" /> {folder}
-                    </button>
-                  ))}
-                  {/* Packages du SDK, comme dans Unity : distinct des
-                      assets du projet, en lecture seule. */}
-                  {([
-                    ["Packages", 8],
-                    ["VRChat SDK - Worlds", 22],
-                    ["SDK Prefabs", 36],
-                  ] as [string, number][]).map(([folder, indent]) => (
-                    <button
-                      key={folder}
-                      type="button"
-                      aria-label={folder === "SDK Prefabs" ? "Prefabs du SDK VRChat Worlds" : folder}
-                      className={`hier-row w-full ${projectFolder === folder ? "selected" : ""}`}
-                      style={{ paddingLeft: indent }}
-                      onClick={() => setProjectFolder(folder)}
-                    >
-                      <Folder size={13} className="text-cyan-300/80" /> {folder === "SDK Prefabs" ? "Prefabs" : folder}
-                    </button>
-                  ))}
-                </div>
-                <LayoutSeparator
-                  label="Redimensionner l'arbre Project"
-                  orientation="vertical"
-                  direction={1}
-                  value={effectiveLayout.projectTreeWidth}
-                  min={EDITOR_LAYOUT_LIMITS.projectTreeWidth.min}
-                  max={layoutMax("projectTreeWidth")}
-                  onResize={(v) => setLayoutSize("projectTreeWidth", v)}
-                  onCommit={commitLayout}
-                  onReset={() => resetLayoutSize("projectTreeWidth")}
-                  className="hidden sm:block"
-                  style={{ left: effectiveLayout.projectTreeWidth - 4, top: 0, bottom: 0 }}
-                />
-                <div className="flex-1 overflow-y-auto p-2 min-w-0">
-                  <div className="flex flex-wrap gap-2">
-                    {(projectFolder === "Assets" || projectFolder === "Scenes") && (
-                      <button
-                        type="button"
-                        className="flex flex-col items-center gap-1 w-[86px] p-2 rounded hover:bg-[var(--surface2)] text-center"
-                        onClick={() => log(`Asset : Assets/Scenes/${scene.name}.unity — ${scene.objects.length} GameObjects.`)}
-                        onDoubleClick={() => void saveLocal()}
-                      >
-                        <File size={30} className="text-sky-300" />
-                        <span className="text-[11px] break-all">{scene.name}.unity</span>
-                      </button>
-                    )}
-                    {(projectFolder === "Assets" || projectFolder === "Materials") && materials.map(([name, o]) => (
-                      <button
-                        key={name}
-                        type="button"
-                        className="flex flex-col items-center gap-1 w-[86px] p-2 rounded hover:bg-[var(--surface2)] text-center"
-                        onClick={() => { setSelectedId(o.id); log(`Matériau ${name}.mat — utilisé par ${o.name}.`); }}
-                      >
-                        <span className="w-[30px] h-[30px] rounded-full border border-black/40" style={{ background: o.color }} />
-                        <span className="text-[11px] break-all">{name}.mat</span>
-                      </button>
-                    ))}
-                    {(projectFolder === "Assets" || projectFolder === "Prefabs") && prefabs.map((p) => (
-                      <button
-                        key={p.name}
-                        type="button"
-                        className="flex flex-col items-center gap-1 w-[86px] p-2 rounded hover:bg-[var(--surface2)] text-center"
-                        title="Double-clic : instancier dans la scène"
-                        onClick={() => log(`Prefab ${p.name}.prefab — double-clic pour instancier.`)}
-                        onDoubleClick={() => instantiatePrefab(p.name)}
-                      >
-                        <Box size={30} className="text-sky-400" />
-                        <span className="text-[11px] break-all">{p.name}.prefab</span>
-                      </button>
-                    ))}
-                    {(projectFolder === "Assets" || projectFolder === "Scripts") && (scene.scripts ?? []).map((sc) => (
-                      <button
-                        key={sc.id}
-                        type="button"
-                        className="flex flex-col items-center gap-1 w-[86px] p-2 rounded hover:bg-[var(--surface2)] text-center"
-                        title={sc.language === "typescript" ? "TypeScript converti en Udon# à l'export" : "Udon# direct, exporté tel quel"}
-                        onClick={() => { setSelectedScriptId(sc.id); setBottomTab("scripts"); }}
-                      >
-                        <File size={30} className={sc.language === "typescript" ? "text-sky-300" : "text-violet-300"} />
-                        <span className="text-[11px] break-all">{sc.name}.{sc.language === "typescript" ? "ts" : "cs"}</span>
-                      </button>
-                    ))}
-                    {projectFolder !== "Packages" && projectFolder !== "VRChat SDK - Worlds" && projectFolder !== "SDK Prefabs" && (
-                    <button
-                      type="button"
-                      className="flex flex-col items-center gap-1 w-[86px] p-2 rounded hover:bg-[var(--surface2)] text-center text-[var(--dim)]"
-                      onClick={() => fileInputRef.current?.click()}
-                    >
-                      <Upload size={30} />
-                      <span className="text-[11px]">Import .unity / .json</span>
-                    </button>
-                    )}
-                  </div>
-                  {(projectFolder === "Assets" || projectFolder === "Packages"
-                    || projectFolder === "VRChat SDK - Worlds" || projectFolder === "SDK Prefabs") && (() => {
-                    const q = sdkPrefabSearch.trim().toLowerCase();
-                    const visible = SDK_PREFABS.filter((pf) => !q
-                      || `${pf.label} ${pf.fileName} ${pf.description} ${pf.keywords}`.toLowerCase().includes(q));
-                    const chosen = sdkPrefabById(selectedSdkPrefabId ?? undefined);
-                    return (
-                      <div className="mt-3 border-t border-[var(--border)] pt-2">
-                        <div className="flex flex-wrap items-center gap-2 px-1">
-                          <h3 className="text-[12px] font-semibold">
-                            Packages <span className="text-[var(--dim)]">›</span> VRChat SDK - Worlds <span className="text-[var(--dim)]">›</span> Samples <span className="text-[var(--dim)]">›</span> UdonExampleScene <span className="text-[var(--dim)]">›</span> Prefabs
-                          </h3>
-                          <span className="text-[11px] text-[var(--dim)]">
-                            {SDK_PREFABS.length} prefabs officiels du SDK — distincts des prefabs de ton projet (Assets/Prefabs)
-                          </span>
-                          <label className="flex items-center gap-1.5 ml-auto">
-                            <Search size={13} className="text-[var(--dim)]" />
-                            <input
-                              aria-label="Rechercher un prefab SDK"
-                              className="field w-[170px]"
-                              placeholder="Rechercher (miroir, chaise…)"
-                              value={sdkPrefabSearch}
-                              onChange={(e) => setSdkPrefabSearch(e.target.value)}
-                            />
-                          </label>
-                        </div>
-                        <div className="flex flex-wrap gap-2 mt-1">
-                          {visible.map((pf) => (
-                            <div
-                              key={pf.id}
-                              draggable
-                              onDragStart={(e) => {
-                                e.dataTransfer.setData("application/x-sdk-prefab", pf.id);
-                                e.dataTransfer.effectAllowed = "copy";
-                              }}
-                              className={`flex flex-col items-center gap-1 w-[118px] p-2 rounded text-center cursor-grab ${selectedSdkPrefabId === pf.id ? "bg-[var(--sel)]/40 outline outline-1 outline-[var(--sel)]" : "hover:bg-[var(--surface2)]"}`}
-                              title={`${pf.description} Double-clic ou bouton Instancier pour poser dans la scène ; glisser-déposer sur la vue Scene accepté.`}
-                            >
-                              <button
-                                type="button"
-                                aria-label={`Prefab SDK ${pf.label} (${pf.fileName})`}
-                                className="flex flex-col items-center gap-1 w-full"
-                                onClick={() => {
-                                  setSelectedSdkPrefabId(pf.id);
-                                  log(`Prefab SDK ${pf.label} — ${pf.packagePath}. ${pf.description} Double-clic pour instancier.`);
-                                }}
-                                onDoubleClick={() => instantiateSdkPrefab(pf.id)}
-                              >
-                                <Box size={30} className="text-cyan-300" />
-                                <span className="text-[11px] break-all font-medium">{pf.fileName}</span>
-                                <span className="text-[10px] text-[var(--dim)] leading-tight">{pf.label}</span>
-                              </button>
-                              <button
-                                type="button"
-                                aria-label={`Instancier le prefab SDK ${pf.label}`}
-                                className="btn !py-0.5 !px-2 text-[11px]"
-                                onClick={() => instantiateSdkPrefab(pf.id)}
-                              >
-                                <Plus size={11} /> Instancier
-                              </button>
-                            </div>
-                          ))}
-                          {visible.length === 0 && (
-                            <p className="text-[11.5px] text-[var(--dim)] px-1 py-2">
-                              Aucun prefab SDK ne correspond à « {sdkPrefabSearch} » — essaie miroir, chaise, portail, vidéo, stylo…
-                            </p>
-                          )}
-                        </div>
-                        {chosen && (
-                          <p className="text-[11.5px] text-[var(--dim)] mt-1 px-1">
-                            <strong className="text-[var(--text)]">{chosen.label}</strong> — {chosen.description}{" "}
-                            <span className="mono">{chosen.packagePath}</span>. Composants préconfigurés : {chosen.components.join(", ")}.
-                            {chosen.rootOnly ? " Racine de la hiérarchie obligatoire." : ""}
-                          </p>
-                        )}
-                      </div>
-                    );
-                  })()}
-                  <p className="text-[11px] text-[var(--dim)] mt-2 px-1">
-                    Assets/Scenes, Assets/Materials et Assets/Prefabs correspondent aux dossiers du zip « Builder pour VRChat ».
-                    Les prefabs SDK (Packages) ne sont pas copiés dans le zip : l'export les référence par leur chemin dans le package com.vrchat.worlds.
-                  </p>
-                </div>
-              </div>
-            )}
-
-            {bottomTab === "console" && (
-              <div className="flex-1 overflow-y-auto mono text-[12px] py-1" aria-label="Console">
-                {logs.filter((l) => logFilters[l.type]).map((l) => (
-                  <div
-                    key={l.id}
-                    className={`px-3 py-1 border-b border-black/20 select-text break-words ${l.type === "error" ? "text-red-300 bg-red-950/30" : l.type === "warning" ? "text-amber-200 bg-amber-950/20" : "text-zinc-300"}`}
-                  >
-                    <span className="text-zinc-500 mr-2">{l.time}</span>{l.text}
-                  </div>
-                ))}
-                {logs.length === 0 && <p className="px-3 py-2 text-[var(--dim)]">Console vide.</p>}
-              </div>
-            )}
-
-
-            {bottomTab === "vrcsdk" && (() => {
-              const budgets = vrcBudgets(scene);
-              const issues = validateVRChat(scene, platform);
-              const errors = issues.filter((i) => i.level === "error");
-              return (
-                <div className="flex-1 overflow-y-auto p-3 grid md:grid-cols-[240px_1fr_260px] gap-4 text-[12.5px]">
-                  <div>
-                    <h3 className="font-semibold mb-1.5">Builder</h3>
-                    <p className="text-[11px] text-[var(--dim)] mb-2">{UNITY_REFERENCE_LABEL}</p>
-                    <div className="flex gap-1 mb-2" role="group" aria-label="Plateforme cible">
-                      {(["pc", "quest"] as const).map((pf) => (
-                        <button key={pf} type="button" className={`tab ${platform === pf ? "active" : ""}`} onClick={() => setPlatform(pf)}>
-                          {pf === "pc" ? "PC" : "Quest (Android)"}
-                        </button>
-                      ))}
-                    </div>
-                    <button type="button" className="btn w-full justify-center mb-1.5" disabled={errors.length > 0} onClick={() => buildVRChat()}>
-                      Build &amp; Test (export Unity)
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-accent w-full justify-center"
-                      disabled={errors.length > 0}
-                      onClick={() => { buildVRChat(); setNotice("Zip prêt : import dans Unity (projet Worlds via Creator Companion), branche les scripts SDK, puis Build & Publish en privé d'abord — le SDK attribue le blueprint ID."); }}
-                    >
-                      Build &amp; Publish (guidé)
-                    </button>
-                    <p className="text-[11px] text-[var(--dim)] mt-2">
-                      L'espace prépare une map prête à builder ; le build, l'upload et le blueprint ID
-                      se font dans Unity avec le SDK Worlds — aucune publication directe depuis ici.
-                    </p>
-                    <label className="flex flex-col gap-1 text-[11px] text-[var(--dim)] mt-2">
-                      Content Manager — Blueprint ID du projet {roomCode ? `de la room ${roomCode}` : "solo"} (wrld_…)
-                      <input
-                        {...FIELDS.saveProject.blueprintId}
-                        aria-label="Blueprint ID"
-                        className="field mono"
-                        placeholder="wrld_xxxxxxxx-… (après 1er publish)"
-                        value={blueprintId}
-                        onChange={(e) => setBlueprintId(e.target.value)}
-                      />
-                    </label>
-                  </div>
-                  <div className="min-w-0">
-                    <h3 className="font-semibold mb-1.5">Validations VRChat ({platform === "pc" ? "PC" : "Quest"})</h3>
-                    <ul className="space-y-1">
-                      {issues.map((issue, i) => (
-                        <li key={i} className={`px-2 py-1 rounded text-[12px] ${issue.level === "error" ? "bg-red-950/50 text-red-200" : "bg-amber-950/40 text-amber-100"}`}>
-                          {issue.level === "error" ? "✕ " : "⚠ "}{issue.message}
-                        </li>
-                      ))}
-                    </ul>
-                    <p className="text-[11px] text-[var(--dim)] mt-2">
-                      Layers VRChat : Default, Player, PlayerLocal, Pickup, MirrorReflection, Walkthrough…
-                      Matrice de collision par défaut du SDK (Player ne collide pas avec PlayerLocal, etc.) — à vérifier dans Unity.
-                    </p>
-                  </div>
-                  <div>
-                    <h3 className="font-semibold mb-1.5">Budgets performance</h3>
-                    <dl className="grid grid-cols-2 gap-y-1 text-[12px]">
-                      <dt className="text-[var(--dim)]">Triangles (est.)</dt><dd className="mono text-right">{budgets.triangles.toLocaleString("fr-FR")}</dd>
-                      <dt className="text-[var(--dim)]">Matériaux</dt><dd className="mono text-right">{budgets.materials}</dd>
-                      <dt className="text-[var(--dim)]">Lumières temps réel</dt><dd className="mono text-right">{budgets.realtimeLights}</dd>
-                      <dt className="text-[var(--dim)]">Audio sources</dt><dd className="mono text-right">{budgets.audioSources}</dd>
-                      <dt className="text-[var(--dim)]">Pickups</dt><dd className="mono text-right">{budgets.pickups}</dd>
-                      <dt className="text-[var(--dim)]">PhysBones + Colliders</dt><dd className="mono text-right">{budgets.physBones} / 1024</dd>
-                      <dt className="text-[var(--dim)]">Contacts</dt><dd className="mono text-right">{budgets.contacts} / 1024</dd>
-                      <dt className="text-[var(--dim)]">Object Sync</dt><dd className="mono text-right">{budgets.objectSyncs}</dd>
-                      <dt className="text-[var(--dim)]">Udon Behaviours</dt><dd className="mono text-right">{budgets.udonBehaviours}</dd>
-                      <dt className="text-[var(--dim)]">Canvas UI</dt><dd className="mono text-right">{budgets.canvases}</dd>
-                      <dt className="text-[var(--dim)]">Éléments UI</dt><dd className="mono text-right">{budgets.uiElements}</dd>
-                      <dt className="text-[var(--dim)]">Particules max</dt><dd className="mono text-right">{budgets.particles.toLocaleString("fr-FR")}</dd>
-                      <dt className="text-[var(--dim)]">Rang PC (est.)</dt><dd className="text-right font-semibold">{budgets.rankPC}</dd>
-                      <dt className="text-[var(--dim)]">Rang Quest (est.)</dt><dd className="text-right font-semibold">{budgets.rankQuest}</dd>
-                    </dl>
-                    <p className="text-[11px] text-[var(--dim)] mt-2">
-                      Quest est très strict : vise ≤ 250k triangles, ≤ 30 matériaux, lumières baked.
-                      Le rang réel est calculé par le SDK au build.
-                    </p>
-                  </div>
-                </div>
-              );
-            })()}
-
-            {bottomTab === "scripts" && (() => {
-              const scripts = scene.scripts ?? [];
-              const current = scripts.find((sc) => sc.id === selectedScriptId) ?? scripts[0] ?? null;
-              const compiled = current ? compileScript(current) : null;
-              const attached = current ? scene.objects.filter((o) => o.scriptId === current.id) : [];
-              return (
-                <div className="relative flex flex-1 min-h-0">
-                  <div
-                    className="flex-none border-r border-[var(--border)] flex flex-col min-h-0"
-                    style={{ width: `min(${effectiveLayout.scriptListWidth}px, 55%)` }}
-                  >
-                    <div className="flex gap-1 p-1.5 border-b border-[var(--border)]">
-                      <button type="button" className="btn flex-1 justify-center !px-1 text-[11px]" onClick={() => createScript("typescript")}>
-                        <Plus size={12} /> TypeScript
-                      </button>
-                      <button type="button" className="btn flex-1 justify-center !px-1 text-[11px]" onClick={() => createScript("udonsharp")}>
-                        <Plus size={12} /> Udon#
-                      </button>
-                    </div>
-                    <div className="px-1.5 pb-1.5 border-b border-[var(--border)]">
-                      <button
-                        type="button"
-                        className="btn btn-accent w-full justify-center text-[11.5px]"
-                        onClick={() => openVsCode()}
-                        title={standalone
-                          ? "Ouvre le clone de VS Code (Monaco) dans un nouvel onglet, avec tous les scripts du projet courant dans Assets/Scripts. Les modifications reviennent automatiquement ici."
-                          : "Disponible sur le serveur auto-hébergé (production), où le clone VS Code est servi sur /vscode, même origine. Clique pour l'explication."}
-                      >
-                        <SquareCode size={13} /> Ouvrir dans VSCode
-                      </button>
-                    </div>
-                    <div className="flex-1 overflow-y-auto py-1">
-                      {scripts.map((sc) => {
-                        const ok = compileScript(sc).ok;
-                        return (
-                          <button
-                            key={sc.id}
-                            type="button"
-                            aria-label={`Script ${sc.name}`}
-                            className={`hier-row w-full ${current?.id === sc.id ? "selected" : ""}`}
-                            onClick={() => { setSelectedScriptId(sc.id); setShowCompiled(false); }}
-                          >
-                            <File size={13} className={sc.language === "typescript" ? "text-sky-300 flex-none" : "text-violet-300 flex-none"} />
-                            <span className="truncate flex-1 text-left mono text-[12px]">{sc.name}.{sc.language === "typescript" ? "ts" : "cs"}</span>
-                            {!ok && <span className="text-red-400 text-[11px] flex-none" title="Erreurs de compilation">✕</span>}
-                          </button>
-                        );
-                      })}
-                      {scripts.length === 0 && (
-                        <p className="px-2.5 py-2 text-[11.5px] text-[var(--dim)]">
-                          Aucun script. Crée un script TypeScript (converti en Udon# à l'export)
-                          ou Udon# direct (exporté tel quel), puis attache-le à un objet.
-                        </p>
-                      )}
-                    </div>
-                    <p className="px-2.5 py-1.5 text-[10.5px] text-[var(--dim)] border-t border-[var(--border)]">
-                      .ts → .cs UdonSharp à l'export · .cs tel quel.
-                      Compilation Udon finale dans Unity.
-                    </p>
-                  </div>
-                  <LayoutSeparator
-                    label="Redimensionner la liste des scripts"
-                    orientation="vertical"
-                    direction={1}
-                    value={effectiveLayout.scriptListWidth}
-                    min={EDITOR_LAYOUT_LIMITS.scriptListWidth.min}
-                    max={layoutMax("scriptListWidth")}
-                    onResize={(v) => setLayoutSize("scriptListWidth", v)}
-                    onCommit={commitLayout}
-                    onReset={() => resetLayoutSize("scriptListWidth")}
-                    style={{ left: `calc(min(${effectiveLayout.scriptListWidth}px, 55%) - 4px)`, top: 0, bottom: 0 }}
-                  />
-                  {current && compiled ? (
-                    <div className="flex-1 flex flex-col min-w-0 min-h-0">
-                      <div className="flex flex-wrap items-center gap-1.5 px-2 py-1.5 border-b border-[var(--border)]">
-                        <input
-                          aria-label="Nom du script"
-                          className="field mono w-44"
-                          defaultValue={current.name}
-                          key={current.id}
-                          onBlur={(e) => { if (e.target.value.trim() && e.target.value.trim() !== current.name) renameScript(current.id, e.target.value); }}
-                          onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); }}
-                        />
-                        <span className="text-[11px] px-1.5 py-0.5 rounded bg-[var(--header)] text-[var(--dim)]">
-                          {current.language === "typescript" ? "TypeScript → Udon#" : "Udon# direct"}
-                        </span>
-                        <label className="flex items-center gap-1 text-[11.5px] text-[var(--dim)]">
-                          Attacher à
-                          <select
-                            aria-label="Attacher le script à un objet"
-                            className="field max-w-[170px]"
-                            value={selected?.scriptId === current.id ? selected.id : ""}
-                            onChange={(e) => { if (e.target.value) { attachScript(e.target.value, current.id); setSelectedId(e.target.value); } }}
-                          >
-                            <option value="">{attached.length ? `Attaché : ${attached.map((o) => o.name).join(", ")}` : "(aucun objet)"}</option>
-                            {scene.objects.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
-                          </select>
-                        </label>
-                        {attached.length > 0 && (
-                          <button type="button" className="btn !py-0.5 !px-2 text-[11px]" onClick={() => attached.forEach((o) => attachScript(o.id, null))}>
-                            Détacher
-                          </button>
-                        )}
-                        <span className="flex-1" />
-                        <button type="button" className={`btn !py-0.5 !px-2 text-[11px] ${showCompiled ? "btn-accent" : ""}`} onClick={() => setShowCompiled(!showCompiled)}>
-                          {current.language === "typescript" ? "Voir le C# généré" : "Validation"}
-                        </button>
-                        <button
-                          type="button"
-                          className="btn !py-0.5 !px-2 text-[11px] text-red-300"
-                          aria-label={`Supprimer le script ${current.name}`}
-                          onClick={() => deleteScript(current.id)}
-                        >
-                          <Trash2 size={12} /> Supprimer
-                        </button>
-                      </div>
-                      {compiled.issues.length > 0 && (
-                        <ul className="px-2 py-1 space-y-0.5 border-b border-[var(--border)] max-h-[86px] overflow-y-auto">
-                          {compiled.issues.map((issue, i) => (
-                            <li key={i} className={`text-[11.5px] px-2 py-0.5 rounded ${issue.level === "error" ? "bg-red-950/50 text-red-200" : "bg-amber-950/40 text-amber-100"}`}>
-                              {issue.level === "error" ? "✕ " : "⚠ "}{issue.line ? `Ligne ${issue.line} : ` : ""}{issue.message}
-                            </li>
-                          ))}
-                        </ul>
-                      )}
-                      {showCompiled ? (
-                        <pre
-                          className="script-editor-text flex-1 overflow-auto bg-[#1c1f24] p-3 select-text whitespace-pre"
-                          aria-label="C# généré"
-                          data-syntax-highlight="udonsharp"
-                        >
-                          {compiled.csharp
-                            ? <HighlightedCode source={compiled.csharp} language="udonsharp" />
-                            : "Aucun C# généré : corrige les erreurs ci-dessus (jamais de C# silencieusement faux)."}
-                        </pre>
-                      ) : (
-                        <ScriptEditor
-                          key={current.id}
-                          value={current.source}
-                          language={current.language}
-                          ariaLabel={`Source du script ${current.name}`}
-                          errorLines={new Set(compiled.issues.filter((issue) => issue.line > 0).map((issue) => issue.line))}
-                          onChange={(next) => updateScriptSource(current.id, next)}
-                        />
-                      )}
-                    </div>
-                  ) : (
-                    <div className="flex-1 flex items-center justify-center p-4 text-center text-[12.5px] text-[var(--dim)]">
-                      Crée un script TypeScript ou Udon# direct pour commencer — un template
-                      Interact (changement d'état au clic en VRChat) est fourni pour chaque langage.
-                    </div>
-                  )}
-                </div>
-              );
-            })()}
-
-            {bottomTab === "room" && (
-              <div className="flex-1 overflow-y-auto p-3">
-                {!roomCode ? (
-                  <div className="flex flex-wrap items-end gap-3">
-                    <label className="flex flex-col gap-1 text-xs text-[var(--dim)]">
-                      Pseudo
-                      <input {...FIELDS.savePreferences.pseudo} aria-label="Pseudo" className="field w-44" value={pseudo} onChange={(e) => setPseudo(e.target.value)} placeholder="Ton pseudo" />
-                    </label>
-                    <button type="button" className="btn btn-accent" disabled={joining} onClick={() => void enterRoom("create")}>
-                      <Users size={14} /> Créer une room
-                    </button>
-                    {entered && <div className="w-full max-w-[560px]">{createRoomChoice}</div>}
-                    <label className="flex flex-col gap-1 text-xs text-[var(--dim)]">
-                      Code de la room
-                      <input aria-label="Code de la room" className="field mono w-44 uppercase" value={joinCode} onChange={(e) => setJoinCode(e.target.value.toUpperCase())} placeholder="MAP-XXXX-XXXX" />
-                    </label>
-                    <button type="button" className="btn" disabled={joining || !joinCode.trim()} onClick={() => void enterRoom("join")}>
-                      Rejoindre
-                    </button>
-                    <button type="button" className="btn" onClick={reopenWelcome}>
-                      Popup de démarrage
-                    </button>
-                    <p className="text-[11px] text-[var(--dim)] w-full">
-                      1 projet par room : créer une room lui donne son propre projet (copie de ton solo ou nouveau,
-                      au choix ci-dessus), rejoindre charge le projet de cette room. Ton projet solo « {scene.name} »
-                      n'est jamais écrasé : il est restauré tel quel quand tu quittes la room.
-                      Rooms protégées par code, mesh P2P WebRTC (max ~8 joueurs), vocal client-à-client.
-                      Signalisation {relayUrl.trim()
-                        ? "via ton relais WebSocket public"
-                        : standalone
-                          ? "via le relais /relay de ce serveur (front + back, un seul port)"
-                          : "intégrée via le serveur de l'espace"}.
-                    </p>
-                  </div>
-                ) : (
-                  <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-[12.5px]">
-                    <span className="flex items-center gap-2">
-                      Code : <strong className="mono text-green-400">{roomCode}</strong>
-                      <button
-                        type="button"
-                        className="btn !py-0.5 !px-2"
-                        onClick={() => { void navigator.clipboard?.writeText(roomCode).catch(() => undefined); setNotice("Code copié : " + roomCode); }}
-                      >
-                        <Copy size={12} /> Copier
-                      </button>
-                    </span>
-                    <span>Signalisation : {signalingMode === "relais" ? "relais WebSocket public" : "intégrée (serveur de l'espace)"}</span>
-                    <span>Joueurs : {players.length}/8</span>
-                    <button type="button" className="btn" onClick={() => void toggleMic()}>
-                      {micOn ? <Mic size={13} /> : <MicOff size={13} />} {micOn ? "Micro actif" : "Activer le micro"}
-                    </button>
-                    <button type="button" className="btn" onClick={() => setSettingsOpen(true)}>
-                      <Settings size={13} /> Relais / TURN
-                    </button>
-                    <button type="button" className="btn" onClick={() => void leaveRoom()}>Quitter la room (restaurer mon projet solo)</button>
-                    <span className="w-full text-[11.5px] text-[var(--dim)]">
-                      Projet de cette room : <strong className="text-[var(--text)]">« {scene.name} »</strong> — scène, scripts,
-                      Blueprint ID et prefabs propres à la room {roomCode}, sauvegardés côté serveur.
-                      Ton projet solo est mis de côté intact : quitter la room le restaure tel quel,
-                      et revenir dans cette room avec son code retrouvera ce projet-ci.
-                    </span>
-                    <span className="w-full flex flex-wrap gap-1.5">
-                      {players.map((p) => (
-                        <span key={p.id} className="flex items-center gap-1.5 bg-[var(--header)] px-2 py-1 rounded-full text-[11.5px]">
-                          <span className="w-2 h-2 rounded-full" style={{ background: p.color }} />
-                          {p.pseudo}{networkRef.current?.peerId === p.id ? " (toi)" : ""}
-                          {p.mic ? <Mic size={11} className="text-green-400" /> : <MicOff size={11} className="text-zinc-500" />}
-                          {voicePeers.has(p.id) ? <span className="text-green-400">vocal P2P</span> : <span className="text-zinc-500">vocal —</span>}
-                        </span>
-                      ))}
-                    </span>
-                  </div>
-                )}
-              </div>
-            )}
-          </section>
         )}
       </div>
 
@@ -4662,6 +4975,14 @@ export function App() {
       )}
 
       {/* Aide */}
+      {aiEnabled && aiPanelOpen && (
+        <AiPanel
+          tools={webMcpTools.map((t) => wrapTool(t, () => setEntered(true)))}
+          sceneSummary={`${scene.name} (${roomCode ? `room ${roomCode}` : "solo"}), ${scene.objects.length} GameObjects : ${scene.objects.slice(0, 40).map((o) => `${o.name} [${o.kind}]`).join(", ")}${scene.objects.length > 40 ? ", …" : ""}. Sélection : ${selected ? selected.name : "aucune"}. Scripts : ${(scene.scripts ?? []).map((sc) => sc.name).join(", ") || "aucun"}.`}
+          onClose={() => setAiPanelOpen(false)}
+        />
+      )}
+
       {helpOpen && (
         <div className="fixed inset-0 z-[70] bg-black/55 flex items-center justify-center p-4" role="dialog" aria-label="Aide">
           <div className="bg-[var(--surface)] border border-[var(--border)] rounded-md shadow-2xl w-full max-w-[560px] p-5 max-h-[90dvh] overflow-y-auto text-[13px]">
@@ -4697,6 +5018,9 @@ export function App() {
                 ["Glisser un bord de zone", "Redimensionner Hierarchy, Inspector, panneau du bas, arbre Project ou liste Scripts (souris ou tactile)"],
                 ["Double-clic sur un bord", "Réinitialiser la taille de cette zone ; Window > Réinitialiser la disposition (locale) pour tout remettre par défaut"],
                 ["Bord focalisé + flèches", "Redimensionner au clavier (Maj = pas plus grand, Origine = taille par défaut)"],
+                ["Glisser un onglet", "Déplacer Hierarchy/Scene/Game/Inspector/Project/Console/VRChat SDK/Room/Scripts dans une autre zone (gauche/centre/droite/bas) ou réordonner dans la zone — souris ou tactile"],
+                ["Onglet focalisé + Alt+flèches", "Alt+←/→ réordonner dans la zone, Alt+↑/↓ déplacer vers la zone précédente/suivante"],
+                ["Menu IA", "Activer/désactiver l'agent IA (état local à ton navigateur ; désactivé = aucun appel) : IA locale de Chrome en priorité, sinon Gemini via le serveur, actions sur l'éditeur avec confirmation pour les actions sensibles"],
               ].map(([k, v]) => (
                 <div key={k} className="contents">
                   <span className="mono text-[var(--cyan)]">{k}</span>
@@ -4705,11 +5029,12 @@ export function App() {
               ))}
             </div>
             <p className="text-[var(--dim)] mt-3">
-              Les tailles des zones sont <strong className="text-[var(--text)]">strictement locales</strong> :
-              elles sont conservées dans ce navigateur uniquement et retrouvées au rechargement.
-              En room, redimensionner ton Hierarchy, ton Inspector ou ton panneau du bas ne change
-              jamais l'écran des autres créateurs — la disposition ne fait partie ni du projet de la
-              room ni de la synchronisation multi. Sur mobile, glisse le bord supérieur du panneau ouvert.
+              Tailles des zones et docking des onglets sont <strong className="text-[var(--text)]">strictement locaux</strong> :
+              conservés dans ce navigateur uniquement et retrouvés au rechargement.
+              En room, redimensionner ou déplacer tes onglets ne change jamais l'écran des autres
+              créateurs — la disposition ne fait partie ni du projet de la room ni de la
+              synchronisation multi. Window &gt; Réinitialiser la disposition (locale) remet tout
+              par défaut. Sur mobile, glisse le bord supérieur du panneau ouvert.
             </p>
             <h3 className="font-semibold mt-4">Contrôles VR (manettes Quest)</h3>
             <div className="grid grid-cols-[150px_1fr] gap-y-1.5 mt-2">
@@ -4755,7 +5080,7 @@ export function App() {
               <li>TypeScript supporté (sous-ensemble honnête) : une classe exportée, champs publics typés (number/int/float, string, boolean, Vector3, GameObject, Transform, AudioSource, Color…), méthodes Start/Update/Interact et méthodes propres, if/else, for/while, opérateurs, appels courants (Debug.Log, transform.position, gameObject.SetActive, Networking.LocalPlayer). Toute construction hors sous-ensemble (imports, async, fonctions fléchées, map/filter…) est signalée en français avec le numéro de ligne, jamais convertie en C# faux en silence.</li>
               <li>Udon# direct : validation de base seulement (classe : UdonSharpBehaviour, using attendus, accolades) — le navigateur ne compile pas le C#. La compilation Udon finale reste validée dans Unity avec le SDK Worlds, pour les deux langages.</li>
               <li>Quand choisir : TypeScript pour écrire vite avec les types de l'éditeur ; Udon# direct pour tout ce que le sous-ensemble ne couvre pas (API SDK avancées, attributs UdonSynced fins…).</li>
-              <li>Coloration syntaxique TypeScript et Udon# dans l'éditeur de scripts (mots-clés, types, méthodes, chaînes, commentaires, @UdonSynced / [UdonSynced]), et bouton <strong>Ouvrir dans VSCode</strong> (onglet Scripts, menu Window) : sur le serveur auto-hébergé, le clone de VS Code (Monaco) s'ouvre dans un nouvel onglet avec tous les scripts du projet courant dans Assets/Scripts, et les modifications reviennent automatiquement ici. Le clone embarque les déclarations de types TypeScript des APIs Udon# / Unity / VRChat (UdonSharpBehaviour, int, GameObject, Color, Debug, Networking, VRCPlayerApi, DataList…) : aucun soulignement rouge sur les identifiants légitimes, autocomplétion incluse, et une vraie erreur reste soulignée. Dans l'espace Muse hébergé, le bouton explique la limite au lieu d'ouvrir un lien mort.</li>
+              <li>Coloration syntaxique TypeScript et Udon# dans l'éditeur de scripts (mots-clés, types, méthodes, chaînes, commentaires, @UdonSynced / [UdonSynced]), et bouton <strong>Ouvrir dans VSCode</strong> (onglet Scripts, menu Window) : sur le serveur auto-hébergé, le clone de VS Code (Monaco) s'ouvre dans un nouvel onglet avec tous les scripts du projet courant dans Assets/Scripts, et les modifications reviennent automatiquement ici. Le clone embarque les déclarations de types TypeScript des APIs Udon# / Unity / VRChat (UdonSharpBehaviour, int, GameObject, Color, Debug, Networking, VRCPlayerApi, DataList…) : aucun soulignement rouge sur les identifiants légitimes, autocomplétion incluse, et une vraie erreur reste soulignée. Dans l'espace Muse hébergé, le bouton explique la limite au lieu d'ouvrir un lien mort. Le clone s'affiche sans frame (pleine surface de l'onglet) et ses boutons de fenêtre sont fonctionnels : — le réduit dans une barre des tâches en bas de la page (restauration par clic sur son icône, état conservé), □ bascule quasi plein écran / restauré, ✕ ferme la fenêtre (message clair si le navigateur refuse car l'onglet a été ouvert manuellement).</li>
             </ul>
             <h3 className="font-semibold mt-4">Limites honnêtes</h3>
             <ul className="list-disc pl-5 text-[var(--dim)] space-y-1 mt-1">

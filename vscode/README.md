@@ -24,6 +24,33 @@ Transfert sans URL en clair : ni les scripts ni le code de room ne passent
 par l'URL. La session vit dans le `localStorage` de la même origine
 (clé `unity-vrc-webxr:vscode-sessions`), référencée par l'id opaque.
 
+## Fenêtre sans frame et boutons — □ ✕
+
+Le clone s'affiche **sans frame** : pleine surface de l'onglet, sans
+fausse bordure ni cadre de fenêtre autour ; sa seule chrome est sa barre
+de titre, dont les 3 boutons ont le comportement normal, dans les
+limites d'une page web :
+
+- **✕** ferme la fenêtre (`window.close()`) — possible quand l'onglet a
+  été ouvert par le bouton « Ouvrir dans VSCode » ; si l'onglet a été
+  ouvert manuellement, le navigateur refuse et le clone affiche un
+  message clair (fermer l'onglet manuellement, Ctrl+W) au lieu d'un
+  bouton mort. Les scripts sont renvoyés à l'éditeur avant fermeture.
+- **—** (trait horizontal) réduit le clone dans une **barre des tâches
+  affichée en bas de la page** : une page web ne peut pas se minimiser
+  dans la barre des tâches du système, la minimisation est donc simulée
+  proprement dans la page. État, onglets et scripts sont conservés ;
+  cliquer l'icône du clone dans la barre des tâches le restaure à
+  l'identique (un état agrandi est retrouvé).
+- **□** bascule agrandi (quasi plein écran) / restauré :
+  `requestFullscreen`/`exitFullscreen` quand le navigateur l'autorise
+  (Échap en sort, géré par le navigateur), sinon maximisation CSS
+  pleine surface avec message. L'icône reflète l'état (carré ⇄
+  restaurer) ; double-clic sur la barre de titre = même bascule.
+
+Test : `client/test-vscode-window.ts` (statique) + clics réels des 3
+boutons vérifiés dans un navigateur contre le clone standalone.
+
 ## Déclarations de types Udon# (`udon.d.ts`)
 
 `udon.d.ts` (à côté de ce README) contient les déclarations de types

@@ -8,6 +8,8 @@
 //   client/dist/                 le front buildé
 //   server/standalone.mjs        front + back, un seul port
 //   server/docs.mjs              rendu de la documentation utilisateur /docs
+//   server/ai-proxy.mjs          proxy Gemini streaming de l'agent IA
+//                                (clé GEMINI_API_KEY côté serveur, .env)
 //   docs/utilisateur/            documentation utilisateur publique (/docs)
 //   vscode/index.html            clone de VS Code (Monaco), servi sur
 //                                /vscode par le standalone ; son README
@@ -58,6 +60,7 @@ const requiredFiles = [
   'client/dist/index.html',
   'server/standalone.mjs',
   'server/docs.mjs',
+  'server/ai-proxy.mjs',
   'docs/utilisateur/index.md',
   'vscode/index.html',
   'vscode/udon.d.ts',
@@ -96,6 +99,7 @@ const copy = (from, to) => {
 copy('client/dist', 'client/dist');
 copy('server/standalone.mjs', 'server/standalone.mjs');
 copy('server/docs.mjs', 'server/docs.mjs');
+copy('server/ai-proxy.mjs', 'server/ai-proxy.mjs');
 // Documentation utilisateur publique uniquement (servie sur /docs).
 // docs/specs et docs/adr ne sont volontairement PAS copiés.
 copy('docs/utilisateur', 'docs/utilisateur');

@@ -20,6 +20,15 @@ Comme dans Unity, les zones se redimensionnent en **glissant leur bord** à la s
 
 La disposition est **strictement locale** : tes tailles sont conservées dans ton navigateur uniquement et retrouvées au rechargement. Elles ne font partie ni de ton projet solo, ni du projet d'une room, et ne sont **jamais synchronisées** avec les autres créateurs : en multi, redimensionner tes panneaux ne change jamais l'écran des autres participants, et chacun garde sa propre disposition.
 
+## Onglets déplaçables de zone en zone (docking)
+
+Comme dans Unity, **tous les onglets se déplacent en drag & drop** : Hierarchy, Scene, Game, Inspector, Project, Console, VRChat SDK, Room & Vocal, Scripts. Glisse un onglet (souris ou tactile, sans molette ni clic milieu) sur une autre zone — gauche, centre, droite ou bas — : un indicateur orange montre où il s'insérera, et tu peux aussi **réordonner** les onglets dans une même zone. Une zone dont tu retires tous les onglets se replie proprement ; pendant un glisser, elle réapparaît en bande « Déposer ici » pour pouvoir y redéposer un onglet.
+
+- **Clavier** : focalise un onglet, puis **Alt+←/→** pour le réordonner dans sa zone, **Alt+↑/↓** pour le déplacer vers la zone précédente/suivante.
+- **Scene et Game** partagent la même vue 3D : si tu les sépares dans deux zones, le canvas s'affiche dans le dernier des deux activé, l'autre propose un bouton pour y ramener la vue.
+- **Window > Réinitialiser la disposition (locale)** remet tailles **et** onglets à la disposition Unity par défaut.
+- Même règle que les tailles : le docking est **strictement local** à ton navigateur, retrouvé au rechargement, jamais synchronisé avec les autres créateurs d'une room.
+
 ## Les menus
 
 ### File
@@ -53,7 +62,7 @@ Ajouter des composants à l'objet sélectionné : **Physics** (Box / Sphere / Ca
 
 ### Window
 
-Afficher / masquer Hierarchy, Inspector, Project / Console ; **Réinitialiser la disposition (locale)** (tailles des zones remises par défaut, dans ton navigateur uniquement) ; ouvrir VRChat SDK (Control Panel), Room & Vocal, Console ; **Entrer en VR (WebXR)**.
+Afficher / masquer Hierarchy, Inspector, Project / Console ; **Réinitialiser la disposition (locale)** (tailles des zones et docking des onglets remis par défaut, dans ton navigateur uniquement) ; ouvrir VRChat SDK (Control Panel), Room & Vocal, Console ; **Entrer en VR (WebXR)**.
 
 ### Help
 

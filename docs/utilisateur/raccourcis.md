@@ -26,8 +26,11 @@ Les raccourcis suivent ceux d'Unity. Ils sont inactifs pendant que tu écris dan
 | **Bord focalisé + flèches** | Ajuster la taille au clavier (Maj = pas plus grand) |
 | **Bord focalisé + PageUp/PageDown** | Grand pas |
 | **Bord focalisé + Origine** | Taille par défaut de la zone |
+| **Glisser un onglet** (souris/tactile) | Déplacer l'onglet dans une autre zone (gauche/centre/droite/bas) ou le réordonner dans sa zone |
+| **Onglet focalisé + Alt+←/→** | Réordonner l'onglet dans sa zone |
+| **Onglet focalisé + Alt+↑/↓** | Déplacer l'onglet vers la zone précédente/suivante |
 
-Les tailles sont strictement locales à ton navigateur : jamais synchronisées avec les autres créateurs d'une room. **Window > Réinitialiser la disposition (locale)** remet toutes les zones par défaut.
+Tailles et docking des onglets sont strictement locaux à ton navigateur : jamais synchronisés avec les autres créateurs d'une room. **Window > Réinitialiser la disposition (locale)** remet toutes les zones et les onglets par défaut.
 
 ## Projet
 

@@ -100,3 +100,137 @@ export function writeEditorLayout(
     // Stockage plein/bloqué : les tailles restent valables pour la session.
   }
 }
+
+// ---- Docking des onglets façon Unity (glisser-déposer de zone en zone) ----
+// Même règle que les tailles : STRICTEMENT LOCAL à ce navigateur
+// (localStorage), jamais dans le projet, les ops P2P ni le snapshot de
+// room. Chaque créateur déplace ses onglets sans affecter les autres.
+export type DockZoneId = "left" | "center" | "right" | "bottom";
+export type DockTabId =
+  | "hierarchy" | "scene" | "game" | "inspector"
+  | "project" | "console" | "vrcsdk" | "room" | "scripts";
+
+export const DOCK_ZONES: DockZoneId[] = ["left", "center", "right", "bottom"];
+export const DOCK_TABS: DockTabId[] = [
+  "hierarchy", "scene", "game", "inspector",
+  "project", "console", "vrcsdk", "room", "scripts",
+];
+export const DOCK_ZONE_LABELS: Record<DockZoneId, string> = {
+  left: "gauche", center: "centre", right: "droite", bottom: "bas",
+};
+export const DOCK_TAB_LABELS: Record<DockTabId, string> = {
+  hierarchy: "Hierarchy", scene: "Scene", game: "Game", inspector: "Inspector",
+  project: "Project", console: "Console", vrcsdk: "VRChat SDK",
+  room: "Room & Vocal", scripts: "Scripts",
+};
+
+export interface DockLayout {
+  zones: Record<DockZoneId, DockTabId[]>;
+  active: Record<DockZoneId, DockTabId | null>;
+}
+
+// Disposition Unity par défaut : Hierarchy à gauche, Scene/Game au centre,
+// Inspector à droite, Project/Console/VRChat SDK/Room/Scripts en bas.
+export const DEFAULT_DOCK_LAYOUT: DockLayout = {
+  zones: {
+    left: ["hierarchy"],
+    center: ["scene", "game"],
+    right: ["inspector"],
+    bottom: ["project", "console", "vrcsdk", "room", "scripts"],
+  },
+  active: { left: "hierarchy", center: "scene", right: "inspector", bottom: "project" },
+};
+
+export const DOCK_LAYOUT_STORAGE_KEY = "unity-vrc-editor-dock-v1";
+
+const isDockTab = (v: unknown): v is DockTabId =>
+  typeof v === "string" && (DOCK_TABS as string[]).includes(v);
+
+export function dockZoneOf(layout: DockLayout, tab: DockTabId): DockZoneId {
+  for (const zone of DOCK_ZONES) if (layout.zones[zone].includes(tab)) return zone;
+  return "center";
+}
+
+/** Répare toute disposition relue : onglets inconnus/doublons retirés,
+ *  onglets manquants remis dans leur zone Unity par défaut, onglet actif
+ *  toujours valide (ou null si la zone est vide). */
+export function normalizeDockLayout(raw: unknown): DockLayout {
+  const record = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  const rawZones = record.zones && typeof record.zones === "object"
+    ? (record.zones as Record<string, unknown>) : {};
+  const rawActive = record.active && typeof record.active === "object"
+    ? (record.active as Record<string, unknown>) : {};
+  const zones = { left: [], center: [], right: [], bottom: [] } as Record<DockZoneId, DockTabId[]>;
+  const seen = new Set<DockTabId>();
+  for (const zone of DOCK_ZONES) {
+    const list = Array.isArray(rawZones[zone]) ? rawZones[zone] : [];
+    for (const tab of list) {
+      if (isDockTab(tab) && !seen.has(tab)) { seen.add(tab); zones[zone].push(tab); }
+    }
+  }
+  for (const tab of DOCK_TABS) {
+    if (!seen.has(tab)) zones[dockZoneOf(DEFAULT_DOCK_LAYOUT, tab)].push(tab);
+  }
+  const active = {} as Record<DockZoneId, DockTabId | null>;
+  for (const zone of DOCK_ZONES) {
+    const wanted = rawActive[zone];
+    active[zone] = isDockTab(wanted) && zones[zone].includes(wanted)
+      ? wanted
+      : (zones[zone][0] ?? null);
+  }
+  return { zones, active };
+}
+
+/** Déplace un onglet vers une zone (à l'index de dépôt `targetIndex`,
+ *  exprimé dans la liste d'origine : déposer avant l'onglet à cet index,
+ *  ou en fin si index >= longueur). L'onglet déposé devient actif dans sa
+ *  zone ; la zone source active son premier onglet restant (null si vide).
+ *  Fonction pure : aucun effet de bord, testable hors navigateur. */
+export function moveDockTab(
+  layout: DockLayout,
+  tab: DockTabId,
+  targetZone: DockZoneId,
+  targetIndex?: number,
+): DockLayout {
+  const next = normalizeDockLayout(layout);
+  const sourceZone = dockZoneOf(next, tab);
+  const sourceIndex = next.zones[sourceZone].indexOf(tab);
+  next.zones[sourceZone].splice(sourceIndex, 1);
+  let index = targetIndex === undefined ? next.zones[targetZone].length : targetIndex;
+  if (sourceZone === targetZone && sourceIndex < index) index -= 1;
+  index = Math.max(0, Math.min(next.zones[targetZone].length, Math.round(index)));
+  next.zones[targetZone].splice(index, 0, tab);
+  next.active[targetZone] = tab;
+  if (sourceZone !== targetZone && !next.zones[sourceZone].includes(next.active[sourceZone] as DockTabId)) {
+    next.active[sourceZone] = next.zones[sourceZone][0] ?? null;
+  }
+  return next;
+}
+
+export function activateDockTab(layout: DockLayout, tab: DockTabId): DockLayout {
+  const next = normalizeDockLayout(layout);
+  next.active[dockZoneOf(next, tab)] = tab;
+  return next;
+}
+
+export function readDockLayout(storage: LayoutStorage | null = browserStorage()): DockLayout {
+  if (!storage) return normalizeDockLayout(DEFAULT_DOCK_LAYOUT);
+  try {
+    const raw = storage.getItem(DOCK_LAYOUT_STORAGE_KEY);
+    return raw ? normalizeDockLayout(JSON.parse(raw) as unknown) : normalizeDockLayout(DEFAULT_DOCK_LAYOUT);
+  } catch {
+    return normalizeDockLayout(DEFAULT_DOCK_LAYOUT);
+  }
+}
+
+export function writeDockLayout(
+  layout: DockLayout,
+  storage: LayoutStorage | null = browserStorage(),
+): void {
+  if (!storage) return;
+  try {
+    storage.setItem(DOCK_LAYOUT_STORAGE_KEY, JSON.stringify(normalizeDockLayout(layout)));
+  } catch {
+    // Stockage plein/bloqué : la disposition reste valable pour la session.
+  }
+}

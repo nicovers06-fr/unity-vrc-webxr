@@ -17,9 +17,10 @@ Tu peux éditer **seul**, ou **à plusieurs** dans une room protégée par un co
 7. [VR sur Quest](vr-quest.md) — entrer en VR et utiliser les deux manettes.
 8. [Exporter vers VRChat](export-vrchat.md) — validations, budgets, zip Unity, import dans Unity, Build & Test, Build & Publish.
 9. [Piloter l'éditeur avec WebMCP](webmcp.md) — les 66 outils qu'un agent peut appeler à ta place.
-10. [Raccourcis clavier et souris](raccourcis.md) — la liste complète, y compris sans molette ni clic milieu.
-11. [Auto-hébergement](auto-hebergement.md) — lancer ta propre instance (front + back, un seul port, PostgreSQL).
-12. [Dépannage](depannage.md) — les erreurs réelles et comment les résoudre.
+10. [L'agent IA intégré](ia.md) — menu IA, IA locale de Chrome en priorité, repli Gemini via le serveur.
+11. [Raccourcis clavier et souris](raccourcis.md) — la liste complète, y compris sans molette ni clic milieu.
+12. [Auto-hébergement](auto-hebergement.md) — lancer ta propre instance (front + back, un seul port, PostgreSQL).
+13. [Dépannage](depannage.md) — les erreurs réelles et comment les résoudre.
 
 ## Ce que l'éditeur sait faire, en résumé
 
@@ -31,6 +32,7 @@ Tu peux éditer **seul**, ou **à plusieurs** dans une room protégée par un co
 - **VR WebXR** : session immersive sur Quest, rayons de pointage des deux manettes, sélection à la gâchette, saisie au grip, déplacement aux sticks.
 - **Scripts** : TypeScript converti en UdonSharp à l'export, ou Udon# direct exporté tel quel, attachés aux objets via leur Udon Behaviour.
 - **WebMCP** : 66 outils structurés pour qu'un agent fasse tout ce qui se fait à la main.
+- **Agent IA intégré** (menu IA, activable/désactivable, état local) : IA locale de Chrome (LanguageModel) en priorité, repli Gemini en streaming via le serveur, actions sur l'éditeur avec confirmation pour les actions sensibles.
 - **Export Unity** : zip avec scène `.unity` en YAML texte, fichiers `.meta`, matériaux, scripts et un README d'import pas à pas.
 
 ## Limites honnêtes, dès le départ

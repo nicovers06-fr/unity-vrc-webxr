@@ -40,6 +40,7 @@ const check = (name, cond, extra = '') => {
 function startServer(extraEnv) {
   const env = { ...process.env, PORT: String(PORT), HOST: '127.0.0.1', ...extraEnv };
   if (!('DATABASE_URL' in extraEnv)) delete env.DATABASE_URL;
+  if (!('GEMINI_API_KEY' in extraEnv)) delete env.GEMINI_API_KEY;
   const srv = spawn(process.execPath, ['server/standalone.mjs'], {
     cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -240,6 +241,32 @@ try {
   const noDb = await actionRaw('createRoom', { pseudo: 'Nico', peerId: 'peer-aaaa', color: '#ff7a1a', sceneJson: '{}' });
   check('sans base : createRoom = 503 erreur claire en français',
     noDb.status === 503 && /DATABASE_URL/.test(noDb.body.error ?? ''), noDb.body.error);
+  // Agent IA sans clé : statut booléen, flux SSE d'erreur française,
+  // aucune clé dans les réponses.
+  const aiStatus = await (await fetch(`${BASE}/ai/status`)).json();
+  check('IA : /ai/status sans clé (geminiConfigured false, modèles en cascade)',
+    aiStatus.geminiConfigured === false
+    && JSON.stringify(aiStatus.models) === JSON.stringify(
+      ['gemini-4-hydrogen', 'gemini-4-helium', 'gemini-3.5-flash-lite']),
+    JSON.stringify(aiStatus));
+  check('IA : /health annonce le repli Gemini non configuré',
+    health.ai?.geminiConfigured === false);
+  const aiChat = await fetch(`${BASE}/ai/chat`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ messages: [{ role: 'user', content: 'salut' }] }),
+  });
+  const aiBody = await aiChat.text();
+  check('IA : /ai/chat sans clé = SSE erreur no_api_key en français',
+    aiChat.status === 200 && /text\/event-stream/.test(aiChat.headers.get('content-type') ?? '')
+    && aiBody.includes('no_api_key') && aiBody.includes('GEMINI_API_KEY'),
+    aiBody.slice(0, 200));
+  const aiBad = await fetch(`${BASE}/ai/chat`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ messages: 'pas une liste' }),
+  });
+  check('IA : /ai/chat messages invalides = 400', aiBad.status === 400);
   await checkRelay('MAP-TEST-0001');
   srv.kill('SIGTERM'); await wait(500);
 
