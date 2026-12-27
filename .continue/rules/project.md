@@ -7,4 +7,4 @@ instructions (produit VRChat-first, architecture, commandes, invariants,
 workflow, déploiement). Skills métier : `.agents/skills/unity-vrc-*`.
 Agents spécialistes : `.agents/agents/*.md` (chacun référence ses skills).
 MCP local (lecture/vérifications, zéro secret) : `node agents/mcp/server.mjs`.
-WebMCP navigateur : 70 outils dans l’éditeur ouvert (parité UI).
+WebMCP navigateur : 71 outils dans l’éditeur ouvert (parité UI).

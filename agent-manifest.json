@@ -7,7 +7,7 @@
     "vrchatSdkWorlds": "3.10.7"
   },
   "counters": {
-    "webmcpTools": 70,
+    "webmcpTools": 71,
     "readyToPlace": 42,
     "components": 42,
     "sdkPrefabs": 9
@@ -266,7 +266,7 @@
     "secrets": false
   },
   "webmcp": {
-    "tools": 70,
+    "tools": 71,
     "surface": "navigateur, éditeur ouvert, parité UI complète"
   },
   "docs": "https://unity-multi-vrc.nicovers06.fr/docs"

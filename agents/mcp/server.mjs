@@ -3,7 +3,7 @@
 // Unity WebXR VRChat. Zéro dépendance, zéro secret : lecture du repo
 // (projet, catalogues, documentation, specs/ADR locaux), recherche code et
 // vérifications sûres en liste blanche. Il ne pilote PAS l'éditeur ouvert
-// (c'est WebMCP, 70 outils dans la page), ne déploie rien, ne lit ni .env
+// (c'est WebMCP, 71 outils dans la page), ne déploie rien, ne lit ni .env
 // ni app.db, et refuse toute traversée de chemin.
 //
 // Déclaré dans .mcp.json (Claude), .codex/config.toml (Codex),
@@ -163,7 +163,7 @@ const TOOLS = [
       skills: listSkills().map((s) => s.name),
       specialists: listSpecialists().map((s) => ({ name: s.name, skills: s.skills })),
       surfaces: {
-        webmcp: '70 outils dans l’éditeur ouvert (parité UI) — piloter la map',
+        webmcp: '71 outils dans l’éditeur ouvert (parité UI) — piloter la map',
         mcpLocal: 'ce serveur — lire/vérifier le repo, zéro secret',
         aiIntegrated: 'menu IA : LanguageModel Chrome puis proxy Gemini serveur',
       },

@@ -113,6 +113,7 @@ import { fileURLToPath } from 'node:url';
 import { createRelay, loadDotEnv, MAX_PEERS_PER_ROOM } from './websocket-relay/relay.mjs';
 import { runPostgresMigrations } from './migrate.mjs';
 import { serveDocs, docsAvailable } from './docs.mjs';
+import { buildServiceWorker } from './pwa-sw.mjs';
 import {
   GEMINI_FIRST_CHUNK_TIMEOUT_MS, GEMINI_INTERACTIONS_URL, GEMINI_MODELS,
   createGeminiChat, validateAiMessages,
@@ -526,9 +527,13 @@ un seul port.</p></body></html>`);
   const file = path.normalize(path.join(DIST_DIR, rel));
   if (file.startsWith(DIST_DIR) && fs.existsSync(file) && fs.statSync(file).isFile()) {
     const ext = path.extname(file).toLowerCase();
+    // PWA (ADR-0026) : manifest en no-cache (le service worker, servi
+    // dynamiquement en /sw.js ci-dessus, aussi) — sinon version
+    // périmée piégée ; les assets hashés restent immuables un an.
+    const noCache = ext === '.html' || ext === '.webmanifest';
     res.writeHead(200, {
       'content-type': MIME[ext] ?? 'application/octet-stream',
-      'cache-control': ext === '.html' ? 'no-cache' : 'public, max-age=31536000, immutable',
+      'cache-control': noCache ? 'no-cache' : 'public, max-age=31536000, immutable',
     });
     return fs.createReadStream(file).pipe(res);
   }
@@ -545,6 +550,24 @@ const server = http.createServer((req, res) => {
   res.setHeader('x-content-type-options', 'nosniff');
   res.setHeader('referrer-policy', 'same-origin');
 
+  // PWA (ADR-0026) : service worker généré depuis client/dist (version
+  // + précache), servi en no-cache pour qu'une mise à jour soit toujours
+  // détectée. Aucun sw.js dans le dist (build espace hébergé : un seul
+  // bundle JS) ; l'enregistrement côté client est standalone uniquement.
+  if (pathname === '/sw.js' && req.method === 'GET') {
+    const sw = buildServiceWorker(DIST_DIR);
+    if (!sw) {
+      res.writeHead(503, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-cache' });
+      return res.end('Service worker indisponible : front non buildé (bun run build:client).');
+    }
+    res.writeHead(200, {
+      'content-type': 'text/javascript; charset=utf-8',
+      'cache-control': 'no-cache',
+      'service-worker-allowed': '/',
+    });
+    return res.end(sw);
+  }
+
   if (pathname === '/health' && req.method === 'GET') {
     res.writeHead(200, { 'content-type': 'application/json' });
     return res.end(JSON.stringify({
@@ -554,7 +577,7 @@ const server = http.createServer((req, res) => {
       agents: {
         llms: fs.existsSync(path.join(DIST_DIR, 'llms.txt')),
         manifest: fs.existsSync(path.join(DIST_DIR, 'agent-manifest.json')),
-        webmcpTools: 70, mcpLocal: 'node agents/mcp/server.mjs (repo, stdio)',
+        webmcpTools: 71, mcpLocal: 'node agents/mcp/server.mjs (repo, stdio)',
       },
       vscode: fs.existsSync(VSCODE_INDEX),
       ai: {

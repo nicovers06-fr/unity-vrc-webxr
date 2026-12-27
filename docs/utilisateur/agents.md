@@ -6,7 +6,7 @@ Quatre surfaces complémentaires, chacune à sa place :
 
 | Surface | Pour quoi | Où |
 | --- | --- | --- |
-| **WebMCP navigateur** | Piloter l'éditeur **ouvert** : 70 outils, tout ce qui se fait à la main | Dans la page (voir [WebMCP](webmcp.md)) |
+| **WebMCP navigateur** | Piloter l'éditeur **ouvert** : 71 outils, tout ce qui se fait à la main | Dans la page (voir [WebMCP](webmcp.md)) |
 | **MCP local** | Lire le repo, catalogues, documentation, lancer des vérifications sûres | `node agents/mcp/server.mjs` (stdio, zéro secret) |
 | **Agent IA intégré** | Discuter et agir dans l'éditeur, avec confirmation | Menu IA (voir [L'agent IA intégré](ia.md)) |
 | **`llms.txt` / manifeste** | Découverte par les agents web | `/llms.txt`, `/agent-manifest.json` |
@@ -66,7 +66,7 @@ OpenCode (`opencode.json`, `.opencode/agent/`), Zed (`.rules`).
 
 `node agents/mcp/server.mjs` parle MCP en stdio, sans dépendance et sans
 secret. Outils : vue d'ensemble du projet, compteurs réels du code
-(70 outils WebMCP, 42 prêts à poser, 42 composants, 9 prefabs SDK), liste
+(71 outils WebMCP, 42 prêts à poser, 42 composants, 9 prefabs SDK), liste
 des outils WebMCP, skills et spécialistes, documentation, lecture de
 fichiers du repo (périmètre fermé : `.env` et bases locales refusés),
 recherche code, checklists de changement par type, et vérifications sûres

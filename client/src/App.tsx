@@ -65,6 +65,7 @@ import {
 import { readAiEnabled, writeAiEnabled } from "./aiAgent";
 import { PHONE_SPECTATOR_MESSAGE, phoneWebMcpBlocked, usePhoneMode } from "./phoneMode";
 import { buildCurrentRoomLink, parseRoomLink, withRoomParam } from "./roomLink";
+import { launchFileKind, titlebarInsets, usePwa } from "./pwa";
 
 type LogType = "log" | "warning" | "error";
 interface LogEntry { id: number; type: LogType; text: string; time: string }
@@ -2508,6 +2509,71 @@ export function App() {
     }
   }, [standalone, roomCode, scene.name, isOwner, applyVsCodeSession]);
 
+  // ---- PWA installable + frame custom (pwa.ts, ADR-0026) ----
+  // Installation et service worker : production auto-hébergée
+  // (standalone) uniquement. Dans l'espace Muse hébergé, le menu Help
+  // explique d'installer depuis la production (message clair, lien
+  // vivant) au lieu d'une invite qui ne viendrait jamais. Frame custom
+  // quand Window Controls Overlay est actif : la barre de menus devient
+  // la barre de titre (drag/no-drag, boutons système de l'OS conservés).
+  const [pwaUpdateDismissed, setPwaUpdateDismissed] = useState(false);
+  const onPwaLaunchFiles = useCallback((files: File[]) => {
+    for (const file of files) {
+      const kind = launchFileKind(file.name);
+      if (phoneRef.current) {
+        setNotice(`Fichier « ${file.name} » reçu par l'application installée, mais le téléphone est spectateur : ouvre-le sur tablette ou PC pour éditer.`);
+        log(`Ouverture OS refusée en mode téléphone spectateur : ${file.name}`, "warning");
+      } else if (kind === "zip") {
+        void openProjectZipFile(file);
+      } else if (kind === "scene") {
+        void importFile(file);
+      } else {
+        setNotice(`Fichier « ${file.name} » non pris en charge : l'application ouvre les projets .zip et les scènes .unity / .json.`);
+      }
+    }
+  }, [importFile, log, openProjectZipFile]);
+  const pwa = usePwa({ standalone, onLaunchFiles: onPwaLaunchFiles, log });
+  const pwaRef = useRef(pwa);
+  pwaRef.current = pwa;
+  // Titre de fenêtre : projet + room, visible dans la frame custom comme
+  // dans l'onglet du navigateur et la barre des tâches.
+  useEffect(() => {
+    document.title = `${scene.name}${roomCode ? ` · Room ${roomCode}` : ""} — Éditeur de map Unity WebXR VRChat`;
+  }, [scene.name, roomCode]);
+  const installApp = useCallback(async (): Promise<{
+    outcome: "accepted" | "dismissed" | "unavailable" | "already-installed" | "production";
+    message: string;
+  }> => {
+    const state = pwaRef.current.state;
+    if (state.installed) {
+      const message = "Application déjà installée : tu es dans sa fenêtre. Sur Chrome/Edge bureau, la barre de menus sert de barre de titre (frame custom) ; les boutons minimiser/agrandir/fermer restent ceux du système, dans le coin.";
+      setNotice(message);
+      return { outcome: "already-installed", message };
+    }
+    if (!standaloneRef.current) {
+      const url = "https://unity-multi-vrc.nicovers06.fr/";
+      const win = window.open(url, "_blank", "noopener");
+      const message = win
+        ? `L'installation se fait depuis la production auto-hébergée (${url}), pas depuis l'espace Muse intégré : je viens de l'ouvrir dans un nouvel onglet, puis Help > Installer l'application là-bas (ou l'icône d'installation du navigateur).`
+        : `L'installation se fait depuis la production auto-hébergée : ouvre ${url} puis Help > Installer l'application (l'onglet a été bloqué par le navigateur).`;
+      setNotice(message);
+      log(message);
+      return { outcome: "production", message };
+    }
+    const outcome = await pwaRef.current.promptInstall();
+    if (outcome === "unavailable") {
+      const message = "Installation en un clic indisponible dans ce navigateur (Firefox/Safari, ou déjà proposée/refusée) : utilise le menu du navigateur (« Installer l'application » / « Ajouter à l'écran d'accueil »), ou suis le pas à pas Help > Documentation > Installer l'application (PWA). La fenêtre reste classique sans frame custom sur ces navigateurs.";
+      setNotice(message);
+      log(message, "warning");
+      return { outcome, message };
+    }
+    const message = outcome === "accepted"
+      ? "Installation acceptée : l'application s'ouvrira dans sa propre fenêtre, avec frame custom sur Chrome/Edge bureau."
+      : "Installation refusée pour l'instant : tu pourras réessayer depuis Help > Installer l'application.";
+    setNotice(message);
+    return { outcome, message };
+  }, [log]);
+
   // ---- Outils WebMCP : tout ce qui se fait à la main, en outils structurés ----
   // Chaque outil appelle les mêmes fonctions que l'UI (menus, Hierarchy,
   // Inspector, Play, rooms, prefabs, export) : undo, diffusion multi,
@@ -2539,6 +2605,9 @@ export function App() {
     setCenterTab, setBottomTab, setShowHierarchy, setShowInspector, setShowBottom,
     setProjectFolder, setHierSearch, setLogs, setHelpOpen, setSettingsOpen,
     setVrHelpOpen, openNewProject, openDocumentation, openVsCode, reopenWelcome, log,
+    pwaState: pwa.state, installApp,
+    applyPwaUpdate: () => pwaRef.current.applyUpdate(),
+    checkPwaUpdate: () => pwaRef.current.checkForUpdate(),
     editor: () => editorRef.current,
     selfPeerId: () => networkRef.current?.peerId ?? null,
   };
@@ -2712,8 +2781,12 @@ export function App() {
         // Surfaces agent (agentification tous orchestrateurs) : WebMCP
         // pilote cet éditeur ouvert ; le MCP local du repo lit/vérifie le
         // code ; llms.txt/manifeste sont servis par le standalone.
+        // PWA (ADR-0026) : installée ou non, frame custom overlay,
+        // installation proposable, mise à jour en attente, service
+        // worker (standalone uniquement, jamais dans l'espace Muse).
+        pwa: { ...a.pwaState, standalone: a.standalone },
         agents: {
-          webmcpTools: 70,
+          webmcpTools: 71,
           orchestrators: ["Claude Code", "Codex", "OpenClaw", "Copilot", "Cursor", "Gemini", "Windsurf", "Cline", "Continue", "Aider", "OpenCode", "Zed"],
           skills: 9, specialists: 6,
           mcpLocal: "node agents/mcp/server.mjs",
@@ -4069,6 +4142,29 @@ export function App() {
         annotations: { consequential: true },
         execute: () => toolOk(A().openVsCode()),
       },
+      {
+        name: "application_pwa",
+        description: "PWA installable et frame custom, comme le menu Help : action=status (défaut) renvoie l'état (installée, displayMode, frame custom Window Controls Overlay active, installation proposable en un clic, mise à jour en attente, service worker enregistré) ; action=install déclenche l'invite d'installation du navigateur quand elle est disponible (production auto-hébergée uniquement — dans l'espace Muse hébergé, explique d'installer depuis la production et l'ouvre ; déjà installée ou navigateur sans invite : message clair, aucun faux succès) ; action=check_update vérifie une nouvelle version du service worker ; action=apply_update active la version en attente et recharge la page (consequential : à n'appeler qu'avec l'accord de l'utilisateur, comme le bandeau de mise à jour).",
+        inputSchema: schema({
+          action: { type: "string", enum: ["status", "install", "check_update", "apply_update"], description: "Action PWA (défaut : status, lecture seule)." },
+        }),
+        annotations: { consequential: true },
+        execute: async (args) => {
+          const action = asEnum(args, "action", ["status", "install", "check_update", "apply_update"] as const) ?? "status";
+          const a = A();
+          if (action === "status") return toolOk({ pwa: { ...a.pwaState, standalone: a.standalone } });
+          if (action === "install") return toolOk(await a.installApp());
+          if (action === "check_update") {
+            const pending = await a.checkPwaUpdate();
+            return toolOk({ updatePending: pending, pwa: { ...a.pwaState, standalone: a.standalone } });
+          }
+          if (!a.pwaState.updateAvailable) {
+            fail("Aucune mise à jour en attente : lance d'abord application_pwa avec action=check_update, ou attends le bandeau de mise à jour.");
+          }
+          a.applyPwaUpdate();
+          return toolOk({ applying: true, message: "Nouvelle version activée, rechargement de la page…" });
+        },
+      },
     ];
     return tools;
     // Les outils lisent l'état courant via wmRef : définis une seule fois.
@@ -4291,6 +4387,21 @@ export function App() {
     ],
     Help: [
       { label: "Documentation", action: () => { openDocumentation(); } },
+      { sep: true, label: "" },
+      // PWA (ADR-0026) : installation depuis la production uniquement,
+      // état déjà installée, mise à jour proposée jamais imposée.
+      {
+        label: pwa.state.installed
+          ? "Application installée ✓ (frame custom si overlay actif)"
+          : standalone
+            ? "Installer l'application…"
+            : "Installer l'application… (depuis la production)",
+        action: () => { void installApp(); },
+      },
+      ...(pwa.state.updateAvailable
+        ? [{ label: "Mettre à jour l'application… (recharger)", action: () => pwa.applyUpdate() }]
+        : []),
+      { label: "Installer l'application (PWA) — guide pas à pas", action: () => { openDocumentation("pwa-installation"); } },
       { sep: true, label: "" },
       { label: "Raccourcis Unity", action: () => setHelpOpen(true) },
       { label: "Outils WebMCP", action: () => setHelpOpen(true) },
@@ -5353,6 +5464,12 @@ export function App() {
   };
 
   const aiHost = aiHostRef.current;
+  // Frame custom PWA : overlay actif => la barre de menus est la barre
+  // de titre de la fenêtre installée (marges réservées aux boutons
+  // système, hauteur de la zone de titre). Sinon topbar classique 30px.
+  const titlebar = pwa.state.overlayVisible && !isPhone
+    ? titlebarInsets(pwa.state.titlebarRect, window.innerWidth)
+    : null;
   return (
     <div className="flex flex-col h-dvh-safe bg-[var(--bg)] overflow-hidden select-none" onClick={() => { setOpenMenu(null); setContextMenu(null); setCompMenu(null); }}>
       <input
@@ -5463,7 +5580,13 @@ export function App() {
           défile horizontalement sur mobile (overflow-x-auto), ce qui clipperait
           un dropdown absolute dans les 30 px de la barre. */}
       <div
-        className="flex items-center gap-0.5 px-2 h-[30px] bg-[var(--header)] border-b border-[var(--border)] flex-none relative z-50 overflow-x-auto md:overflow-visible"
+        data-pwa-titlebar={titlebar ? "overlay" : undefined}
+        className={`flex items-center gap-0.5 px-2 h-[30px] bg-[var(--header)] border-b border-[var(--border)] flex-none relative z-50 overflow-x-auto md:overflow-visible ${titlebar ? "pwa-titlebar" : ""}`}
+        style={titlebar ? {
+          height: titlebar.height,
+          paddingLeft: titlebar.paddingLeft,
+          paddingRight: titlebar.paddingRight,
+        } : undefined}
         onScroll={() => setOpenMenu(null)}
       >
         <img
@@ -5506,8 +5629,8 @@ export function App() {
             </button>
             {openMenu === name && (
               <div
-                className="fixed top-[30px] z-[60] bg-[var(--surface)] border border-[var(--border)] shadow-xl rounded-sm"
-                style={{ left: Math.max(0, Math.min(menuPos, window.innerWidth - 252)) }}
+                className="fixed top-[30px] z-[60] bg-[var(--surface)] border border-[var(--border)] shadow-xl rounded-sm pwa-no-drag"
+                style={{ left: Math.max(0, Math.min(menuPos, window.innerWidth - 252)), top: titlebar ? titlebar.height : 30 }}
                 role="menu"
                 aria-label={`Menu ${name}`}
               >
@@ -5516,8 +5639,8 @@ export function App() {
             )}
           </div>
         ))}
-        <span className="ml-auto hidden md:flex items-center gap-2 text-[11.5px] text-[var(--dim)] flex-none">
-          <span>Projet : <strong className="text-[var(--text)]">{scene.name}</strong></span>
+        <span className="ml-auto hidden md:flex items-center gap-2 text-[11.5px] text-[var(--dim)] flex-none min-w-0 pwa-no-drag">
+          <span className="truncate">Projet : <strong className="text-[var(--text)]">{scene.name}</strong></span>
           {roomCode
             ? <span className="mono text-green-400">Room {roomCode} · {players.length}/8</span>
             : <span className="mono text-[var(--cyan)]">Solo</span>}
@@ -5598,6 +5721,30 @@ export function App() {
         <div className="flex items-center gap-2 px-3 py-1.5 bg-[#3d2f16] text-amber-200 text-xs flex-none" role="status">
           <span className="flex-1">{notice}</span>
           <button type="button" aria-label="Fermer le message" onClick={() => setNotice("")}><X size={13} /></button>
+        </div>
+      )}
+
+      {/* PWA : nouvelle version détectée par le service worker —
+          rechargement proposé, jamais imposé en pleine édition. */}
+      {pwa.state.updateAvailable && !pwaUpdateDismissed && (
+        <div className="flex items-center gap-2 px-3 py-1.5 bg-[#17351f] text-emerald-200 text-xs flex-none" role="status">
+          <span className="flex-1">Nouvelle version de l'application disponible.</span>
+          <button
+            type="button"
+            className="btn !py-1 !px-2.5 flex-none"
+            aria-label="Mettre à jour l'application et recharger"
+            onClick={() => pwa.applyUpdate()}
+          >
+            Mettre à jour et recharger
+          </button>
+          <button
+            type="button"
+            className="flex-none underline"
+            aria-label="Reporter la mise à jour"
+            onClick={() => setPwaUpdateDismissed(true)}
+          >
+            Plus tard
+          </button>
         </div>
       )}
 
@@ -6212,6 +6359,7 @@ export function App() {
               <li><strong className="text-[var(--text)]">Play tactile</strong> : touche un objet interactif pour déclencher sa fonction, glisse pour regarder, joystick pour marcher, bouton Saut.</li>
               <li>Caméra édition : glisse pour orbiter, pince ou boutons +/− pour zoomer.</li>
               <li>Pour éditer (Hierarchy, Inspector, menus), ouvre l'éditeur sur <strong className="text-[var(--text)]">tablette ou PC</strong> : mêmes droits et même interface que sur PC dès 768 px de large.</li>
+              <li><strong className="text-[var(--text)]">Application installable</strong> : depuis la production (unity-multi-vrc.nicovers06.fr), « Ajouter à l'écran d'accueil » / Installer — plein écran, mode spectateur inchangé, interface disponible hors-ligne (rooms et vocal exigent le réseau).</li>
             </ul>
             <button
               type="button"
@@ -6263,6 +6411,7 @@ export function App() {
                 ["Onglet focalisé + Alt+flèches", "Alt+←/→ réordonner dans la zone, Alt+↑/↓ déplacer vers la zone précédente/suivante"],
                 ["Téléphone (< 768 px)", "Vue 3D plein écran seule, aucun panneau ni menu d'édition : spectateur en édition (tu vois l'édition des autres en direct, aucune modification envoyée), Play tactile (toucher un objet interactif, joystick, glisser pour regarder), bouton Help avec lien documentation. Tablette (≥ 768 px) et PC : éditeur complet, mêmes droits"],
                 ["Menu IA", "Activer/désactiver l'agent IA (état local ; désactivé = aucun appel, aucun onglet) et toggle « Afficher le panneau IA » : aucun onglet IA par défaut, il ne se place en zone de droite que si l'agent est activé et le toggle coché, déplaçable ensuite comme les autres ; IA locale de Chrome en priorité, sinon Gemini via le serveur"],
+                ["Help > Installer l'application", "PWA installable depuis la production auto-hébergée (pas depuis l'espace Muse intégré) : fenêtre propre, démarrage hors-ligne de l'interface, frame custom sur Chrome/Edge bureau (la barre de menus devient la barre de titre, boutons système conservés), ouverture des .zip/.unity/.json depuis l'OS. Mise à jour proposée par bandeau, jamais imposée"],
                 ["Menu Multi", "Partager la room : « Copier le lien de la room » copie un lien d'invitation avec le code dans l'URL (?room=MAP-XXXX-XXXX, jamais de pseudo dedans). L'invité qui ouvre le lien voit le code pré-rempli et son pseudo pré-rempli depuis son propre navigateur, puis clique Rejoindre (spectateur sur téléphone). Hors room, l'entrée est grisée : crée une room d'abord"],
               ].map(([k, v]) => (
                 <div key={k} className="contents">
@@ -6352,6 +6501,25 @@ export function App() {
               <li>Quand choisir : TypeScript pour écrire vite avec les types de l'éditeur ; Udon# direct pour tout ce que le sous-ensemble ne couvre pas (API SDK avancées, attributs UdonSynced fins…).</li>
               <li>Coloration syntaxique TypeScript et Udon# dans l'éditeur de scripts (mots-clés, types, méthodes, chaînes, commentaires, @UdonSynced / [UdonSynced]), et bouton <strong>Ouvrir dans VSCode</strong> (onglet Scripts, menu Window) : sur le serveur auto-hébergé, le clone de VS Code (Monaco) s'ouvre dans un nouvel onglet avec tous les scripts du projet courant dans Assets/Scripts, et les modifications reviennent automatiquement ici. Le clone embarque les définitions de types des APIs Udon# / Unity / VRChat pour le TypeScript (types/udon.d.ts) ET pour le C# / Udon# direct (types/UdonSharp.cs, généré depuis la même source) : UdonSharpBehaviour, int, GameObject, Color, Debug, Networking, VRCPlayerApi, DataList, attributs [UdonSynced]… Complétion, survol, aide de signature et F12 vers la déclaration dans les deux langages, aucun soulignement sur un script valide typique, et une vraie erreur reste soulignée. L'onglet Scripts intégré offre la même aide (complétion Ctrl+Espace, survol, signature). Pas de compilateur C# dans le navigateur : contrôle des noms conservateur, compilation Udon finale dans Unity. Dans l'espace Muse hébergé, le bouton explique la limite au lieu d'ouvrir un lien mort. Le clone s'affiche sans frame (pleine surface de l'onglet) et ses boutons de fenêtre sont fonctionnels : — le réduit dans une barre des tâches en bas de la page (restauration par clic sur son icône, état conservé), □ bascule quasi plein écran / restauré, ✕ ferme la fenêtre (message clair si le navigateur refuse car l'onglet a été ouvert manuellement).</li>
             </ul>
+            <h3 className="font-semibold mt-4">Application installable (PWA) et frame custom</h3>
+            <p className="text-[var(--dim)] mt-1">
+              {pwa.state.installed
+                ? "Tu es dans l'application installée. "
+                : standalone
+                  ? "Installe l'application via Help > Installer l'application (ou l'icône d'installation du navigateur). "
+                  : "L'installation se fait depuis la production auto-hébergée (unity-multi-vrc.nicovers06.fr), pas depuis l'espace Muse intégré : Help > Installer l'application l'ouvre pour toi. "}
+              Sur <strong className="text-[var(--text)]">Chrome/Edge bureau</strong>, la fenêtre installée utilise la
+              frame custom (Window Controls Overlay) : pas de barre de titre système, la barre de menus Unity
+              (logo, File/Edit/…, projet et room) sert de barre de titre — glisse la zone vide pour déplacer la
+              fenêtre, double-clic pour agrandir/restaurer. Les boutons minimiser/agrandir/fermer restent ceux du
+              système, dans le coin : aucun faux bouton maison. Sur Firefox/Safari, fenêtre classique ; sur mobile,
+              plein écran avec le mode téléphone spectateur inchangé. L'interface démarre hors-ligne (service
+              worker), mais rooms, vocal et IA exigent le réseau — aucune donnée de room ni secret n'est mis en
+              cache. Une nouvelle version est proposée par bandeau, jamais appliquée sans ton accord. Pas à pas :{" "}
+              <button type="button" className="text-[var(--cyan)] underline" onClick={() => { openDocumentation("pwa-installation"); }}>
+                documentation Installer l'application (PWA)
+              </button>.
+            </p>
             <h3 className="font-semibold mt-4">Limites honnêtes</h3>
             <ul className="list-disc pl-5 text-[var(--dim)] space-y-1 mt-1">
               <li>Référence du projet : {UNITY_REFERENCE_LABEL} (versions supportées par VRChat / Creator Companion, pas Unity 6). L'export zip porte ProjectSettings/ProjectVersion.txt aligné dessus.</li>

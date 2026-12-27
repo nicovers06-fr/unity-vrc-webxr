@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Vérification de cohérence de l'agentification (tous orchestrateurs) :
 // miroirs/shims à jour, frontmatter skills/spécialistes, liens relatifs
-// valides, aucun secret, compteurs 70/42/42/9, non-exposition specs/ADR
+// valides, aucun secret, compteurs 71/42/42/9, non-exposition specs/ADR
 // dans llms.txt et la doc publique agents, smoke test du MCP local.
 //
 //   node scripts/agent-verify.mjs [--quiet]
@@ -29,8 +29,8 @@ check('miroirs/shims agents à jour', sync.status === 0,
 
 // 2. Compteurs réels du code.
 const counts = counters();
-check('compteurs 70 WebMCP / 42 prêts à poser / 42 composants / 9 prefabs SDK',
-  counts.webmcpTools === 70 && counts.readyToPlace === 42
+check('compteurs 71 WebMCP / 42 prêts à poser / 42 composants / 9 prefabs SDK',
+  counts.webmcpTools === 71 && counts.readyToPlace === 42
     && counts.components === 42 && counts.sdkPrefabs === 9,
   JSON.stringify(counts));
 const manifest = JSON.parse(read('agent-manifest.json'));
@@ -138,7 +138,7 @@ check('MCP initialize + tools/list', Boolean(replies.find((r) => r.id === 1))
   && (toolsReply?.result?.tools?.length ?? 0) >= 8,
   `${toolsReply?.result?.tools?.length ?? 0} outils`);
 check('MCP catalog_counts = compteurs du code',
-  (countsReply?.result?.content?.[0]?.text ?? '').includes('"webmcpTools": 70'));
+  (countsReply?.result?.content?.[0]?.text ?? '').includes('"webmcpTools": 71'));
 check('MCP refuse de lire .env', envReply?.result?.isError === true);
 
 if (failures.length) {

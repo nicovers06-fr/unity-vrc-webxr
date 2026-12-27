@@ -63,7 +63,7 @@ const sections = {
     '  Windsurf .windsurf/rules/ · Cline .muserules/ · Continue .continue/rules/',
     '  Aider CONVENTIONS.md + .aider.conf.yml · OpenCode opencode.json + .opencode/agent/',
     '  Zed .rules · découverte web llms.txt + agent-manifest.json',
-    '  WebMCP navigateur : 70 outils dans l’éditeur ouvert (parité UI).',
+    '  WebMCP navigateur : 71 outils dans l’éditeur ouvert (parité UI).',
   ],
 };
 for (const [key, lines] of Object.entries(sections)) {

@@ -30,7 +30,7 @@ Lis `AGENTS.md`, ADR-0012. Trois niveaux, jamais mélangés :
 4. **Aucun lien** depuis l'app, `/docs`, `llms.txt` ou le README public
    vers specs/ADR ; le bundle refuse de les contenir
    (`scripts/bundle.mjs`), le standalone répond 404 (`test-standalone`).
-5. Compteurs et versions cités (70/42/42/9, Unity 2022.3.22f1, SDK 3.10.7)
+5. Compteurs et versions cités (71/42/42/9, Unity 2022.3.22f1, SDK 3.10.7)
    doivent matcher le code : `node scripts/agent-verify.mjs` les contrôle.
 6. Français clair, pas à pas pour l'utilisateur ; jamais de secret, de
    valeur `.env` ou de donnée personnelle dans la doc.

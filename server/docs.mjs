@@ -33,6 +33,7 @@ export const DOC_PAGES = [
   'agents',
   'ia',
   'raccourcis',
+  'pwa-installation',
   'auto-hebergement',
   'depannage',
 ];

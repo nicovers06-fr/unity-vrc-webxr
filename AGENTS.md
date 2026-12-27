@@ -23,7 +23,7 @@ Production : https://unity-multi-vrc.nicovers06.fr/ — doc utilisateur
 publique sur `/docs`, specs/ADR **jamais** servis sur le web.
 
 Compteurs qui font foi (vérifiés par `scripts/agent-verify.mjs`) :
-**70 outils WebMCP · 42 objets prêts à poser · 42 composants · 9 prefabs
+**71 outils WebMCP · 42 objets prêts à poser · 42 composants · 9 prefabs
 officiels du SDK**. Si ton changement les modifie, mets à jour code, spec,
 doc utilisateur, README et ce fichier dans le même changement, puis relance
 `node scripts/agent-sync.mjs` (le manifeste et `llms.txt` portent les
@@ -33,7 +33,7 @@ compteurs).
 
 | Zone | Rôle |
 | --- | --- |
-| `client/src/App.tsx` | Éditeur React complet + registre des 70 outils WebMCP (mêmes fonctions que l'UI) |
+| `client/src/App.tsx` | Éditeur React complet + registre des 71 outils WebMCP (mêmes fonctions que l'UI) |
 | `client/src/model.ts` | Modèle de scène, catalogues (42 prêts à poser, 42 composants, 9 prefabs SDK), validations/budgets VRChat, export `.unity` YAML |
 | `client/src/Editor3D.ts` | Rendu Three.js, gizmos, WebXR, avatars |
 | `client/src/udon.ts`, `udonAssist.ts`, `highlight.ts`, `ScriptEditor.tsx` | Sous-ensemble TS → UdonSharp, aide à l'écriture, coloration syntaxique |
@@ -43,6 +43,7 @@ compteurs).
 | `client/src/aiAgent.ts`, `AiPanel.tsx` | Agent IA intégré : LanguageModel Chrome d'abord, proxy Gemini ensuite |
 | `client/src/webmcp.ts` | Enregistrement WebMCP (`document.modelContext`) |
 | `client/src/layout.ts`, `LayoutSeparator.tsx`, `phoneMode.ts` | Docking/panneaux **locaux**, mode téléphone spectateur |
+| `client/src/pwa.ts`, `server/pwa-sw.mjs`, `client/public-assets/manifest.webmanifest` | PWA installable (standalone uniquement) + frame custom Window Controls Overlay, service worker d'interface sans cache API/secrets (ADR-0026, spec 10) |
 | `server/src/actions.ts` + `schema.ts` | Actions de l'espace hébergé (SQLite, Drizzle) : rooms, signaux, workspace solo |
 | `server/standalone.mjs` | Serveur auto-hébergé Node, **un seul port** : front, `POST /actions`, `WS /relay`, `/docs`, `/vscode`, `/ai/*`, `/health`, `/llms.txt`, `/agent-manifest.json` |
 | `server/docs.mjs` | Rendu `/docs` depuis `docs/utilisateur/*.md` (liste blanche `DOC_PAGES`) |
@@ -137,7 +138,8 @@ ci-dessus font foi.
     build prêt à publier.
 13. **Sans molette ni clic milieu** : zoom boutons +/− et touches, pan outil
     Main (Q), clavier complet — sans retirer molette/clic milieu.
-14. **Jamais de cartes imbriquées** dans l'UI ; paddings de blocs égaux ;
+14. **PWA/frame custom** (ADR-0026) : installation et service worker sur le standalone uniquement (espace Muse = message clair vers la production), cache d'interface seulement (jamais `/actions`, `/ai/`, `/relay`, `/health`, `/docs`, `/vscode`), mise à jour proposée jamais imposée, frame custom = barre de menus Unity en barre de titre (drag/no-drag, place réservée aux boutons système, **aucun faux — □ ✕ maison**), téléphone spectateur inchangé.
+15. **Jamais de cartes imbriquées** dans l'UI ; paddings de blocs égaux ;
     asymétrie bienvenue quand elle sert la lisibilité Unity.
 
 ## Workflow de changement

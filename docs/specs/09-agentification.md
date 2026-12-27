@@ -60,7 +60,7 @@ surfaces. Specs/ADR restent hors web, hors `llms.txt`, hors doc publique.
 
 ## 5. Vérification
 
-`node scripts/agent-verify.mjs` : sync à jour, compteurs 70/42/42/9 lus
+`node scripts/agent-verify.mjs` : sync à jour, compteurs 71/42/42/9 lus
 dans le code, frontmatter/miroirs des 9 skills, 6 spécialistes × 8 formats
 avec skills référencés, entrées orchestrateurs, liens relatifs, scan
 secrets, non-exposition, smoke MCP (dont refus `.env`).

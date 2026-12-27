@@ -107,6 +107,12 @@ for (const [placeholder, href] of PLACEHOLDERS) {
 }
 await writeFile(indexPath, indexHtml);
 
+// Service worker PWA (ADR-0026) : aucun sw.js dans le dist — le build
+// de l'espace hébergé n'y accepte qu'un seul bundle JS, et le SW ne
+// doit exister que sur le standalone, qui le génère et le sert
+// dynamiquement en /sw.js depuis server/pwa-sw.mjs (version + précache
+// calculés depuis ce dist).
+
 console.log(
   `[build:client] front buildé dans client/dist/ (${result.outputs.length} fichier(s), React production, Tailwind compilé).`,
 );

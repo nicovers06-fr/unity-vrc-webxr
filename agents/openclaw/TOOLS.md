@@ -14,7 +14,7 @@ node agents/mcp/server.mjs            # MCP local stdio (zéro secret)
 
 ## Surfaces
 
-- **WebMCP** : 70 outils dans l'éditeur ouvert (parité UI) — piloter la map.
+- **WebMCP** : 71 outils dans l'éditeur ouvert (parité UI) — piloter la map.
 - **MCP local** : lecture repo/catalogues/docs/specs, recherche,
   vérifications sûres — comprendre et vérifier, ne déploie rien.
 - **Skills** : `skills/unity-vrc-*` (composant, script Udon, WebMCP,

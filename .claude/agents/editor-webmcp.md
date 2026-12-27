@@ -1,6 +1,6 @@
 ---
 name: editor-webmcp
-description: Spécialiste éditeur et WebMCP — parité UI complète des 70 outils, annotations, garde téléphone, docking/panneaux locaux, agent IA intégré. À déléguer pour toute fonctionnalité manuelle nouvelle ou audit de parité.
+description: Spécialiste éditeur et WebMCP — parité UI complète des 71 outils, annotations, garde téléphone, docking/panneaux locaux, agent IA intégré. À déléguer pour toute fonctionnalité manuelle nouvelle ou audit de parité.
 tools: Read, Grep, Glob, Edit, Write, Bash
 skills:
   - unity-vrc-webmcp
@@ -29,7 +29,7 @@ Hors périmètre : schéma DB, déploiement, convertisseur Udon.
 
 ## Critères de done
 
-Outil ajouté/étendu dans le même changement que l'UI, compteur 70 et
+Outil ajouté/étendu dans le même changement que l'UI, compteur 71 et
 inventaire spec 06/doc à jour, `agent-verify` vert, aucun TURN/pseudo
 exposé, test navigateur WebMCP fait ou limite dite honnêtement.
 

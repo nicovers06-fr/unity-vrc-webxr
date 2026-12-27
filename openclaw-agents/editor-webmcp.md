@@ -21,7 +21,7 @@ Hors périmètre : schéma DB, déploiement, convertisseur Udon.
 
 ## Critères de done
 
-Outil ajouté/étendu dans le même changement que l'UI, compteur 70 et
+Outil ajouté/étendu dans le même changement que l'UI, compteur 71 et
 inventaire spec 06/doc à jour, `agent-verify` vert, aucun TURN/pseudo
 exposé, test navigateur WebMCP fait ou limite dite honnêtement.
 

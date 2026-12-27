@@ -173,7 +173,7 @@ const shim = (title, extra = '') => [
   'workflow, déploiement). Skills métier : `.agents/skills/unity-vrc-*`.',
   'Agents spécialistes : `.agents/agents/*.md` (chacun référence ses skills).',
   'MCP local (lecture/vérifications, zéro secret) : `node agents/mcp/server.mjs`.',
-  'WebMCP navigateur : 70 outils dans l’éditeur ouvert (parité UI).',
+  'WebMCP navigateur : 71 outils dans l’éditeur ouvert (parité UI).',
   ...(extra ? ['', extra] : []),
 ].join('\n');
 
@@ -252,7 +252,7 @@ put('llms.txt', [
   '## Documentation',
   '',
   '- [Documentation utilisateur](https://unity-multi-vrc.nicovers06.fr/docs) : démarrage, interface, objets VRChat, scripts, multi, VR, export, WebMCP, agents, dépannage. Chaque page existe en Markdown brut (/docs/<page>.md).',
-  '- [Piloter avec WebMCP](https://unity-multi-vrc.nicovers06.fr/docs/webmcp) : les 70 outils structurés de l’éditeur ouvert (parité UI complète).',
+  '- [Piloter avec WebMCP](https://unity-multi-vrc.nicovers06.fr/docs/webmcp) : les 71 outils structurés de l’éditeur ouvert (parité UI complète).',
   '- [Agents et orchestrateurs](https://unity-multi-vrc.nicovers06.fr/docs/agents) : Claude Code, Codex, OpenClaw et les autres, skills et MCP local.',
   '',
   '## Surfaces agent',

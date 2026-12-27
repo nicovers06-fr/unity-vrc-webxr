@@ -6,7 +6,7 @@ description: Ajouter ou étendre un outil WebMCP de l'éditeur (parité UI compl
 # Outil WebMCP — parité UI complète
 
 Lis `AGENTS.md`, `docs/specs/06-webmcp.md`, ADR-0009. Registre :
-`client/src/App.tsx` (tableau `tools`, 70 outils), enregistrement
+`client/src/App.tsx` (tableau `tools`, 71 outils), enregistrement
 `client/src/webmcp.ts`, garde téléphone `client/src/phoneMode.ts`.
 
 ## Règles
@@ -38,7 +38,7 @@ Lis `AGENTS.md`, `docs/specs/06-webmcp.md`, ADR-0009. Registre :
 
 ```bash
 bun run typecheck
-node scripts/agent-sync.mjs && node scripts/agent-verify.mjs  # compteur 70
+node scripts/agent-sync.mjs && node scripts/agent-verify.mjs  # compteur 71
 ```
 
 Mets à jour spec 06 (inventaire + compteur), doc utilisateur `webmcp.md`,

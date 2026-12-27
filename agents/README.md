@@ -3,7 +3,7 @@
 Ce dossier est la **source unique** de l'agentification du projet. Tout le
 reste est généré par `node scripts/agent-sync.mjs` et vérifié par
 `node scripts/agent-verify.mjs` (miroirs à jour, liens valides, aucun
-secret, compteurs 70/42/42/9, smoke test MCP). N'édite jamais un fichier
+secret, compteurs 71/42/42/9, smoke test MCP). N'édite jamais un fichier
 généré : édite la source, relance la sync.
 
 ## Sources (à éditer)
@@ -33,7 +33,7 @@ généré : édite la source, relance la sync.
 
 ## Surfaces agent, qui fait quoi
 
-1. **WebMCP navigateur** (runtime) : 70 outils dans la page ouverte, parité
+1. **WebMCP navigateur** (runtime) : 71 outils dans la page ouverte, parité
    complète avec l'UI manuelle. C'est la surface pour *piloter l'éditeur*.
 2. **MCP local stdio** (`agents/mcp/server.mjs`) : lecture du repo,
    catalogues, docs/specs, recherche, vérifications sûres en liste blanche.

@@ -68,6 +68,7 @@ const requiredFiles = [
   'server/standalone.mjs',
   'server/docs.mjs',
   'server/ai-proxy.mjs',
+  'server/pwa-sw.mjs',
   'docs/utilisateur/index.md',
   'vscode/index.html',
   'vscode/udon.d.ts',
@@ -108,6 +109,7 @@ copy('client/dist', 'client/dist');
 copy('server/standalone.mjs', 'server/standalone.mjs');
 copy('server/docs.mjs', 'server/docs.mjs');
 copy('server/ai-proxy.mjs', 'server/ai-proxy.mjs');
+copy('server/pwa-sw.mjs', 'server/pwa-sw.mjs');
 // Documentation utilisateur publique uniquement (servie sur /docs).
 // docs/specs et docs/adr ne sont volontairement PAS copiés.
 copy('docs/utilisateur', 'docs/utilisateur');

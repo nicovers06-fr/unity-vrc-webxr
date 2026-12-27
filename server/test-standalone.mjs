@@ -120,6 +120,31 @@ async function checkFront(health) {
           : body.toString('utf8').includes('"short_name"')),
         `HTTP ${assetRes.status} ${contentType}`);
     }
+    // PWA (ADR-0026) : manifest installable (overlay puis standalone),
+    // service worker à la racine avec version/précache injectés, les
+    // deux en no-cache (aucun piège de version périmée), bypass API.
+    const manifestRes = await fetch(`${BASE}/manifest.webmanifest`);
+    const manifest = await manifestRes.json();
+    check('GET /manifest.webmanifest installable (display_override overlay puis standalone, no-cache)',
+      manifestRes.status === 200
+      && JSON.stringify(manifest.display_override) === JSON.stringify(['window-controls-overlay', 'standalone'])
+      && manifest.display === 'standalone'
+      && Array.isArray(manifest.icons) && manifest.icons.length >= 2
+      && Array.isArray(manifest.shortcuts) && manifest.shortcuts.length === 3
+      && Array.isArray(manifest.file_handlers)
+      && (manifestRes.headers.get('cache-control') ?? '').includes('no-cache'),
+      `HTTP ${manifestRes.status} ${manifestRes.headers.get('cache-control')}`);
+    const swRes = await fetch(`${BASE}/sw.js`);
+    const swText = await swRes.text();
+    check('GET /sw.js service worker versionné, précache interface, bypass /actions, no-cache',
+      swRes.status === 200
+      && (swRes.headers.get('content-type') ?? '').includes('javascript')
+      && (swRes.headers.get('cache-control') ?? '').includes('no-cache')
+      && !swText.includes('__SW_VERSION__') && !swText.includes('__PRECACHE_URLS__')
+      && swText.includes('unity-vrc-editor-') && swText.includes('"./index.html"')
+      && swText.includes('"/actions"') && swText.includes('"/ai/"')
+      && swText.includes('"SKIP_WAITING"'),
+      `HTTP ${swRes.status} ${swRes.headers.get('cache-control')}`);
     const asset = html.match(/(?:src|href)="(\.\/assets\/[^"]+|\/assets\/[^"]+)"/)?.[1];
     if (asset) {
       const assetRes = await fetch(new URL(asset, `${BASE}/`));
@@ -174,8 +199,8 @@ async function checkDocs(health) {
       `HTTP ${llms.status}`);
     const manifestRes = await fetch(`${BASE}/agent-manifest.json`);
     const manifest = await manifestRes.json().catch(() => null);
-    check('GET /agent-manifest.json compteurs 70/42/42/9',
-      manifestRes.status === 200 && manifest?.counters?.webmcpTools === 70
+    check('GET /agent-manifest.json compteurs 71/42/42/9',
+      manifestRes.status === 200 && manifest?.counters?.webmcpTools === 71
         && manifest?.counters?.readyToPlace === 42
         && manifest?.counters?.components === 42
         && manifest?.counters?.sdkPrefabs === 9,

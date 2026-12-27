@@ -393,3 +393,28 @@ select.field { padding: 2px 4px; }
   .vrc-budgets dd { text-align: left !important; }
   .sdk-tile { width: 100% !important; }
 }
+
+/* ---- PWA frame custom (Window Controls Overlay, ADR-0026) ----
+   Quand l'app installée active l'overlay (Chrome/Edge bureau), la barre
+   de menus Unity devient la barre de titre de la fenêtre : la zone vide
+   déplace la fenêtre (app-region: drag, double-clic = agrandir/restaurer
+   natif), tout contrôle interactif est no-drag, et les marges réservent
+   la place des boutons système (— □ ✕ restent ceux de l'OS, posés dans
+   le coin libre hors env(titlebar-area-*) ; aucun faux bouton maison).
+   Les marges exactes sont posées en style inline par App.tsx depuis
+   getTitlebarAreaRect() (pwa.ts titlebarInsets) ; env() ci-dessous est
+   le repli si le rect est indisponible. Hors overlay : aucune de ces
+   règles ne s'applique, topbar classique inchangée (navigateur,
+   Firefox/Safari, mobile plein écran spectateur). */
+.pwa-titlebar {
+  -webkit-app-region: drag;
+  app-region: drag;
+  height: env(titlebar-area-height, 30px);
+  padding-left: env(titlebar-area-x, 8px);
+}
+.pwa-titlebar :is(button, a, input, select, textarea, [role="menu"]) {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+.pwa-titlebar-drag { -webkit-app-region: drag; app-region: drag; }
+.pwa-no-drag { -webkit-app-region: no-drag; app-region: no-drag; }

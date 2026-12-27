@@ -8,12 +8,12 @@
 ## Documentation
 
 - [Documentation utilisateur](https://unity-multi-vrc.nicovers06.fr/docs) : démarrage, interface, objets VRChat, scripts, multi, VR, export, WebMCP, agents, dépannage. Chaque page existe en Markdown brut (/docs/<page>.md).
-- [Piloter avec WebMCP](https://unity-multi-vrc.nicovers06.fr/docs/webmcp) : les 70 outils structurés de l’éditeur ouvert (parité UI complète).
+- [Piloter avec WebMCP](https://unity-multi-vrc.nicovers06.fr/docs/webmcp) : les 71 outils structurés de l’éditeur ouvert (parité UI complète).
 - [Agents et orchestrateurs](https://unity-multi-vrc.nicovers06.fr/docs/agents) : Claude Code, Codex, OpenClaw et les autres, skills et MCP local.
 
 ## Surfaces agent
 
-- WebMCP navigateur : 70 outils dans la page ouverte (objets, composants VRChat, scripts, projet, Play, rooms, prefabs, export), annotations readOnly/consequential, erreurs en français.
+- WebMCP navigateur : 71 outils dans la page ouverte (objets, composants VRChat, scripts, projet, Play, rooms, prefabs, export), annotations readOnly/consequential, erreurs en français.
 - MCP local stdio (repo) : node agents/mcp/server.mjs — lecture projet/catalogues/docs, recherche, vérifications sûres, zéro secret.
 - Agent IA intégré : menu IA, LanguageModel Chrome en priorité, proxy Gemini serveur sinon, confirmation pour les actions sensibles.
 - Catalogue : 42 objets prêts à poser, 42 composants attachables, 9 prefabs officiels du SDK VRChat Worlds.

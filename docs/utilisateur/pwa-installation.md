@@ -1,0 +1,141 @@
+# Installer l'application (PWA) et frame custom
+
+L'éditeur peut s'**installer comme une vraie application** depuis la
+production auto-hébergée
+[unity-multi-vrc.nicovers06.fr](https://unity-multi-vrc.nicovers06.fr/) :
+icône sur le bureau ou l'écran d'accueil, fenêtre propre sans barre
+d'adresse, démarrage hors-ligne de l'interface. Sur **Chrome et Edge
+bureau**, la fenêtre installée utilise en plus une **frame custom** :
+pas de barre de titre du système, c'est la barre de menus Unity
+(logo, File / Edit / Assets / GameObject / Component / Window / Multi /
+IA / Help, nom du projet et de la room) qui sert de barre de titre.
+
+> **Important** : l'installation se fait depuis la production
+> auto-hébergée, **pas depuis l'espace Muse intégré** (fenêtre
+> embarquée, non installable). Si tu es dans l'espace Muse, le menu
+> **Help > Installer l'application…** ouvre la production dans un
+> nouvel onglet pour toi.
+
+## Installer sur PC (Chrome / Edge) — pas à pas
+
+1. Ouvre [unity-multi-vrc.nicovers06.fr](https://unity-multi-vrc.nicovers06.fr/)
+   dans **Chrome** ou **Edge** (bureau).
+2. Clique le menu **Help** de l'éditeur, puis **Installer
+   l'application…**. Tu peux aussi cliquer l'**icône d'installation**
+   dans la barre d'adresse du navigateur (écran avec flèche, à droite).
+3. Le navigateur affiche une confirmation : clique **Installer**.
+4. L'application s'ouvre dans **sa propre fenêtre**. Une icône
+   « Map VRChat » est ajoutée au bureau / menu Démarrer / Launchpad,
+   et l'app peut être épinglée à la barre des tâches ou au dock.
+5. Vérifie la **frame custom** : en haut de la fenêtre, il n'y a plus
+   la barre de titre du navigateur — seulement la barre de menus de
+   l'éditeur, avec le logo à gauche et le nom du projet / la room à
+   droite. Les boutons **minimiser / agrandir / fermer** restent ceux
+   de ton système (Windows : coin haut-droit ; macOS : coin
+   haut-gauche) : ce sont les vrais boutons de la fenêtre, l'éditeur
+   ne dessine pas de faux boutons.
+6. Pour **déplacer la fenêtre**, glisse une zone vide de la barre de
+   menus. **Double-clic** sur cette zone = agrandir / restaurer, comme
+   une barre de titre classique. Les menus restent cliquables
+   normalement.
+
+Si le menu Help affiche **« Application installée ✓ »**, tu es déjà
+dans l'application installée : rien à faire.
+
+## Installer sur téléphone / tablette — pas à pas
+
+1. Ouvre [unity-multi-vrc.nicovers06.fr](https://unity-multi-vrc.nicovers06.fr/)
+   dans le navigateur du téléphone ou de la tablette.
+2. **Android (Chrome)** : menu ⋮ du navigateur > **Installer
+   l'application** (ou « Ajouter à l'écran d'accueil »), puis
+   **Installer**.
+3. **iPhone / iPad (Safari)** : bouton **Partager** > **Sur l'écran
+   d'accueil** > **Ajouter**.
+4. Lance l'app depuis son icône : elle s'ouvre **en plein écran**,
+   sans barre d'adresse. Sur **téléphone**, le mode spectateur est
+   inchangé (vue 3D seule, Play tactile, aucun panneau) ; sur
+   **tablette** (768 px et plus), tu gardes l'éditeur complet.
+
+## Firefox et Safari (bureau)
+
+Ces navigateurs ne supportent pas la frame custom (Window Controls
+Overlay) :
+
+- **Firefox** : pas d'installation PWA bureau comparable ; utilise
+  l'éditeur dans un onglet, ou crée un raccourci bureau. La fenêtre
+  reste classique, tout le reste (menus, rooms, VR) fonctionne.
+- **Safari macOS** : Fichier > **Ajouter au Dock** crée une app web
+  dans sa fenêtre, mais sans frame custom (barre de titre système
+  conservée).
+
+Dans tous les cas, aucun faux bouton de fenêtre n'est dessiné : seuls
+les vrais boutons du système ferment/minimisent la fenêtre.
+
+## Hors-ligne : ce qui marche, ce qui ne marche pas
+
+Un **service worker** met en cache l'interface (page, code, icônes)
+pour que l'application **démarre hors-ligne** et s'ouvre vite.
+
+- ✅ Hors-ligne : l'interface s'affiche, tu peux regarder ton projet
+  solo déjà chargé et préparer une map.
+- ❌ Hors-ligne : les **rooms** (créer/rejoindre/synchroniser), le
+  **vocal**, l'**agent IA** serveur et la sauvegarde serveur exigent
+  le réseau. Dès que la connexion revient, tout repart.
+- 🔒 **Aucune donnée de room, aucun pseudo, aucun secret** (relais,
+  TURN, clé IA) n'est mis en cache : seules l'interface et ses images
+  le sont.
+
+## Mises à jour
+
+Quand une nouvelle version est déployée, l'application la détecte et
+affiche un bandeau vert **« Nouvelle version de l'application
+disponible »** avec deux choix :
+
+- **Mettre à jour et recharger** : active la nouvelle version tout de
+  suite (pense à sauvegarder ton projet avant, Ctrl+S) ;
+- **Plus tard** : tu continues sur la version actuelle, le bandeau se
+  ferme ; la mise à jour reste proposée dans **Help > Mettre à jour
+  l'application…**.
+
+Rien n'est jamais remplacé sans ton accord, et tu ne peux pas rester
+piégé sur une vieille version : la vérification se fait à chaque
+ouverture et toutes les heures.
+
+## Ouvrir un fichier avec l'application installée
+
+Une fois installée (Chrome/Edge), l'application sait ouvrir :
+
+- un **projet `.zip`** (export VRChat/Unity) — confirmation demandée
+  avant de remplacer le projet courant, comme File > Open Project… ;
+- une **scène `.unity`** (YAML texte) ou **`.json`** — comme
+  File > Open Scene….
+
+Double-clique le fichier et choisis « Map VRChat », ou glisse-le sur
+l'icône de l'app. Sur téléphone, le fichier est refusé avec un message
+clair : le téléphone est spectateur, l'édition se fait sur tablette
+ou PC.
+
+## Raccourcis de l'application
+
+Clic droit sur l'icône installée (barre des tâches / dock) :
+**Ouvrir l'éditeur**, **Documentation**, **Scripts dans VSCode**.
+
+## Dépannage installation
+
+- **« Installer l'application… » répond que l'invite est
+  indisponible** : le navigateur a déjà proposé l'installation et elle
+  a été refusée, ou il ne la supporte pas (Firefox/Safari). Utilise le
+  menu du navigateur (icône d'installation dans la barre d'adresse,
+  ou « Ajouter à l'écran d'accueil »), ou réessaie après quelques
+  visites.
+- **Pas de frame custom après installation** : tu es sur Firefox,
+  Safari, ou mobile (plein écran sans barre de titre, c'est normal).
+  La frame custom exige Chrome ou Edge bureau, app installée.
+- **L'app installée semble périmée** : ferme-la complètement puis
+  rouvre-la ; si un bandeau de mise à jour apparaît, clique **Mettre
+  à jour et recharger**. En dernier recours, désinstalle l'app
+  (clic droit sur l'icône > Désinstaller) puis réinstalle-la : tes
+  projets solo et rooms vivent côté serveur, pas dans l'app.
+- **Désinstaller** : clic droit sur l'icône > Désinstaller (Windows),
+  ou glisser l'app à la corbeille (macOS), ou appui long > Désinstaller
+  (mobile). Aucun projet n'est perdu.

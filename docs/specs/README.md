@@ -15,10 +15,11 @@ Ces specs décrivent le comportement **réel** du code source, pas un idéal : c
 | 03 | Multi-joueurs P2P / WebRTC (rooms, signalisation, vocal) | [03-multi-p2p-webrtc.md](03-multi-p2p-webrtc.md) |
 | 04 | VR WebXR (session, manettes Quest, présence) | [04-vr-webxr.md](04-vr-webxr.md) |
 | 05 | Scripts TypeScript → Udon# et Udon# direct | [05-scripts-ts-udon.md](05-scripts-ts-udon.md) |
-| 06 | WebMCP (70 outils, annotations, parité UI) | [06-webmcp.md](06-webmcp.md) |
+| 06 | WebMCP (71 outils, annotations, parité UI) | [06-webmcp.md](06-webmcp.md) |
 | 07 | Standalone, PostgreSQL/SQLite, modèle de données, documentation /docs | [07-standalone-postgresql.md](07-standalone-postgresql.md) |
 | 08 | CI/CD alwaysdata (tests, bundle, SCP, restart API) | [08-ci-cd-alwaysdata.md](08-ci-cd-alwaysdata.md) |
 | 09 | Agentification multi-orchestrateurs (source unique, skills, spécialistes, MCP local) | [09-agentification.md](09-agentification.md) |
+| 10 | PWA installable et frame custom (Window Controls Overlay, service worker, installation standalone) | [10-pwa-frame-custom.md](10-pwa-frame-custom.md) |
 
 ## Vue d'ensemble du système
 
@@ -39,7 +40,7 @@ flowchart TB
     B1 --> FRONT
     B1 --> DOCS
     B2 --> FRONT
-    AG -. "70 outils" .-> B1
+    AG -. "71 outils" .-> B1
     B1 <--> API
     B2 <--> API
     B1 <--> RELAY

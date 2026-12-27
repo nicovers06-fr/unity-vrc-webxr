@@ -20,6 +20,15 @@
     <title>Éditeur de map Unity WebXR VRChat</title>
     <meta name="description" content="Un éditeur de map type Unity en WebXR pour créer des maps compatibles VRChat, utilisable en multi-joueurs dans des rooms protégées par code avec avatars et canal vocal." />
     <meta name="theme-color" content="#18141c" />
+    <!-- PWA installable (ADR-0026) : manifest display_override
+         window-controls-overlay puis standalone (frame custom sur
+         Chrome/Edge bureau, fenêtre classique ailleurs, plein écran
+         mobile) ; service worker enregistré uniquement en standalone
+         (client/src/pwa.ts), jamais dans l'espace Muse hébergé. -->
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Map VRChat" />
     <link rel="icon" type="image/png" sizes="64x64" href="data:image/png;base64,__FAVICON_64__" />
     <link rel="icon" type="image/png" sizes="32x32" href="data:image/png;base64,__FAVICON_32__" />
     <link rel="apple-touch-icon" sizes="180x180" href="data:image/png;base64,__APPLE_TOUCH_ICON__" />
