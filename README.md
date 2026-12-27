@@ -47,6 +47,15 @@ Version de référence, celle supportée par VRChat via le Creator Companion
 - **Disposition Unity** : menus File / Edit / Assets / GameObject / Component /
   Window / Help, Hierarchy à gauche, Scene/Game au centre, Inspector à
   droite, Project/Console en bas, panneau VRChat SDK et Room & Vocal.
+  **Zones redimensionnables façon Unity** (Hierarchy, Inspector, panneau du
+  bas, arbre Project, liste Scripts, hauteur du panneau mobile) par drag
+  souris/tactile du bord, double-clic pour réinitialiser une zone,
+  Window > Réinitialiser la disposition (locale), ou clavier sur un bord
+  focalisé (flèches, PageUp/PageDown, Origine). Tailles **strictement
+  locales** à chaque navigateur (localStorage), bornées, retrouvées au
+  rechargement, et **jamais synchronisées** avec les autres créateurs
+  d'une room : elles ne font partie ni du projet, ni des ops P2P, ni du
+  snapshot serveur de la room.
 - **1 projet par room, solo à part** : le projet solo n'est jamais
   synchronisé ; chaque room a son projet complet (scène, scripts, Blueprint
   ID, prefabs) sauvegardé côté serveur et synchronisé en quasi temps réel
@@ -199,7 +208,7 @@ Edit > Preferences. Les objets se référencent par id ou nom exact
 
 ### Lecture (readOnly)
 
-- `get_editor_state` (`readOnly`) — État complet de l'éditeur : projet/scène et contexte (solo ou room, solo mis de côté), nombre d'objets, sélection, outil actif, snap, Play/Pause, onglets et panneaux, plateforme VRChat, Blueprint ID du projet courant, propriétaire/invité, historique undo/redo, prefabs du projet courant et room (code, joueurs, micro).
+- `get_editor_state` (`readOnly`) — État complet de l'éditeur : projet/scène et contexte (solo ou room, solo mis de côté), nombre d'objets, sélection, outil actif, snap, Play/Pause, onglets, panneaux et leurs tailles locales (`panelSizes`, scope `local-browser`, jamais synchronisées), plateforme VRChat, Blueprint ID du projet courant, propriétaire/invité, historique undo/redo, prefabs du projet courant et room (code, joueurs, micro).
 - `list_objects` (`readOnly`) — Hiérarchie complète de la scène : chaque GameObject avec id, nom, type, parent, actif, position/rotation/échelle. Les id servent de référence aux autres outils.
 - `get_object` (`readOnly`) — Détail complet d'un GameObject (comme l'Inspector) : Transform, matériau, collider, rigidbody, lumière/caméra et tous les composants VRChat avec leurs réglages.
 - `validate_vrchat` (`readOnly`) — Validations VRChat de la map (spawn, Scene Descriptor, colliders, pickups, miroirs, budgets) et budgets performance estimés avec rang PC/Quest, comme l'onglet VRChat SDK.
@@ -262,7 +271,7 @@ Edit > Preferences. Les objets se référencent par id ou nom exact
 - `set_play_state` — Play / Pause / reprise / Step / Stop comme les boutons centrés d'Unity. Play incarne l'avatar au Spawn (physique simplifiée) ; Stop restaure la scène d'avant Play. step avance une frame de physique en Play/Pause.
 - `set_tool` — Outil d'édition actif de la barre d'outils : hand (Main, Q), translate (Déplacer, W), rotate (Rotation, E), scale (Échelle, R).
 - `set_snap` — Snap to Grid de la barre d'outils : activation et incrément de grille en mètres (0.1, 0.25, 0.5 ou 1, comme le menu déroulant).
-- `set_editor_view` — Disposition de l'éditeur comme le menu Window et les onglets : vue centrale Scene/Game, onglet du bas (Project, Console, VRChat SDK, Room, Scripts), panneaux Hierarchy/Inspector/bas affichés ou masqués, plateforme VRChat PC/Quest, dossier Project, recherche Hierarchy, et ouverture d'un dialogue (Aide, Preferences, aide VR, New Project).
+- `set_editor_view` — Disposition de l'éditeur comme le menu Window et les onglets : vue centrale Scene/Game, onglet du bas (Project, Console, VRChat SDK, Room, Scripts), panneaux Hierarchy/Inspector/bas affichés ou masqués, tailles locales des zones (`hierarchyWidth`/`inspectorWidth`/`bottomHeight`/`projectTreeWidth`/`scriptListWidth` en px, `mobilePanelHeight` en %, `resetLayout` ; bornées, persistées dans ce navigateur uniquement, jamais synchronisées avec la room), plateforme VRChat PC/Quest, dossier Project, recherche Hierarchy, et ouverture d'un dialogue (Aide, Preferences, aide VR, New Project, documentation).
 - `clear_console` — Vide la Console de l'éditeur (bouton Clear de l'onglet Console).
 - `set_preferences` — Règle les préférences non secrètes : pseudo, couleur d'avatar #rrggbb, URL du relais WebSocket public (wss://…, chaîne vide = signalisation intégrée ou /relay auto-hébergé). Persistées dans l'espace si propriétaire, appliquées à la prochaine connexion room. Les identifiants TURN ne transitent jamais par WebMCP : ils se règlent dans Edit > Preferences.
 - `enter_vr` (`consequential`) — Entre en VR immersive WebXR (bouton « Entrer en VR »), rig au Spawn, manettes Quest actives. Exige un casque/navigateur WebXR et souvent un geste utilisateur : en fenêtre intégrée sans permission, l'aide VR s'ouvre comme au clic.
@@ -322,7 +331,12 @@ client/                  Frontend React + Three.js (éditeur, WebXR)
   src/webmcp.ts          Enregistrement des 63 outils WebMCP (annotations honnêtes)
   src/network.ts         Mesh WebRTC P2P (DataChannel + vocal), signalisation
   src/projectSync.ts     Ops incrémentales du projet remote (diff/apply)
+  src/layout.ts          Tailles locales des zones (localStorage, bornées,
+                         jamais synchronisées avec une room)
+  src/LayoutSeparator.tsx Séparateurs redimensionnables (drag souris/
+                         tactile, clavier, double-clic = reset)
   test-project-sync.ts   Test sync fluide + isolation solo (bun)
+  test-layout.ts         Test disposition locale + non-synchronisation (bun)
   test-catalog.ts        Test catalogue 42 prêts à poser + 42 composants (bun)
   src/api.ts             Client RPC typé vers les actions serveur
 server/

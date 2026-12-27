@@ -44,12 +44,17 @@ html, body { height: 100%; margin: 0; }
 .mono { font-family: ui-monospace, Consolas, "SF Mono", monospace; }
 
 /* Disposition Unity par défaut : Hierarchy | Scene | Inspector, Project/Console en bas.
-   Légère asymétrie : Hierarchy plus étroite que l'Inspector. */
+   Légère asymétrie : Hierarchy plus étroite que l'Inspector.
+   Les tailles viennent de variables posées par App.tsx : disposition
+   STRICTEMENT LOCALE (localStorage du navigateur, jamais synchronisée
+   avec les autres créateurs d'une room), défauts ci-dessous au premier
+   lancement. */
 .unity-grid {
   display: grid;
   height: 100%;
-  grid-template-columns: 228px minmax(0, 1fr) 308px;
-  grid-template-rows: minmax(0, 1fr) 196px;
+  position: relative;
+  grid-template-columns: var(--hierarchy-width, 228px) minmax(0, 1fr) var(--inspector-width, 308px);
+  grid-template-rows: minmax(0, 1fr) var(--bottom-height, 196px);
   grid-template-areas:
     "hierarchy scene inspector"
     "bottom bottom bottom";
@@ -72,11 +77,40 @@ html, body { height: 100%; margin: 0; }
   .area-hierarchy, .area-inspector, .area-bottom {
     position: fixed;
     left: 0; right: 0; bottom: 0;
-    height: 62dvh;
+    height: var(--mobile-panel-height, 62dvh);
     z-index: 40;
     box-shadow: 0 -8px 32px rgba(0,0,0,.55);
   }
+  /* Sur mobile, seuls la poignée de la feuille basse et les splits
+     internes restent actifs ; les séparateurs bureau sont masqués. */
+  .layout-separator-desktop { display: none; }
 }
+@media (min-width: 821px) {
+  .layout-separator-mobile { display: none; }
+}
+
+/* Séparateurs redimensionnables façon Unity (LayoutSeparator.tsx) :
+   zone de prise de 8 px, ligne visible au survol/focus/drag, curseurs
+   col-resize / row-resize, tactile sans scroll (touch-action: none). */
+.layout-separator {
+  position: absolute;
+  z-index: 45;
+  touch-action: none;
+  outline: none;
+  background: transparent;
+}
+.layout-separator::after {
+  content: "";
+  position: absolute;
+  background: transparent;
+  transition: background .12s ease;
+}
+.layout-separator-vertical { width: 8px; cursor: col-resize; }
+.layout-separator-vertical::after { top: 0; bottom: 0; left: 3px; width: 2px; }
+.layout-separator-horizontal { height: 8px; cursor: row-resize; }
+.layout-separator-horizontal::after { left: 0; right: 0; top: 3px; height: 2px; }
+.layout-separator:hover::after, .layout-separator:focus-visible::after { background: var(--sel); }
+.layout-separator.dragging::after { background: var(--accent); }
 
 .panel { background: var(--panel); border-right: 1px solid var(--border); display: flex; flex-direction: column; min-height: 0; min-width: 0; }
 .panel-head { background: var(--header); display: flex; align-items: center; gap: 2px; padding: 0 6px; height: 26px; flex: none; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }

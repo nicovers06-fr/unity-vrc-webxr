@@ -17,6 +17,18 @@ Les raccourcis suivent ceux d'Unity. Ils sont inactifs pendant que tu écris dan
 | **F2** (menu contextuel Hierarchy) | Rename |
 | **Échap** | Fermer les menus et désélectionner |
 
+## Zones de l'éditeur
+
+| Geste | Action |
+| --- | --- |
+| **Glisser le bord d'une zone** (souris/tactile) | Redimensionner Hierarchy, Inspector, panneau du bas, arbre Project, liste Scripts ; sur mobile, bord supérieur du panneau ouvert |
+| **Double-clic sur un bord** | Réinitialiser la taille de cette zone |
+| **Bord focalisé + flèches** | Ajuster la taille au clavier (Maj = pas plus grand) |
+| **Bord focalisé + PageUp/PageDown** | Grand pas |
+| **Bord focalisé + Origine** | Taille par défaut de la zone |
+
+Les tailles sont strictement locales à ton navigateur : jamais synchronisées avec les autres créateurs d'une room. **Window > Réinitialiser la disposition (locale)** remet toutes les zones par défaut.
+
 ## Projet
 
 | Raccourci | Action |

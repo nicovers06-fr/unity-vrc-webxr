@@ -2,7 +2,7 @@
 // l'éditeur Unity par défaut : menus File/Edit/Assets/GameObject/Component/
 // Window/Help, Hierarchy à gauche, Scene/Game au centre, Inspector à droite,
 // Project + Console (+ Room) en bas, raccourcis Q/W/E/R, Ctrl+D, Ctrl+Z/Y, F…
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import {
   Box, Camera, Check, ChevronDown, ChevronRight, Circle, Copy, Download, Eye, EyeOff,
   File, Flag, Folder, Hand, Headset, Lightbulb, Magnet, Mic, MicOff, MoreVertical, Move,
@@ -31,6 +31,11 @@ import {
 } from "./vscodeSync";
 import { api } from "./api";
 import { FIELDS } from "./fields";
+import {
+  DEFAULT_EDITOR_LAYOUT, EDITOR_LAYOUT_LIMITS, clampLayoutValue, normalizeEditorLayout,
+  readEditorLayout, writeEditorLayout, type EditorLayout,
+} from "./layout";
+import { LayoutSeparator } from "./LayoutSeparator";
 
 type LogType = "log" | "warning" | "error";
 interface LogEntry { id: number; type: LogType; text: string; time: string }
@@ -63,11 +68,15 @@ const projectFingerprint = (project: ProjectSnapshot): string => JSON.stringify(
 });
 
 const PLAYER_COLORS = ["#ff7a1a", "#2dd4ee", "#4ade80", "#f472b6", "#facc15", "#a78bfa", "#fb7185", "#38bdf8"];
-// Persistance : base intégrée de l'espace via les actions serveur.
-// loadWorkspace/saveProject = projet SOLO du propriétaire uniquement ;
-// createRoom/joinRoom/saveScene/getScene = projet de LA room concernée.
-// Aucun stockage navigateur : c'était lui qui bloquait la publication du
-// lien public de l'espace.
+// Persistance des projets : base intégrée de l'espace via les actions
+// serveur. loadWorkspace/saveProject = projet SOLO du propriétaire
+// uniquement ; createRoom/joinRoom/saveScene/getScene = projet de LA room
+// concernée. Aucun projet dans le stockage navigateur : c'était lui qui
+// bloquait la publication du lien public de l'espace. Seule exception,
+// strictement locale : les tailles des zones (layout.ts) vivent dans le
+// localStorage de chaque navigateur — jamais dans un projet, jamais dans
+// les ops P2P ni le snapshot d'une room, donc jamais synchronisées entre
+// créateurs.
 
 function NumField({ label, value, onCommit, step = 0.1, ariaLabel }: { label: string; value: number; onCommit: (v: number) => void; step?: number; ariaLabel?: string }) {
   const [text, setText] = useState<string | null>(null);
@@ -176,6 +185,14 @@ export function App() {
   const [showInspector, setShowInspector] = useState(true);
   const [showBottom, setShowBottom] = useState(true);
   const [mobilePanel, setMobilePanel] = useState<"none" | "hierarchy" | "inspector" | "bottom">("none");
+  // Tailles des zones : état STRICTEMENT LOCAL à ce navigateur (voir
+  // layout.ts). Ni le projet, ni les ops P2P, ni le snapshot de room ne
+  // les contiennent : chaque créateur garde sa propre disposition.
+  const [layout, setLayout] = useState<EditorLayout>(() => readEditorLayout());
+  const layoutRef = useRef(layout);
+  layoutRef.current = layout;
+  const gridRef = useRef<HTMLDivElement>(null);
+  const [gridSize, setGridSize] = useState({ width: 0, height: 0 });
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [logFilters, setLogFilters] = useState<Record<LogType, boolean>>({ log: true, warning: true, error: true });
   const [openMenu, setOpenMenu] = useState<string | null>(null);
@@ -326,6 +343,104 @@ export function App() {
     if (!roomCode) log(`Mode solo : projet « ${sceneRef.current.name} ». Tu pourras créer/rejoindre une room depuis l'onglet Room & Vocal ou Window > Popup de démarrage — chaque room a son propre projet, ton solo sera restauré tel quel à la sortie.`);
   }, [log, roomCode]);
   const reopenWelcome = useCallback(() => { setEntered(false); }, []);
+
+  // ---- Disposition locale redimensionnable (jamais synchronisée) ----
+  // Les tailles choisies sont conservées telles quelles ; l'affichage les
+  // borne en plus selon la place réelle pour ne jamais écraser la Scene
+  // quand la fenêtre rétrécit (la préférence revient quand elle s'élargit).
+  useEffect(() => {
+    if (!gridRef.current) return;
+    const ro = new ResizeObserver((entries) => {
+      const rect = entries[0]?.contentRect;
+      if (!rect) return;
+      setGridSize((prev) => (
+        Math.abs(prev.width - rect.width) < 1 && Math.abs(prev.height - rect.height) < 1
+          ? prev
+          : { width: rect.width, height: rect.height }
+      ));
+    });
+    ro.observe(gridRef.current);
+    return () => ro.disconnect();
+  }, []);
+
+  const effectiveLayout = useMemo<EditorLayout>(() => {
+    const next = normalizeEditorLayout(layout);
+    if (gridSize.width > 0) {
+      const centerMin = gridSize.width >= 900 ? 320 : 240;
+      const sidesBudget = Math.max(0, gridSize.width - centerMin);
+      if (showHierarchy && showInspector) {
+        const total = next.hierarchyWidth + next.inspectorWidth;
+        if (total > sidesBudget && total > 0) {
+          next.hierarchyWidth = Math.max(80, Math.floor(next.hierarchyWidth * sidesBudget / total));
+          next.inspectorWidth = Math.max(80, sidesBudget - next.hierarchyWidth);
+        }
+      } else if (showHierarchy) {
+        next.hierarchyWidth = Math.min(next.hierarchyWidth, Math.max(EDITOR_LAYOUT_LIMITS.hierarchyWidth.min, sidesBudget));
+      } else if (showInspector) {
+        next.inspectorWidth = Math.min(next.inspectorWidth, Math.max(EDITOR_LAYOUT_LIMITS.inspectorWidth.min, sidesBudget));
+      }
+      next.projectTreeWidth = Math.min(next.projectTreeWidth, Math.max(EDITOR_LAYOUT_LIMITS.projectTreeWidth.min, Math.floor(gridSize.width * 0.4)));
+      next.scriptListWidth = Math.min(next.scriptListWidth, Math.max(EDITOR_LAYOUT_LIMITS.scriptListWidth.min, Math.floor(gridSize.width * 0.45)));
+    }
+    if (gridSize.height > 0 && showBottom) {
+      next.bottomHeight = Math.min(
+        next.bottomHeight,
+        Math.max(EDITOR_LAYOUT_LIMITS.bottomHeight.min, gridSize.height - 220),
+      );
+    }
+    return next;
+  }, [layout, gridSize, showHierarchy, showInspector, showBottom]);
+
+  // Plafonds dynamiques pendant un drag : la Scene garde toujours sa place.
+  const layoutMax = useCallback((key: keyof EditorLayout): number => {
+    const hard = EDITOR_LAYOUT_LIMITS[key].max;
+    if (gridSize.width <= 0) return hard;
+    const centerMin = gridSize.width >= 900 ? 320 : 240;
+    if (key === "hierarchyWidth") {
+      return Math.min(hard, gridSize.width - centerMin - (showInspector ? effectiveLayout.inspectorWidth : 0));
+    }
+    if (key === "inspectorWidth") {
+      return Math.min(hard, gridSize.width - centerMin - (showHierarchy ? effectiveLayout.hierarchyWidth : 0));
+    }
+    if (key === "bottomHeight") {
+      return gridSize.height > 0 ? Math.min(hard, gridSize.height - 220) : hard;
+    }
+    if (key === "projectTreeWidth") return Math.min(hard, Math.floor(gridSize.width * 0.4));
+    if (key === "scriptListWidth") return Math.min(hard, Math.floor(gridSize.width * 0.45));
+    return hard;
+  }, [gridSize, showHierarchy, showInspector, effectiveLayout]);
+
+  const setLayoutSize = useCallback((key: keyof EditorLayout, value: number) => {
+    const next = { ...layoutRef.current, [key]: clampLayoutValue(key, value, layoutMax(key)) };
+    layoutRef.current = next;
+    setLayout(next);
+    return next;
+  }, [layoutMax]);
+  const commitLayout = useCallback(() => { writeEditorLayout(layoutRef.current); }, []);
+  const resetLayoutSize = useCallback((key: keyof EditorLayout) => {
+    const next = { ...layoutRef.current, [key]: DEFAULT_EDITOR_LAYOUT[key] };
+    layoutRef.current = next;
+    setLayout(next);
+    writeEditorLayout(next);
+  }, []);
+  const resetLayout = useCallback(() => {
+    const next = { ...DEFAULT_EDITOR_LAYOUT };
+    layoutRef.current = next;
+    setLayout(next);
+    writeEditorLayout(next);
+    log("Disposition réinitialisée localement (tailles Unity par défaut). Les autres créateurs de la room ne sont pas affectés.");
+  }, [log]);
+  const setLayoutSizes = useCallback((partial: Partial<EditorLayout>) => {
+    const merged = { ...layoutRef.current };
+    (Object.keys(partial) as (keyof EditorLayout)[]).forEach((key) => {
+      const value = partial[key];
+      if (typeof value === "number") merged[key] = clampLayoutValue(key, value, layoutMax(key));
+    });
+    layoutRef.current = merged;
+    setLayout(merged);
+    writeEditorLayout(merged);
+    return merged;
+  }, [layoutMax]);
 
   const enterVR = useCallback(async () => {
     const spawn = sceneRef.current.objects.find((o) => o.kind === "spawn");
@@ -1626,6 +1741,7 @@ export function App() {
   const wm = {
     scene, selectedId, tool, snapOn, snapInc, playState, centerTab, bottomTab,
     showHierarchy, showInspector, showBottom, platform, blueprintId, prefabs,
+    layout: effectiveLayout, setLayoutSizes, resetLayout,
     pseudo, playerColor, relayUrl, standalone, isOwner, roomCode, signalingMode,
     soloProjectName: soloProjectRef.current?.scene.name ?? null,
     players, micOn, voicePeers, logs, turnConfigured: Boolean(turnUrl.trim()),
@@ -1779,6 +1895,9 @@ export function App() {
         tool: a.tool, snap: { enabled: a.snapOn, increment: a.snapInc },
         playState: a.playState, centerTab: a.centerTab, bottomTab: a.bottomTab,
         panels: { hierarchy: a.showHierarchy, inspector: a.showInspector, bottom: a.showBottom },
+        // Tailles des zones : préférence strictement locale à ce
+        // navigateur, jamais synchronisée avec la room.
+        panelSizes: { ...a.layout, scope: "local-browser" },
         platform: a.platform, blueprintId: a.blueprintId,
         isOwner: a.isOwner, standalone: a.standalone,
         undoDepth: a.undoDepth, redoDepth: a.redoDepth,
@@ -1794,7 +1913,7 @@ export function App() {
       // ---------- Lecture ----------
       {
         name: "get_editor_state",
-        description: "État complet de l'éditeur : projet/scène et son contexte (context solo = projet solo du workspace, context room = projet propre à la room rejointe, avec soloProjectName = projet solo mis de côté intact), nombre d'objets, sélection, outil actif, snap, Play/Pause, onglets et panneaux, plateforme VRChat, Blueprint ID du projet courant, propriétaire/invité, historique undo/redo, prefabs du projet courant et room (code, joueurs, micro).",
+        description: "État complet de l'éditeur : projet/scène et son contexte (context solo = projet solo du workspace, context room = projet propre à la room rejointe, avec soloProjectName = projet solo mis de côté intact), nombre d'objets, sélection, outil actif, snap, Play/Pause, onglets, panneaux et leurs tailles locales (panelSizes, scope local-browser : jamais synchronisées avec la room), plateforme VRChat, Blueprint ID du projet courant, propriétaire/invité, historique undo/redo, prefabs du projet courant et room (code, joueurs, micro).",
         inputSchema: schema({}),
         annotations: { readOnly: true },
         execute: () => toolOk({ state: editorState() }),
@@ -2584,13 +2703,20 @@ export function App() {
       },
       {
         name: "set_editor_view",
-        description: "Disposition de l'éditeur comme le menu Window et les onglets : vue centrale Scene/Game, onglet du bas (Project, Console, VRChat SDK, Room, Scripts), panneaux Hierarchy/Inspector/bas affichés ou masqués, plateforme VRChat PC/Quest, dossier Project, recherche Hierarchy, et ouverture d'un dialogue (Aide, Preferences, aide VR, New Project) ou de la documentation utilisateur (Help > Documentation, /docs dans un nouvel onglet).",
+        description: "Disposition de l'éditeur comme le menu Window et les onglets : vue centrale Scene/Game, onglet du bas (Project, Console, VRChat SDK, Room, Scripts), panneaux Hierarchy/Inspector/bas affichés ou masqués, tailles locales des zones (hierarchyWidth/inspectorWidth/bottomHeight/projectTreeWidth/scriptListWidth en px, mobilePanelHeight en % ; bornées, persistées dans ce navigateur uniquement, jamais synchronisées avec les autres créateurs d'une room), resetLayout pour revenir aux tailles Unity par défaut, plateforme VRChat PC/Quest, dossier Project, recherche Hierarchy, et ouverture d'un dialogue (Aide, Preferences, aide VR, New Project) ou de la documentation utilisateur (Help > Documentation, /docs dans un nouvel onglet).",
         inputSchema: schema({
           centerTab: { type: "string", enum: ["scene", "game"], description: "Onglet central." },
           bottomTab: { type: "string", enum: ["project", "console", "vrcsdk", "room", "scripts"], description: "Onglet du panneau du bas." },
           showHierarchy: { type: "boolean", description: "Panneau Hierarchy visible." },
           showInspector: { type: "boolean", description: "Panneau Inspector visible." },
           showBottom: { type: "boolean", description: "Panneau du bas visible." },
+          hierarchyWidth: { type: "number", minimum: EDITOR_LAYOUT_LIMITS.hierarchyWidth.min, maximum: EDITOR_LAYOUT_LIMITS.hierarchyWidth.max, description: "Largeur locale de la Hierarchy (px)." },
+          inspectorWidth: { type: "number", minimum: EDITOR_LAYOUT_LIMITS.inspectorWidth.min, maximum: EDITOR_LAYOUT_LIMITS.inspectorWidth.max, description: "Largeur locale de l'Inspector (px)." },
+          bottomHeight: { type: "number", minimum: EDITOR_LAYOUT_LIMITS.bottomHeight.min, maximum: EDITOR_LAYOUT_LIMITS.bottomHeight.max, description: "Hauteur locale du panneau du bas (px)." },
+          projectTreeWidth: { type: "number", minimum: EDITOR_LAYOUT_LIMITS.projectTreeWidth.min, maximum: EDITOR_LAYOUT_LIMITS.projectTreeWidth.max, description: "Largeur locale de l'arbre de dossiers Project (px)." },
+          scriptListWidth: { type: "number", minimum: EDITOR_LAYOUT_LIMITS.scriptListWidth.min, maximum: EDITOR_LAYOUT_LIMITS.scriptListWidth.max, description: "Largeur locale de la liste des scripts (px)." },
+          mobilePanelHeight: { type: "number", minimum: EDITOR_LAYOUT_LIMITS.mobilePanelHeight.min, maximum: EDITOR_LAYOUT_LIMITS.mobilePanelHeight.max, description: "Hauteur locale du panneau mobile (% de l'écran)." },
+          resetLayout: { type: "boolean", description: "true = réinitialiser toutes les tailles locales aux valeurs Unity par défaut." },
           platform: { type: "string", enum: ["pc", "quest"], description: "Plateforme cible VRChat (onglet SDK)." },
           projectFolder: { type: "string", enum: ["Assets", "Scenes", "Materials", "Prefabs", "Scripts", "Packages", "VRChat SDK - Worlds", "SDK Prefabs"], description: "Dossier affiché dans Project (SDK Prefabs = Packages > VRChat SDK - Worlds > Prefabs, prefabs officiels du SDK)." },
           hierarchySearch: { type: "string", description: "Recherche dans la Hierarchy (chaîne vide pour effacer)." },
@@ -2613,6 +2739,19 @@ export function App() {
           if (showHierarchy !== undefined) a.setShowHierarchy(showHierarchy);
           if (showInspector !== undefined) a.setShowInspector(showInspector);
           if (showBottom !== undefined) a.setShowBottom(showBottom);
+          // Tailles des zones : locales à ce navigateur, jamais diffusées.
+          const layoutPartial: Partial<EditorLayout> = {};
+          (["hierarchyWidth", "inspectorWidth", "bottomHeight", "projectTreeWidth", "scriptListWidth", "mobilePanelHeight"] as const)
+            .forEach((key) => {
+              const value = asNum(args, key);
+              if (value !== undefined) layoutPartial[key] = value;
+            });
+          let panelSizes = a.layout;
+          if (asBool(args, "resetLayout")) {
+            a.resetLayout();
+            panelSizes = { ...DEFAULT_EDITOR_LAYOUT };
+          }
+          if (Object.keys(layoutPartial).length) panelSizes = a.setLayoutSizes(layoutPartial);
           const hierarchySearch = asString(args, "hierarchySearch");
           if (hierarchySearch !== undefined) a.setHierSearch(hierarchySearch);
           if (dialog === "help") a.setHelpOpen(true);
@@ -2625,6 +2764,7 @@ export function App() {
             view: {
               centerTab: centerTab ?? a.centerTab, bottomTab: bottomTab ?? a.bottomTab,
               platform: platform ?? a.platform, dialog: dialog ?? null,
+              panelSizes: { ...panelSizes, scope: "local-browser" },
             },
           });
         },
@@ -3112,6 +3252,7 @@ export function App() {
       { label: "Hierarchy", checked: showHierarchy, action: () => setShowHierarchy(!showHierarchy) },
       { label: "Inspector", checked: showInspector, action: () => setShowInspector(!showInspector) },
       { label: "Project / Console", checked: showBottom, action: () => setShowBottom(!showBottom) },
+      { label: "Réinitialiser la disposition (locale)", action: () => resetLayout() },
       { sep: true, label: "" },
       { label: "VRChat SDK (Control Panel)", action: () => { setShowBottom(true); setBottomTab("vrcsdk"); setMobilePanel("bottom"); } },
       { label: "Room & Vocal", action: () => { setShowBottom(true); setBottomTab("room"); setMobilePanel("bottom"); } },
@@ -3434,8 +3575,94 @@ export function App() {
         </div>
       )}
 
-      {/* Grille Unity */}
-      <div className={`unity-grid flex-1 min-h-0 ${showHierarchy ? "" : "no-hierarchy"} ${showInspector ? "" : "no-inspector"} ${showBottom ? "" : "no-bottom"}`}>
+      {/* Grille Unity — tailles locales redimensionnables (layout.ts),
+          jamais synchronisées avec les autres créateurs d'une room. */}
+      <div
+        ref={gridRef}
+        className={`unity-grid flex-1 min-h-0 ${showHierarchy ? "" : "no-hierarchy"} ${showInspector ? "" : "no-inspector"} ${showBottom ? "" : "no-bottom"}`}
+        style={{
+          "--hierarchy-width": `${effectiveLayout.hierarchyWidth}px`,
+          "--inspector-width": `${effectiveLayout.inspectorWidth}px`,
+          "--bottom-height": `${effectiveLayout.bottomHeight}px`,
+          "--mobile-panel-height": `${effectiveLayout.mobilePanelHeight}dvh`,
+        } as CSSProperties}
+      >
+        {showHierarchy && (
+          <LayoutSeparator
+            label="Redimensionner la Hierarchy"
+            orientation="vertical"
+            direction={1}
+            value={effectiveLayout.hierarchyWidth}
+            min={EDITOR_LAYOUT_LIMITS.hierarchyWidth.min}
+            max={layoutMax("hierarchyWidth")}
+            onResize={(v) => setLayoutSize("hierarchyWidth", v)}
+            onCommit={commitLayout}
+            onReset={() => resetLayoutSize("hierarchyWidth")}
+            className="layout-separator-desktop"
+            style={{
+              left: effectiveLayout.hierarchyWidth - 4,
+              top: 0,
+              height: showBottom ? `calc(100% - ${effectiveLayout.bottomHeight}px)` : "100%",
+            }}
+          />
+        )}
+        {showInspector && (
+          <LayoutSeparator
+            label="Redimensionner l'Inspector"
+            orientation="vertical"
+            direction={-1}
+            value={effectiveLayout.inspectorWidth}
+            min={EDITOR_LAYOUT_LIMITS.inspectorWidth.min}
+            max={layoutMax("inspectorWidth")}
+            onResize={(v) => setLayoutSize("inspectorWidth", v)}
+            onCommit={commitLayout}
+            onReset={() => resetLayoutSize("inspectorWidth")}
+            className="layout-separator-desktop"
+            style={{
+              right: effectiveLayout.inspectorWidth - 4,
+              top: 0,
+              height: showBottom ? `calc(100% - ${effectiveLayout.bottomHeight}px)` : "100%",
+            }}
+          />
+        )}
+        {showBottom && (
+          <LayoutSeparator
+            label="Redimensionner le panneau du bas"
+            orientation="horizontal"
+            direction={-1}
+            value={effectiveLayout.bottomHeight}
+            min={EDITOR_LAYOUT_LIMITS.bottomHeight.min}
+            max={layoutMax("bottomHeight")}
+            onResize={(v) => setLayoutSize("bottomHeight", v)}
+            onCommit={commitLayout}
+            onReset={() => resetLayoutSize("bottomHeight")}
+            className="layout-separator-desktop"
+            style={{ left: 0, right: 0, bottom: effectiveLayout.bottomHeight - 4 }}
+          />
+        )}
+        {mobilePanel !== "none" && (
+          <LayoutSeparator
+            label="Redimensionner le panneau mobile"
+            orientation="horizontal"
+            direction={-1}
+            value={effectiveLayout.mobilePanelHeight}
+            min={EDITOR_LAYOUT_LIMITS.mobilePanelHeight.min}
+            max={EDITOR_LAYOUT_LIMITS.mobilePanelHeight.max}
+            scale={typeof window !== "undefined" && window.innerHeight > 0 ? 100 / window.innerHeight : 0.15}
+            keyboardStep={2}
+            onResize={(v) => setLayoutSize("mobilePanelHeight", v)}
+            onCommit={commitLayout}
+            onReset={() => resetLayoutSize("mobilePanelHeight")}
+            className="layout-separator-mobile"
+            style={{
+              position: "fixed",
+              left: 0,
+              right: 0,
+              bottom: `calc(${effectiveLayout.mobilePanelHeight}dvh - 4px)`,
+              zIndex: 46,
+            }}
+          />
+        )}
         {/* Hierarchy */}
         {(showHierarchy || isMobilePanel("hierarchy")) && (
           <section className={`panel area-hierarchy ${isMobilePanel("hierarchy") ? "" : "mobile-hidden"}`} aria-label="Hierarchy">
@@ -3600,8 +3827,11 @@ export function App() {
             </div>
 
             {bottomTab === "project" && (
-              <div className="flex flex-1 min-h-0">
-                <div className="w-[150px] flex-none border-r border-[var(--border)] py-1 overflow-y-auto hidden sm:block">
+              <div className="relative flex flex-1 min-h-0">
+                <div
+                  className="flex-none border-r border-[var(--border)] py-1 overflow-y-auto hidden sm:block"
+                  style={{ width: effectiveLayout.projectTreeWidth }}
+                >
                   {["Assets", "Scenes", "Materials", "Prefabs", "Scripts"].map((folder) => (
                     <button
                       key={folder}
@@ -3632,7 +3862,20 @@ export function App() {
                     </button>
                   ))}
                 </div>
-                <div className="flex-1 overflow-y-auto p-2">
+                <LayoutSeparator
+                  label="Redimensionner l'arbre Project"
+                  orientation="vertical"
+                  direction={1}
+                  value={effectiveLayout.projectTreeWidth}
+                  min={EDITOR_LAYOUT_LIMITS.projectTreeWidth.min}
+                  max={layoutMax("projectTreeWidth")}
+                  onResize={(v) => setLayoutSize("projectTreeWidth", v)}
+                  onCommit={commitLayout}
+                  onReset={() => resetLayoutSize("projectTreeWidth")}
+                  className="hidden sm:block"
+                  style={{ left: effectiveLayout.projectTreeWidth - 4, top: 0, bottom: 0 }}
+                />
+                <div className="flex-1 overflow-y-auto p-2 min-w-0">
                   <div className="flex flex-wrap gap-2">
                     {(projectFolder === "Assets" || projectFolder === "Scenes") && (
                       <button
@@ -3883,8 +4126,11 @@ export function App() {
               const compiled = current ? compileScript(current) : null;
               const attached = current ? scene.objects.filter((o) => o.scriptId === current.id) : [];
               return (
-                <div className="flex flex-1 min-h-0">
-                  <div className="w-[190px] flex-none border-r border-[var(--border)] flex flex-col min-h-0">
+                <div className="relative flex flex-1 min-h-0">
+                  <div
+                    className="flex-none border-r border-[var(--border)] flex flex-col min-h-0"
+                    style={{ width: `min(${effectiveLayout.scriptListWidth}px, 55%)` }}
+                  >
                     <div className="flex gap-1 p-1.5 border-b border-[var(--border)]">
                       <button type="button" className="btn flex-1 justify-center !px-1 text-[11px]" onClick={() => createScript("typescript")}>
                         <Plus size={12} /> TypeScript
@@ -3934,6 +4180,18 @@ export function App() {
                       Compilation Udon finale dans Unity.
                     </p>
                   </div>
+                  <LayoutSeparator
+                    label="Redimensionner la liste des scripts"
+                    orientation="vertical"
+                    direction={1}
+                    value={effectiveLayout.scriptListWidth}
+                    min={EDITOR_LAYOUT_LIMITS.scriptListWidth.min}
+                    max={layoutMax("scriptListWidth")}
+                    onResize={(v) => setLayoutSize("scriptListWidth", v)}
+                    onCommit={commitLayout}
+                    onReset={() => resetLayoutSize("scriptListWidth")}
+                    style={{ left: `calc(min(${effectiveLayout.scriptListWidth}px, 55%) - 4px)`, top: 0, bottom: 0 }}
+                  />
                   {current && compiled ? (
                     <div className="flex-1 flex flex-col min-w-0 min-h-0">
                       <div className="flex flex-wrap items-center gap-1.5 px-2 py-1.5 border-b border-[var(--border)]">
@@ -4436,6 +4694,9 @@ export function App() {
                 ["Clic milieu glissé", "Pan (déplacer la vue)"],
                 ["Clic droit + WASD/QE", "Vol dans la Scene (Q : bas, E : haut, Shift : rapide)"],
                 ["Play + WASD", "Marcher avec ton avatar, glisser pour regarder, Espace sauter"],
+                ["Glisser un bord de zone", "Redimensionner Hierarchy, Inspector, panneau du bas, arbre Project ou liste Scripts (souris ou tactile)"],
+                ["Double-clic sur un bord", "Réinitialiser la taille de cette zone ; Window > Réinitialiser la disposition (locale) pour tout remettre par défaut"],
+                ["Bord focalisé + flèches", "Redimensionner au clavier (Maj = pas plus grand, Origine = taille par défaut)"],
               ].map(([k, v]) => (
                 <div key={k} className="contents">
                   <span className="mono text-[var(--cyan)]">{k}</span>
@@ -4443,6 +4704,13 @@ export function App() {
                 </div>
               ))}
             </div>
+            <p className="text-[var(--dim)] mt-3">
+              Les tailles des zones sont <strong className="text-[var(--text)]">strictement locales</strong> :
+              elles sont conservées dans ce navigateur uniquement et retrouvées au rechargement.
+              En room, redimensionner ton Hierarchy, ton Inspector ou ton panneau du bas ne change
+              jamais l'écran des autres créateurs — la disposition ne fait partie ni du projet de la
+              room ni de la synchronisation multi. Sur mobile, glisse le bord supérieur du panneau ouvert.
+            </p>
             <h3 className="font-semibold mt-4">Contrôles VR (manettes Quest)</h3>
             <div className="grid grid-cols-[150px_1fr] gap-y-1.5 mt-2">
               {VR_CONTROL_LINES.map(([k, v]) => (

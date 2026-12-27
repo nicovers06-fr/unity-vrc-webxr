@@ -10,6 +10,16 @@ L'éditeur reprend la disposition par défaut d'Unity. De haut en bas, de gauche
 
 Sur mobile, les panneaux Hierarchy, Inspector et Project s'ouvrent en feuilles par-dessus la vue 3D, depuis les boutons de la barre de statut. Le menu **Window** permet d'afficher ou masquer chaque panneau, d'ouvrir directement le panneau VRChat SDK, Room & Vocal ou la Console, et d'**ouvrir le clone de VS Code** avec les scripts du projet (auto-hébergé ; voir [Scripts](scripts.md)).
 
+## Zones redimensionnables (locales)
+
+Comme dans Unity, les zones se redimensionnent en **glissant leur bord** à la souris ou au tactile : Hierarchy, Inspector, panneau du bas (Project / Console / VRChat SDK / Room & Vocal / Scripts), arbre de dossiers de Project et liste des scripts. Sur mobile, glisse le **bord supérieur** du panneau ouvert pour régler sa hauteur. Les curseurs deviennent `col-resize` / `row-resize` sur les bords, et chaque zone a des tailles minimale et maximale : un panneau ne peut jamais être perdu, et la vue Scene garde toujours sa place.
+
+- **Double-clic sur un bord** : réinitialise la taille de cette zone.
+- **Window > Réinitialiser la disposition (locale)** : remet toutes les zones aux tailles Unity par défaut.
+- **Clavier** : clique ou tabule jusqu'à un bord pour le focaliser, puis flèches pour ajuster (Maj = pas plus grand), PageUp/PageDown pour un grand pas, Origine pour la taille par défaut. Aucune molette n'est requise.
+
+La disposition est **strictement locale** : tes tailles sont conservées dans ton navigateur uniquement et retrouvées au rechargement. Elles ne font partie ni de ton projet solo, ni du projet d'une room, et ne sont **jamais synchronisées** avec les autres créateurs : en multi, redimensionner tes panneaux ne change jamais l'écran des autres participants, et chacun garde sa propre disposition.
+
 ## Les menus
 
 ### File
@@ -43,7 +53,7 @@ Ajouter des composants à l'objet sélectionné : **Physics** (Box / Sphere / Ca
 
 ### Window
 
-Afficher / masquer Hierarchy, Inspector, Project / Console ; ouvrir VRChat SDK (Control Panel), Room & Vocal, Console ; **Entrer en VR (WebXR)**.
+Afficher / masquer Hierarchy, Inspector, Project / Console ; **Réinitialiser la disposition (locale)** (tailles des zones remises par défaut, dans ton navigateur uniquement) ; ouvrir VRChat SDK (Control Panel), Room & Vocal, Console ; **Entrer en VR (WebXR)**.
 
 ### Help
 
