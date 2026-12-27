@@ -2,12 +2,27 @@
 // getUserMedia (vocal client-à-client). Signalisation : relais WebSocket public
 // si une URL est configurée, sinon boîte aux lettres des actions serveur.
 import { api } from "./api";
+import type { ProjectOp } from "./projectSync";
 
 export interface PeerInfo { id: string; pseudo: string; color: string; pos: number[]; yaw: number; mic: boolean }
 export type DataMessage =
   | { t: "presence"; pos: [number, number, number]; yaw: number; mic: boolean }
+  // Projet complet de la room (1 projet par room) : point de
+  // synchronisation explicite (Ctrl+S, sortie de room, nouveau projet).
+  // "scene" reste accepté en réception pour un pair resté sur l'ancienne
+  // version (scène seule).
+  | { t: "project"; sceneJson: string; blueprintId: string; prefabsJson: string }
+  // Synchronisation fluide du projet remote : ops incrémentales
+  // (objet créé/modifié/supprimé, meta) diffusées en quasi temps réel.
+  | { t: "ops"; ops: ProjectOp[] }
   | { t: "scene"; sceneJson: string }
   | { t: "hello"; pseudo: string; color: string };
+
+export interface RoomProject {
+  sceneJson: string;
+  blueprintId: string;
+  prefabsJson: string;
+}
 
 interface NetCallbacks {
   onPeers: (peers: PeerInfo[]) => void;
@@ -62,9 +77,12 @@ export class RoomNetwork {
     return servers;
   }
 
-  async create(sceneJson: string, pseudo: string, color: string) {
+  async create(project: RoomProject, pseudo: string, color: string) {
     this.pseudo = pseudo; this.color = color;
-    const res = await api.createRoom({ pseudo, peerId: this.peerId, color, sceneJson });
+    const res = await api.createRoom({
+      pseudo, peerId: this.peerId, color,
+      sceneJson: project.sceneJson, blueprintId: project.blueprintId, prefabsJson: project.prefabsJson,
+    });
     if (!res.ok) throw new Error(res.error ?? "Création de room impossible.");
     this.code = res.code;
     this.peers = res.peers;
@@ -292,18 +310,24 @@ export class RoomNetwork {
     return true;
   }
 
-  async saveScene(sceneJson: string): Promise<number> {
+  // Sauvegarde le projet complet de CETTE room (et d'elle seule).
+  async saveProject(project: RoomProject): Promise<number> {
     if (!this.code) return 0;
     try {
-      const res = await api.saveScene({ code: this.code, peerId: this.peerId, sceneJson });
+      const res = await api.saveScene({
+        code: this.code, peerId: this.peerId,
+        sceneJson: project.sceneJson, blueprintId: project.blueprintId, prefabsJson: project.prefabsJson,
+      });
       return res.sceneVersion;
     } catch { return 0; }
   }
-  async fetchScene(): Promise<{ sceneJson: string; sceneVersion: number } | null> {
+  async fetchProject(): Promise<(RoomProject & { sceneVersion: number }) | null> {
     if (!this.code) return null;
     try {
       const res = await api.getScene({ code: this.code, peerId: this.peerId });
-      return res.ok ? { sceneJson: res.sceneJson, sceneVersion: res.sceneVersion } : null;
+      return res.ok
+        ? { sceneJson: res.sceneJson, blueprintId: res.blueprintId, prefabsJson: res.prefabsJson, sceneVersion: res.sceneVersion }
+        : null;
     } catch { return null; }
   }
 

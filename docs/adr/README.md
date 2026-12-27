@@ -1,0 +1,23 @@
+# ADR — décisions d'architecture (documents internes)
+
+> **Inaccessible depuis le web.** Ces ADR vivent dans le repo uniquement : pas dans le bundle de déploiement, servis sous aucune route (`/docs/adr`, `/adr`, traversées… = 404, testé), aucun lien depuis l'application ni la documentation publique (`/docs`, sources dans `docs/utilisateur/`). Les spécifications fonctionnelles associées sont dans `docs/specs/`.
+
+Format : contexte, décision, structure de données (diagrammes Mermaid `erDiagram`/`classDiagram` fidèles au code quand la décision porte sur des données : ADR-0001 modèle de scène, 0002 tables et migrations, 0004 messages de signalisation, 0005 messages DataChannel, 0010 scripts, 0011 composants VRC), conséquences, alternatives envisagées. Un ADR accepté ne se réécrit pas : une décision qui change donne un nouvel ADR qui remplace l'ancien (statut « Remplacé par ADR-XXXX »).
+
+| # | Décision | Statut |
+| --- | --- | --- |
+| [0001](0001-vrchat-first-unity-2022-3-22f1.md) | VRChat-first, référence Unity 2022.3.22f1 / SDK Worlds 3.10.7 | Accepté |
+| [0002](0002-sqlite-espace-postgresql-standalone.md) | SQLite dans l'espace, PostgreSQL en standalone, migrations parallèles | Accepté |
+| [0003](0003-front-back-un-seul-port.md) | Front + back + relais + docs : un serveur Node, un seul port | Accepté |
+| [0004](0004-signalisation-integree-et-relais-websocket.md) | Signalisation intégrée par défaut, relais WebSocket en option/auto | Accepté |
+| [0005](0005-mesh-webrtc-8-joueurs.md) | Mesh WebRTC P2P, 8 joueurs maximum, pas de SFU | Accepté |
+| [0006](0006-decouplage-sdk-prive-ci-publique.md) | Découplage du SDK privé pour une CI publique en paquets publics | Accepté |
+| [0007](0007-scp-password-sans-fingerprint.md) | Déploiement SCP par mot de passe, sans fingerprint ni clé SSH | Accepté |
+| [0008](0008-restart-api-alwaysdata.md) | Restart du site via l'API REST alwaysdata après déploiement | Accepté |
+| [0009](0009-webmcp-couverture-complete.md) | WebMCP : couverture complète de l'UI manuelle, annotations honnêtes | Accepté |
+| [0010](0010-typescript-sous-ensemble-udonsharp.md) | TypeScript → Udon# par sous-ensemble documenté, refus explicite | Accepté |
+| [0011](0011-placeholders-vrc-udon.md) | Composants VRChat exportés en placeholders documentés | Accepté |
+| [0012](0012-documentation-publique-specs-adr-internes.md) | Documentation utilisateur publique sur /docs, specs/ADR hors web | Accepté |
+| [0013](0013-un-projet-par-room-solo-non-synchronise.md) | 1 projet par room, projet solo jamais synchronisé, sync remote fluide (ops incrémentales) | Accepté |
+| [0014](0014-clone-vscode-meme-origine.md) | Clone VS Code exporté dans le repo, servi sur /vscode même origine, aller-retour des scripts par session localStorage | Accepté |
+| [0015](0015-agent-ia-languagemodel-gemini-proxy.md) | Agent IA : LanguageModel Chrome en priorité, proxy Gemini streaming côté serveur (clé en variable d'environnement) | Accepté |

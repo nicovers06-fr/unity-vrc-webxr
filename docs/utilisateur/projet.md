@@ -1,0 +1,67 @@
+# Créer et gérer un projet
+
+## Solo ou room : 1 projet par room
+
+L'éditeur a toujours un **contexte** courant, affiché en permanence (barre de menus et barre de statut) : **Projet : nom · Solo** ou **Projet : nom · Room MAP-XXXX-XXXX**.
+
+- **Projet solo** : ton projet personnel, **jamais synchronisé** avec qui que ce soit. Sauvegardé uniquement dans ton workspace propriétaire (ou ta session en invité).
+- **Projet de room** (remote) : chaque room a le sien — scène, scripts, Blueprint ID, prefabs — synchronisé en quasi temps réel entre participants et sauvegardé côté serveur dans la room.
+- Entrer dans une room met le solo de côté intact ; quitter la room le restaure tel quel. Modifier une room ne touche ni ton solo ni les autres rooms. Détail dans [Multi-joueurs](multi-joueurs.md).
+
+## Nouveau projet : File > New Project…
+
+1. Menu **File > New Project…**.
+2. **Nom du projet** : lettres, chiffres et espaces (64 caractères maximum ; les caractères interdits dans un nom de fichier sont retirés automatiquement). Ce nom devient celui de la scène : il s'affiche dans la Hierarchy et sert à l'export (`MonProjet.unity`, `MonProjet-VRChat.zip`, `MonProjet.scene.json`).
+3. **Modèle de départ** :
+   - **Map VRChat** : scène minimale valide — sol, Spawn Point + VRC Scene Descriptor, lumière directionnelle, caméra, cube, miroir, et un script d'exemple `InteractExample` en TypeScript.
+   - **Vide** : caméra + lumière directionnelle seulement, comme une scène Unity neuve. À toi d'ajouter le spawn et le Scene Descriptor (les validations VRChat te le signaleront).
+4. Clique sur **Continuer** : un écran de confirmation liste exactement ce qui va se passer. Lis-le, puis **Créer le nouveau projet**.
+
+Ce que fait la création, en toute transparence :
+
+- Seul le projet du **contexte courant** est remplacé : en solo, ton projet solo (et sa sauvegarde propriétaire) ; en room, le projet de cette room, diffusé aux autres joueurs et sauvegardé dans la room. L'autre contexte n'est jamais touché — en particulier, ton solo mis de côté survit à un New Project en room.
+- Le mode Play est arrêté, la sélection et l'historique Undo/Redo sont réinitialisés.
+- Le **Blueprint ID du contexte courant est effacé** : nouveau projet = nouveau monde VRChat.
+- Les **prefabs du projet courant sont conservés** : ce sont des assets réutilisables.
+
+> Pour garder le travail actuel avant de créer un nouveau projet, annule et exporte-le d'abord : **File > Save As…** (JSON) ou **Builder pour VRChat** (zip).
+
+## New Scene
+
+**File > New Scene** remplace la scène par le modèle Map VRChat par défaut (`SampleScene`), dans le projet courant, sans toucher au Blueprint ID ni aux prefabs. C'est annulable par **Ctrl+Z**.
+
+## Sauvegarder
+
+- **Ctrl+S** (ou File > Save, ou l'icône disquette) : sauvegarde le projet du contexte courant, et lui seul. **En room** : le projet de la room côté serveur (tout joueur, invité inclus). **En solo** : ton projet solo côté serveur **si tu es propriétaire** (voir [Démarrage](demarrage.md#proprietaire-ou-invite-ou-vit-ton-projet)) ; en session invité solo, un message t'explique que ton travail vit dans la session : exporte en JSON ou en zip pour le conserver.
+- La plupart des modifications sont aussi persistées automatiquement, dans le contexte courant uniquement, avec un léger délai. En room, elles sont en plus diffusées aux autres participants en quasi temps réel (changements incrémentaux). Ctrl+S reste le geste « je sauvegarde maintenant » explicite.
+- **File > Save As… (JSON de scène)** : télécharge `<NomDuProjet>.scene.json`, la scène complète (objets, composants VRChat, scripts). Réimportable ici même, partageable, versionnable. C'est ta copie de sécurité universelle, propriétaire ou invité.
+
+## Importer une scène
+
+**File > Open Scene… (.unity / .json)**, **Assets > Import New Asset…**, ou le bouton **Import .unity / .json** de l'onglet Project. Deux formats acceptés :
+
+- **JSON de l'éditeur** (`.scene.json` exporté d'ici) : restauration complète, objets, composants VRChat et scripts inclus.
+- **Scène Unity `.unity` en YAML texte** (Force Text) : l'éditeur reconstruit les GameObjects, la hiérarchie, les Transforms, les primitives builtin (Cube, Sphere, Capsule, Cylinder, Plane, Quad), les colliders, les lumières et les caméras. Un `.unity` **binaire est refusé** avec un message clair : réexporte ta scène Unity en Force Text (Project Settings > Editor > Asset Serialization = Force Text) puis réimporte-la.
+
+L'import remplace la scène du contexte courant et est annulable par **Ctrl+Z**. En room, l'import est diffusé aux autres participants et sauvegardé dans le projet de la room ; ton solo n'est pas touché. En solo, aucune room n'est touchée.
+
+## Prefabs du projet
+
+Un prefab est un objet modèle que tu réutilises d'une map à l'autre. Les prefabs appartiennent au **projet courant** : ceux de ton solo restent au solo, ceux d'une room sont partagés et sauvegardés avec le projet de la room. Créer une room en copiant ton solo copie aussi ses prefabs comme point de départ, puis les deux listes divergent sans se toucher.
+
+1. Sélectionne un objet, puis **Assets > Create Prefab from Selected** (ou crée-le depuis l'onglet Project). Il apparaît dans **Project > Prefabs** sous le nom de l'objet. Créer un prefab du même nom remplace l'ancien.
+2. **Double-clique** un prefab dans Project pour l'instancier dans la scène (il devient la sélection, prêt à placer). Chaque instance est un objet indépendant : la modifier ne modifie pas le prefab.
+3. Les prefabs sont sauvegardés avec le projet courant (solo propriétaire, ou room côté serveur), et conservés quand tu crées un nouveau projet dans ce contexte. En session invité solo, ils vivent dans la session.
+4. Suppression : depuis l'onglet Project (ou l'outil WebMCP `delete_prefab`). Les instances déjà posées dans la scène ne sont pas touchées.
+
+À ne pas confondre avec les **prefabs officiels du SDK VRChat Worlds** (Project > Packages > VRChat SDK - Worlds > Prefabs : VRCWorld, VRCMirror, lecteurs vidéo, AvatarPedestal, VRCChair3, VRCPortalMarker, SimplePenSystem, Udon Variable Sync) : ils appartiennent au SDK, pas à ton projet, et l'export les référence par leur chemin dans le package `com.vrchat.worlds` au lieu de les copier. Voir [Objets et composants VRChat](objets-composants.md).
+
+Note honnête : un prefab capture **un** GameObject avec ses réglages (Transform, matériau, colliders, composants VRChat, script attaché), pas un sous-arbre entier. Pour un ensemble d'objets, exporte la scène en JSON ou duplique le parent (Ctrl+D duplique aussi les enfants).
+
+## Blueprint ID
+
+Après ton premier Build & Publish dans Unity, le SDK attribue à ton monde un **Blueprint ID** (`wrld_…`). Note-le dans l'onglet **VRChat SDK > Content Manager — Blueprint ID** : il est sauvegardé avec le projet du contexte courant (solo ou room — chaque room a le sien) pour retrouver ton monde d'une session à l'autre. Un nouveau projet le réinitialise volontairement, dans son contexte uniquement.
+
+## Undo / Redo
+
+**Ctrl+Z** annule, **Ctrl+Y** (ou Ctrl+Shift+Z) refait — y compris les créations, suppressions, imports, New Scene, et les modifications faites en VR ou par un agent WebMCP. Les glissers de gizmo et les saisies au grip comptent pour une seule étape d'historique. Les modifications reçues des autres joueurs en multi ne polluent pas ton historique.

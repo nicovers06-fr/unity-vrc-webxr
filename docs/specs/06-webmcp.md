@@ -1,0 +1,66 @@
+# Spec 06 — WebMCP
+
+Documents internes, inaccessibles depuis le web (voir [README](README.md)).
+
+Implémentation : définitions des outils dans `client/src/App.tsx` (registre `wm`/`wmRef`), enregistrement `client/src/webmcp.ts`. Décision : ADR-0009. Liste publique : documentation utilisateur, page WebMCP.
+
+## 1. Principe de parité
+
+**Tout ce qui se fait à la main se fait en WebMCP.** Chaque outil appelle les mêmes fonctions que l'UI (création, mutation, room, export, scripts…) : Undo, diffusion multi, persistance et validations s'appliquent à l'identique. Toute nouvelle fonction manuelle doit ajouter ou étendre un outil dans le même changement (exemple : Help > Documentation ⇒ `set_editor_view` dialog=`documentation`).
+
+## 2. Enregistrement
+
+```mermaid
+sequenceDiagram
+    participant UI as Éditeur (App.tsx)
+    participant WM as webmcp.ts
+    participant NAV as Navigateur
+    participant AG as Agent WebMCP
+    UI->>WM: registerWebMcpTools(66 outils, log)
+    WM->>NAV: document.modelContext ?? navigator.modelContext
+    alt API absente
+        WM-->>UI: available=false, log Console discret<br/>éditeur inchangé, liste dans Help
+    else API présente
+        loop chaque outil
+            WM->>NAV: registerTool({name, description, inputSchema,<br/>annotations readOnlyHint/consequentialHint, execute})
+        end
+        WM-->>UI: registered n/66, échecs éventuels loggés
+        AG->>NAV: découverte des outils
+        AG->>UI: execute(args) via le navigateur
+        UI-->>AG: {content:[{type:"text", text: JSON {ok, …}}], isError?}
+    end
+```
+
+- Format d'enregistrement prouvé sur Chrome WebMCP (2026-12-26) : annotations déclarées `readOnlyHint` / `consequentialHint`, ressorties `readOnly` / `consequential` côté découverte.
+- Enveloppe `wrapTool` : toute mutation ferme l'écran d'accueil (l'utilisateur voit le résultat) ; exceptions converties en erreurs françaises structurées, jamais brutes.
+- Résultats : JSON lisible `{ok:true, …}` ou `{ok:false, error}` avec `isError`.
+
+## 3. Inventaire (66 outils)
+
+- **Lecture readOnly (13)** : `get_editor_state`, `list_objects`, `get_object`, `validate_vrchat`, `list_prefabs`, `list_sdk_prefabs` (recherche optionnelle, catalogue `SDK_PREFABS`), `list_materials`, `get_preferences`, `get_room_state`, `get_console_logs`, `list_scripts`, `get_script`, `compile_script`.
+- **Objets** : `create_object`, `delete_object`†, `duplicate_object`, `rename_object`, `set_parent`, `set_object_active`, `set_tag_layer`.
+- **Transform/caméra** : `set_transform`, `move_object`, `rotate_object`, `scale_object`, `reset_transform`, `focus_object`, `frame_all`, `zoom_camera`.
+- **Matériaux/composants** : `set_material`, `set_collider`, `set_rigidbody`, `set_light`, `set_camera_fov`, `set_vrc_component` (énumération = les 42 clés de `VRC_COMPONENT_CATALOG`, réglages via `settings` validés par `applyVrcSettings`, anciens paramètres capacity/respawnHeight/proximity/orientation conservés en alias ; `create_object.kind` énumère les 53 kinds dont les 42 prêts à poser ; `list_objects`/`get_object` exposent les composants actifs de chaque objet).
+- **Projet/scène** : `new_project`†, `new_scene`†, `rename_scene`, `save_project`†, `export_scene_json`†, `export_vrchat_zip`†, `import_scene_json`†, `import_unity_scene`†, `set_blueprint_id`.
+- **Édition/vue** : `select_object`, `undo`, `redo`, `set_play_state`, `set_tool`, `set_snap`, `set_editor_view` (onglets, docking `dockTab`/`dockZone`/`dockIndex`, agent IA `aiEnabled`/`aiPanel` — état local —, panneaux, plateforme, dossier Project, recherche Hierarchy, dialogues help/settings/vrHelp/newProject/documentation), `clear_console`, `set_preferences`, `enter_vr`†.
+- **Multi** : `create_room`† (paramètres `projectSource` copy/new, `projectName`, `template` : projet propre à la room), `join_room`† (charge le projet de la room, solo mis de côté), `leave_room`† (flush room + restauration solo), `set_microphone`†. `get_editor_state`/`get_room_state` exposent le contexte (`context` solo/room, `roomCode`, `soloProjectName`) ; aucun outil ne peut écrire dans l'autre contexte (ADR-0013).
+- **Prefabs** : `create_prefab`, `instantiate_prefab`, `delete_prefab`† (prefabs du projet courant) ; `instantiate_sdk_prefab` (prefabs officiels du SDK, énumération = ids de `SDK_PREFABS`, parent/position optionnels, racine forcée pour VRCWorld/VRCPortalMarker). `list_objects`/`get_object`/`get_editor_state` exposent `sdkPrefab`/`sdkPrefabCount`/`sdkPrefabInstances` ; `set_editor_view.projectFolder` accepte `Packages`, `VRChat SDK - Worlds`, `SDK Prefabs`.
+- **Scripts** : `create_script`, `update_script`, `delete_script`†, `attach_script`, `open_vscode`† (clone VS Code /vscode avec les scripts du projet courant, aller-retour des modifications ; repli explicatif hors standalone, URL de session renvoyée si l'onglet est bloqué).
+
+† = `consequential` (16 au total). Descriptions et schémas d'entrée en français, `additionalProperties:false`, énumérations fermées (kinds, tags, layers, composants…).
+
+## 4. Conventions d'arguments
+
+- Référence d'objet : id ou nom exact ; omis = sélection ; nom ambigu = erreur listant les id candidats ; introuvable = erreur guidant vers `list_objects`.
+- Validation stricte côté outil : types, vecteurs [x,y,z] finis, couleurs `#rrggbb`, énumérations avec valeurs possibles dans le message d'erreur.
+- Exports : JSON renvoyé dans le résultat (`sceneJson`, téléchargement optionnel) ; zip généré et téléchargé comme le menu, métadonnées renvoyées.
+- **Jamais exposés** : identifiants/mot de passe TURN (ni lecture ni écriture) ; `get_preferences` expose pseudo, couleur, URL relais, standalone, propriétaire, `turnConfigured` booléen seulement.
+
+## 5. Vérification
+
+Découverte et appels réels effectués avec le CLI WebMCP du propriétaire contre le serveur local (2026-12-26) : 63 outils découverts à l'époque (66 depuis l'ajout des prefabs SDK puis de `open_vscode`, `list_sdk_prefabs`/`instantiate_sdk_prefab` couverts par `client/test-catalog.ts` côté modèle), lectures et mutations appelées, refus des consequential sans confirmation vérifié (`delete_object`). Non vérifié par ce canal : room réelle complète et entrée VR casque (dépendent de l'environnement).
+
+## 6. Limites connues
+
+- API expérimentale : disponibilité selon navigateur/flags ; aucun repli serveur (les outils vivent dans la page ouverte).
+- L'agent agit dans la session de l'utilisateur : mêmes droits propriétaire/invité que l'UI.

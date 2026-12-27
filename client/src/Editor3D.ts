@@ -1,7 +1,9 @@
 // Vue Scene 3D façon Unity : grille, gizmo TransformControls, sélection au clic,
 // caméra créateur aux gestes Unity (Alt+glisser gauche = orbite, molette ou
 // Alt+glisser droit = zoom, clic milieu = pan, clic droit + WASD/QE = vol),
-// avatars boules à 2 yeux avec nametag, WebXR immersive-vr.
+// avatars boules à 2 yeux avec nametag, WebXR immersive-vr avec les deux
+// manettes Quest : rayons de pointage, sélection à la gâchette, saisie au grip,
+// déplacement au stick gauche, snap turn + hauteur au stick droit.
 import * as THREE from "three";
 import { TransformControls } from "three/addons/controls/TransformControls.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
@@ -11,6 +13,22 @@ export type ToolMode = "hand" | "translate" | "rotate" | "scale";
 export interface Presence { id: string; pseudo: string; color: string; pos: Vec3; yaw: number; mic: boolean }
 
 export type EnterVRResult = "started" | "blocked" | "unsupported" | "refused";
+
+// Aide unique, affichée dans le casque au démarrage de la session VR, dans la
+// Console et dans la fenêtre d'aide bureau : les trois surfaces disent la même
+// chose. Mapping gamepad Quest vérifié (xr-standard) : gâchette = bouton 0,
+// grip = 1, clic stick = 3, A/X = 4, B/Y = 5, stick = axes 2/3.
+export const VR_CONTROL_LINES: [string, string][] = [
+  ["Gâchette", "Sélectionner l'objet pointé (vide = désélectionner)"],
+  ["Grip maintenu", "Saisir l'objet pointé et le déplacer avec la main"],
+  ["Stick gauche", "Se déplacer dans la map (selon le regard)"],
+  ["Stick droit ← →", "Rotation crantée de 30° (snap turn)"],
+  ["Stick droit ↑ ↓", "Monter / descendre"],
+  ["A / X", "Dupliquer la sélection, ou créer un cube devant soi"],
+  ["B / Y", "Supprimer la sélection"],
+  ["Clic stick gauche", "Undo"],
+  ["Clic stick droit", "Afficher / masquer cette aide"],
+];
 
 // WebXR exige la permission « xr-spatial-tracking » : quand l'éditeur est
 // affiché dans une fenêtre intégrée (iframe) sans cette permission, le
@@ -42,19 +60,320 @@ function isPermissionsPolicyRefusal(err: unknown): boolean {
 interface Callbacks {
   onSelect: (id: string | null) => void;
   onTransform: (id: string, pos: Vec3, rot: Vec3, scale: Vec3, commit: boolean) => void;
+  // Saisie VR annulée sans changement (objet supprimé à distance, aucun
+  // mouvement) : l'app doit oublier le snapshot pré-saisie, sinon le prochain
+  // drag hériterait d'un undo périmé.
+  onTransformCancel: () => void;
+  // Boutons VR A/X, B/Y et clic stick gauche : l'app applique ses actions
+  // d'édition habituelles (undo et diffusion multi inclus).
+  onVrPrimary: (selectedId: string | null, createPos: Vec3) => void;
+  onVrDelete: (selectedId: string | null) => void;
+  onVrUndo: () => void;
   onLog: (msg: string, type: "log" | "warning" | "error") => void;
+}
+
+type VrHand = "left" | "right" | "none";
+
+interface VrPanel {
+  mesh: THREE.Mesh;
+  canvas: HTMLCanvasElement;
+  ctx: CanvasRenderingContext2D | null;
+  texture: THREE.CanvasTexture;
+}
+
+interface VrControllerState {
+  index: number;
+  target: THREE.Group; // target ray space (pointage)
+  grip: THREE.Group; // grip space (modèle en main + saisie)
+  model: THREE.Group;
+  ray: THREE.Mesh;
+  rayMaterial: THREE.MeshBasicMaterial;
+  hitMarker: THREE.Mesh;
+  accentMaterials: THREE.MeshStandardMaterial[];
+  gripPad: THREE.Mesh;
+  labelCanvas: HTMLCanvasElement;
+  labelTexture: THREE.CanvasTexture;
+  source: XRInputSource | null;
+  handedness: VrHand;
+  hoverId: string | null;
+  buttons: boolean[];
+  snapArmed: boolean;
+}
+
+interface VrGrab {
+  controllerIndex: number;
+  id: string;
+  group: THREE.Group;
+  // Transform monde de l'objet relativement à la main, figée à la saisie :
+  // l'objet suit ensuite la main en 1:1 (position + orientation).
+  relative: THREE.Matrix4;
+  startPos: THREE.Vector3;
+  startQuat: THREE.Quaternion;
+  lastEmit: number;
+}
+
+function makeVrPanel(width: number, height: number, canvasW: number, canvasH: number): VrPanel {
+  const canvas = document.createElement("canvas");
+  canvas.width = canvasW;
+  canvas.height = canvasH;
+  const ctx = canvas.getContext("2d");
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.anisotropy = 4;
+  const mesh = new THREE.Mesh(
+    new THREE.PlaneGeometry(width, height),
+    new THREE.MeshBasicMaterial({ map: texture, transparent: true, depthTest: false, side: THREE.DoubleSide }),
+  );
+  mesh.renderOrder = 30;
+  mesh.visible = false;
+  return { mesh, canvas, ctx, texture };
+}
+
+function drawVrHelpPanel(panel: VrPanel) {
+  const { ctx, canvas, texture } = panel;
+  if (!ctx) return;
+  const w = canvas.width;
+  const h = canvas.height;
+  ctx.clearRect(0, 0, w, h);
+  ctx.fillStyle = "rgba(16,19,24,0.88)";
+  ctx.beginPath();
+  ctx.roundRect(6, 6, w - 12, h - 12, 28);
+  ctx.fill();
+  ctx.strokeStyle = "rgba(45,212,238,0.75)";
+  ctx.lineWidth = 3;
+  ctx.stroke();
+  ctx.textBaseline = "middle";
+  ctx.fillStyle = "#ff7a1a";
+  ctx.font = "bold 46px system-ui, sans-serif";
+  ctx.textAlign = "left";
+  ctx.fillText("Contrôles VR — manettes Quest", 44, 58);
+  let y = 128;
+  for (const [key, action] of VR_CONTROL_LINES) {
+    ctx.fillStyle = "#2dd4ee";
+    ctx.font = "bold 35px system-ui, sans-serif";
+    ctx.fillText(key, 44, y);
+    ctx.fillStyle = "#e8eaed";
+    ctx.font = "35px system-ui, sans-serif";
+    ctx.fillText(action, 430, y, w - 474);
+    y += 52;
+  }
+  ctx.fillStyle = "#9aa4b2";
+  ctx.font = "30px system-ui, sans-serif";
+  ctx.fillText("Gâchette sur ce panneau ou clic stick droit : masquer l'aide.", 44, h - 42);
+  texture.needsUpdate = true;
+}
+
+function drawVrToast(panel: VrPanel, text: string) {
+  const { ctx, canvas, texture } = panel;
+  if (!ctx) return;
+  const w = canvas.width;
+  const h = canvas.height;
+  ctx.clearRect(0, 0, w, h);
+  ctx.fillStyle = "rgba(16,19,24,0.85)";
+  ctx.beginPath();
+  ctx.roundRect(4, 4, w - 8, h - 8, 24);
+  ctx.fill();
+  ctx.strokeStyle = "rgba(255,122,26,0.8)";
+  ctx.lineWidth = 3;
+  ctx.stroke();
+  ctx.fillStyle = "#ffffff";
+  ctx.font = "bold 40px system-ui, sans-serif";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(text, w / 2, h / 2 + 2, w - 56);
+  texture.needsUpdate = true;
+}
+
+function drawControllerLabel(canvas: HTMLCanvasElement, texture: THREE.CanvasTexture, text: string, color: string) {
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.fillStyle = "rgba(10,12,16,0.78)";
+  ctx.beginPath();
+  ctx.roundRect(18, 22, canvas.width - 36, canvas.height - 44, 30);
+  ctx.fill();
+  ctx.fillStyle = color;
+  ctx.font = "bold 52px system-ui, sans-serif";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(text, canvas.width / 2, canvas.height / 2 + 2);
+  texture.needsUpdate = true;
+}
+
+// Modèle de manette simple mais lisible : manche, tête, anneau de tracking,
+// gâchette, grip latéral, stick et boutons A/B (ou X/Y), étiquette GAUCHE /
+// DROITE. La couleur d'accent suit la main (cyan = gauche, orange = droite).
+function buildControllerModel(): {
+  model: THREE.Group;
+  accentMaterials: THREE.MeshStandardMaterial[];
+  gripPad: THREE.Mesh;
+  labelCanvas: HTMLCanvasElement;
+  labelTexture: THREE.CanvasTexture;
+} {
+  const model = new THREE.Group();
+  const dark = new THREE.MeshStandardMaterial({ color: "#20242b", roughness: 0.45, metalness: 0.2 });
+  const accent = new THREE.MeshStandardMaterial({ color: "#a78bfa", roughness: 0.35, metalness: 0.1, emissive: "#2a1a4d" });
+  const accentMaterials = [accent];
+
+  const handle = new THREE.Mesh(new THREE.CapsuleGeometry(0.026, 0.11, 6, 16), dark);
+  handle.position.set(0, -0.055, 0.012);
+  handle.rotation.x = -0.48;
+  model.add(handle);
+
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.052, 24, 18), dark);
+  head.scale.set(1, 0.78, 1.25);
+  head.position.set(0, 0.025, -0.025);
+  model.add(head);
+
+  const ring = new THREE.Mesh(new THREE.TorusGeometry(0.056, 0.008, 10, 36), accent);
+  ring.position.set(0, 0.058, -0.008);
+  ring.rotation.x = 0.35;
+  model.add(ring);
+
+  const trigger = new THREE.Mesh(new THREE.BoxGeometry(0.034, 0.07, 0.018), accent);
+  trigger.position.set(0, -0.018, -0.062);
+  trigger.rotation.x = -0.35;
+  model.add(trigger);
+
+  const gripPad = new THREE.Mesh(new THREE.BoxGeometry(0.014, 0.075, 0.04), accent);
+  gripPad.position.set(0.033, -0.055, 0.01);
+  gripPad.rotation.x = -0.48;
+  model.add(gripPad);
+
+  const stickBase = new THREE.Mesh(new THREE.CylinderGeometry(0.019, 0.021, 0.016, 20), dark);
+  stickBase.position.set(0, 0.07, 0.008);
+  const stickCap = new THREE.Mesh(new THREE.SphereGeometry(0.019, 20, 14), accent);
+  stickCap.scale.y = 0.55;
+  stickCap.position.set(0, 0.082, 0.008);
+  model.add(stickBase, stickCap);
+
+  for (const side of [-1, 1]) {
+    const button = new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.011, 0.01, 16), side < 0 ? dark : accent);
+    button.position.set(side * 0.03, 0.064, 0.038);
+    model.add(button);
+  }
+
+  const labelCanvas = document.createElement("canvas");
+  labelCanvas.width = 384;
+  labelCanvas.height = 128;
+  const labelTexture = new THREE.CanvasTexture(labelCanvas);
+  labelTexture.colorSpace = THREE.SRGBColorSpace;
+  const label = new THREE.Sprite(new THREE.SpriteMaterial({ map: labelTexture, depthTest: false, transparent: true }));
+  label.scale.set(0.19, 0.063, 1);
+  label.position.set(0, 0.165, 0.02);
+  label.renderOrder = 25;
+  model.add(label);
+  drawControllerLabel(labelCanvas, labelTexture, "MANETTE", "#a78bfa");
+
+  return { model, accentMaterials, gripPad, labelCanvas, labelTexture };
+}
+
+function applyDeadzone(value: number, deadzone = 0.18): number {
+  const abs = Math.abs(value);
+  if (abs <= deadzone) return 0;
+  return Math.sign(value) * Math.min(1, (abs - deadzone) / (1 - deadzone));
 }
 
 function geometryFor(kind: GameObjectData["kind"]): THREE.BufferGeometry {
   switch (kind) {
-    case "sphere": return new THREE.SphereGeometry(0.5, 32, 20);
-    case "capsule": return new THREE.CapsuleGeometry(0.5, 1, 8, 20);
-    case "cylinder": return new THREE.CylinderGeometry(0.5, 0.5, 1, 28);
-    case "plane": return new THREE.PlaneGeometry(10, 10);
-    case "quad": case "mirror": case "video": return new THREE.PlaneGeometry(1, 1);
+    case "sphere": case "audioZone": return new THREE.SphereGeometry(0.5, 32, 20);
+    case "capsule": case "pickupProp": return new THREE.CapsuleGeometry(0.5, 1, 8, 20);
+    case "cylinder": case "teleportPad": case "teleportDestination":
+      return new THREE.CylinderGeometry(0.5, 0.5, 1, 28);
+    case "plane": case "floor": case "ceiling": return new THREE.PlaneGeometry(10, 10);
+    case "quad": case "mirror": case "video": case "textPanel":
+    case "billboardSign": case "imageFrame": case "urlInputPanel":
+    case "bigVideoScreen": case "uiCanvas": case "uiPanel": case "uiButton":
+    case "uiToggle": case "uiSlider": case "uiInputField": case "uiText":
+    case "uiImage": case "uiScrollView": case "uiDropdown":
+      return new THREE.PlaneGeometry(1, 1);
     case "pedestal": return new THREE.CylinderGeometry(0.5, 0.6, 1, 28);
     default: return new THREE.BoxGeometry(1, 1, 1);
   }
+}
+
+// Prêts à poser composites : reconnaissables dans la vue Scene (l'export
+// .unity reste une primitive simple aux dimensions de l'objet).
+// Chaque pièce est un mesh "mesh-part" avec un facteur d'ombrage relatif
+// à la couleur de l'objet (userData.shade), recalculé à chaque sync.
+const COMPOSITE_PARTS: Partial<Record<GameObjectData["kind"], {
+  size: [number, number, number]; at: [number, number, number]; shade: number;
+}[]>> = {
+  stairs: [0, 1, 2, 3, 4].map((i) => ({
+    size: [1, 0.2 + i * 0.2, 0.2] as [number, number, number],
+    at: [0, -0.4 + i * 0.1, -0.4 + i * 0.2] as [number, number, number],
+    shade: 0.85 + i * 0.06,
+  })),
+  sofa: [
+    { size: [1, 0.45, 1], at: [0, -0.28, 0], shade: 1 },
+    { size: [1, 0.75, 0.22], at: [0, 0.05, 0.39], shade: 0.85 },
+    { size: [0.16, 0.55, 1], at: [-0.42, -0.1, 0], shade: 0.9 },
+    { size: [0.16, 0.55, 1], at: [0.42, -0.1, 0], shade: 0.9 },
+  ],
+  bed: [
+    { size: [1, 0.55, 1], at: [0, -0.22, 0], shade: 1 },
+    { size: [1, 0.9, 0.12], at: [0, 0.05, 0.44], shade: 0.75 },
+    { size: [0.7, 0.22, 0.3], at: [0, 0.12, 0.28], shade: 1.35 },
+  ],
+  table: [
+    { size: [1, 0.12, 1], at: [0, 0.44, 0], shade: 1.1 },
+    { size: [0.09, 0.88, 0.09], at: [-0.42, -0.06, -0.42], shade: 0.8 },
+    { size: [0.09, 0.88, 0.09], at: [0.42, -0.06, -0.42], shade: 0.8 },
+    { size: [0.09, 0.88, 0.09], at: [-0.42, -0.06, 0.42], shade: 0.8 },
+    { size: [0.09, 0.88, 0.09], at: [0.42, -0.06, 0.42], shade: 0.8 },
+  ],
+  door: [
+    { size: [1, 1, 1], at: [0, 0, 0], shade: 1 },
+    { size: [0.1, 0.06, 0.5], at: [0.38, 0, -0.4], shade: 1.8 },
+  ],
+  barrier: [
+    { size: [1, 0.3, 1], at: [0, 0.25, 0], shade: 1 },
+    { size: [0.06, 1, 1.6], at: [-0.45, 0, 0], shade: 0.55 },
+    { size: [0.06, 1, 1.6], at: [0.45, 0, 0], shade: 0.55 },
+  ],
+  interactButton: [
+    { size: [1, 1, 0.6], at: [0, 0, 0.2], shade: 0.45 },
+    { size: [0.62, 0.62, 0.7], at: [0, 0, -0.25], shade: 1.15 },
+  ],
+};
+
+// Libellé affiché sur les panneaux/éléments UI dans la vue Scene.
+function panelTextOf(o: GameObjectData): string {
+  const v = o.vrc;
+  if (!v) return "";
+  if (v.textMeshPro?.enabled && v.textMeshPro.text) return v.textMeshPro.text;
+  if (v.uiText?.enabled && v.uiText.text) return v.uiText.text;
+  if (v.uiButton?.enabled && v.uiButton.text) return v.uiButton.text;
+  if (v.uiToggle?.enabled && v.uiToggle.label) return v.uiToggle.label;
+  if (v.uiInputField?.enabled) return v.uiInputField.text || v.uiInputField.placeholder;
+  if (v.uiDropdown?.enabled) {
+    const options = v.uiDropdown.options.split(",").map((x) => x.trim()).filter(Boolean);
+    return `${options[v.uiDropdown.value] ?? ""} ▾`;
+  }
+  if (v.urlInputField) return "https://…";
+  return "";
+}
+
+function textSprite(text: string): THREE.Sprite {
+  const canvas = document.createElement("canvas");
+  canvas.width = 1024; canvas.height = 256;
+  const ctx = canvas.getContext("2d");
+  if (ctx) {
+    ctx.fillStyle = "#ffffff";
+    ctx.font = "bold 92px system-ui, sans-serif";
+    ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    const lines = text.split("\n").slice(0, 3);
+    lines.forEach((line, i) => {
+      ctx.fillText(line, 512, 128 + (i - (lines.length - 1) / 2) * 100, 980);
+    });
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false }));
+  sprite.scale.set(0.92, 0.23, 1);
+  sprite.position.z = -0.06;
+  sprite.renderOrder = 5;
+  return sprite;
 }
 
 function nametagSprite(pseudo: string, color: string): THREE.Sprite {
@@ -140,6 +459,30 @@ export class Editor3D {
   paused = false;
   private lastTime = performance.now();
   private selectionBox: THREE.BoxHelper | null = null;
+  private selectionBoxTarget: THREE.Group | null = null;
+  // ---- État VR ----
+  private vrControllers: VrControllerState[] = [];
+  private vrGrab: VrGrab | null = null;
+  private vrHelpPanel: VrPanel;
+  private vrToastPanel: VrPanel;
+  private vrSessionActive = false;
+  private vrStartedAt = 0;
+  private vrHelpUntil = 0;
+  private vrHelpPinned = false;
+  private vrToastUntil = 0;
+  private vrNoControllerWarned = false;
+  private vrReferenceFloor = true;
+  private pendingVrSpawn: Vec3 | null = null;
+  private desktopCameraState: {
+    cameraPos: THREE.Vector3;
+    cameraQuat: THREE.Quaternion;
+    camTarget: THREE.Vector3;
+    rigPos: THREE.Vector3;
+    rigQuat: THREE.Quaternion;
+    fov: number;
+  } | null = null;
+  private lastScene: SceneData | null = null;
+  private lastSelectedId: string | null = null;
 
   constructor(container: HTMLElement, cb: Callbacks) {
     this.container = container;
@@ -151,6 +494,7 @@ export class Editor3D {
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.02;
     this.renderer.xr.enabled = true;
+    this.renderer.xr.setReferenceSpaceType("local-floor");
     container.appendChild(this.renderer.domElement);
     this.renderer.domElement.style.display = "block";
     this.renderer.domElement.style.touchAction = "none";
@@ -182,6 +526,23 @@ export class Editor3D {
     });
     this.gizmo.addEventListener("objectChange", () => this.emitTransform(false));
 
+    // ---- VR : aide + toast accrochés à la tête, manettes dans le rig ----
+    // Le rig contient la caméra ET les manettes : déplacer/tourner le rig
+    // déplace l'utilisateur entier dans la map (locomotion), pendant que le
+    // tracking local (tête + mains) reste géré par WebXR en local-floor.
+    this.vrHelpPanel = makeVrPanel(1.28, 0.8, 1280, 800);
+    drawVrHelpPanel(this.vrHelpPanel);
+    this.vrHelpPanel.mesh.position.set(0, -0.04, -1.45);
+    this.vrHelpPanel.mesh.rotation.x = 0.08;
+    this.camera.add(this.vrHelpPanel.mesh);
+    this.vrToastPanel = makeVrPanel(0.92, 0.13, 1024, 144);
+    this.vrToastPanel.mesh.position.set(0, -0.46, -1.25);
+    this.vrToastPanel.mesh.rotation.x = 0.22;
+    this.camera.add(this.vrToastPanel.mesh);
+    this.setupVrControllers();
+    this.renderer.xr.addEventListener("sessionstart", this.onVrSessionStart);
+    this.renderer.xr.addEventListener("sessionend", this.onVrSessionEnd);
+
     this.renderer.domElement.addEventListener("pointerdown", this.onPointerDown);
     this.renderer.domElement.addEventListener("wheel", this.onWheel, { passive: false });
     this.renderer.domElement.addEventListener("contextmenu", (e) => e.preventDefault());
@@ -195,11 +556,126 @@ export class Editor3D {
     this.renderer.setAnimationLoop(this.tick);
   }
 
+  // Les deux manettes : target ray (rayon de pointage) + grip (modèle en
+  // main), toutes deux enfants du rig pour suivre la locomotion. Three.js
+  // met leurs matrices à jour depuis les poses WebXR et relaie les événements
+  // select/squeeze de la session.
+  private setupVrControllers() {
+    for (let index = 0; index < 2; index++) {
+      const target = this.renderer.xr.getController(index);
+      const grip = this.renderer.xr.getControllerGrip(index);
+      const { model, accentMaterials, gripPad, labelCanvas, labelTexture } = buildControllerModel();
+      grip.add(model);
+
+      // Rayon : cylindre fin étendu de 0 à -1 en Z local, mis à l'échelle
+      // jusqu'au point d'impact (ou 10 m dans le vide).
+      const rayGeometry = new THREE.CylinderGeometry(0.0032, 0.0016, 1, 10, 1, true);
+      rayGeometry.rotateX(Math.PI / 2);
+      rayGeometry.translate(0, 0, -0.5);
+      const rayMaterial = new THREE.MeshBasicMaterial({
+        color: "#a78bfa", transparent: true, opacity: 0.8, depthTest: false, side: THREE.DoubleSide,
+      });
+      const ray = new THREE.Mesh(rayGeometry, rayMaterial);
+      ray.scale.z = 10;
+      ray.renderOrder = 18;
+      ray.frustumCulled = false;
+      target.add(ray);
+      const emitter = new THREE.Mesh(
+        new THREE.SphereGeometry(0.011, 16, 12),
+        new THREE.MeshBasicMaterial({ color: "#ffffff", depthTest: false, transparent: true, opacity: 0.95 }),
+      );
+      emitter.renderOrder = 19;
+      target.add(emitter);
+
+      const hitMarker = new THREE.Mesh(
+        new THREE.SphereGeometry(0.024, 20, 14),
+        new THREE.MeshBasicMaterial({ color: "#2dd4ee", depthTest: false, transparent: true, opacity: 0.95 }),
+      );
+      hitMarker.renderOrder = 20;
+      hitMarker.visible = false;
+      this.scene.add(hitMarker);
+
+      target.visible = false;
+      grip.visible = false;
+      this.rig.add(target, grip);
+
+      const state: VrControllerState = {
+        index, target, grip, model, ray, rayMaterial, hitMarker,
+        accentMaterials, gripPad, labelCanvas, labelTexture,
+        source: null, handedness: "none", hoverId: null, buttons: [], snapArmed: true,
+      };
+      this.vrControllers.push(state);
+
+      target.addEventListener("connected", (event) => this.onVrControllerConnected(state, event.data));
+      target.addEventListener("disconnected", () => this.onVrControllerDisconnected(state));
+      target.addEventListener("selectstart", (event) => {
+        state.source = event.data;
+        this.onVrSelect(state);
+      });
+      target.addEventListener("squeezestart", (event) => {
+        state.source = event.data;
+        this.onVrGrabStart(state);
+      });
+      target.addEventListener("squeezeend", () => this.onVrGrabEnd(state));
+    }
+  }
+
+  private vrHandLabel(hand: VrHand): string {
+    return hand === "left" ? "gauche" : hand === "right" ? "droite" : "sans main assignée";
+  }
+
+  private onVrControllerConnected(state: VrControllerState, source: XRInputSource) {
+    state.source = source;
+    state.handedness = source.handedness;
+    state.buttons = [];
+    state.snapArmed = true;
+    const color = source.handedness === "left" ? "#2dd4ee" : source.handedness === "right" ? "#ff7a1a" : "#a78bfa";
+    for (const mat of state.accentMaterials) {
+      mat.color.set(color);
+      mat.emissive.set(color).multiplyScalar(0.22);
+    }
+    state.rayMaterial.color.set(color);
+    (state.hitMarker.material as THREE.MeshBasicMaterial).color.set(color);
+    // Le grip est sur la face interne : à droite de la manette gauche, à
+    // gauche de la manette droite.
+    state.gripPad.position.x = source.handedness === "right" ? -0.033 : 0.033;
+    drawControllerLabel(
+      state.labelCanvas, state.labelTexture,
+      source.handedness === "left" ? "GAUCHE" : source.handedness === "right" ? "DROITE" : "MANETTE",
+      color,
+    );
+    // Modèle + rayon seulement pour de vraies manettes pointées ; le hand
+    // tracking / gaze garde select/squeeze sans faux modèle en main.
+    const trackedPointer = source.targetRayMode === "tracked-pointer";
+    state.model.visible = trackedPointer;
+    state.ray.visible = trackedPointer;
+    const profile = source.profiles[0] ? ` (${source.profiles[0]})` : "";
+    this.cb.onLog(`Manette VR ${this.vrHandLabel(source.handedness)} connectée${profile} : rayon, gâchette, grip et stick actifs.`, "log");
+    if (this.vrSessionActive) this.showVrToast(`Manette ${this.vrHandLabel(source.handedness)} connectée`);
+  }
+
+  private onVrControllerDisconnected(state: VrControllerState) {
+    if (this.vrGrab?.controllerIndex === state.index) this.finishVrGrab(true);
+    state.source = null;
+    state.handedness = "none";
+    state.hoverId = null;
+    state.buttons = [];
+    state.hitMarker.visible = false;
+    this.cb.onLog("Manette VR déconnectée.", "warning");
+    if (this.vrSessionActive) this.showVrToast("Manette déconnectée — réveille-la pour la reconnecter");
+  }
+
+  private showVrToast(text: string, durationMs = 2600) {
+    drawVrToast(this.vrToastPanel, text);
+    this.vrToastUntil = performance.now() + durationMs;
+    this.vrToastPanel.mesh.visible = this.vrSessionActive;
+  }
+
   get flyHeld() { return this.rightHeld; }
 
   // Zoom sans molette : boutons +/− de la vue Scene et touches +/− du clavier.
   zoomBy(factor: number) {
-    if (!this.playMode) this.dollyBy(factor);
+    if (!this.playMode && !this.vrSessionActive) this.dollyBy(factor);
   }
 
   private onBlur = () => { this.keys.clear(); this.rightHeld = false; this.drag = null; this.pointers.clear(); };
@@ -230,7 +706,7 @@ export class Editor3D {
   // droit maintenu = regard + vol WASD/QE · Hand Tool (Q) + glisser gauche = pan ·
   // tactile : 1 doigt = orbite (tap = sélection), 2 doigts = pincement zoom + pan.
   private onPointerDown = (e: PointerEvent) => {
-    if (this.playMode) return;
+    if (this.playMode || this.vrSessionActive) return;
     if ((this.gizmo as unknown as { dragging: boolean }).dragging) return;
     this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (this.pointers.size === 2) {
@@ -257,7 +733,7 @@ export class Editor3D {
   };
 
   private onPointerMove = (e: PointerEvent) => {
-    if (this.playMode) return;
+    if (this.playMode || this.vrSessionActive) return;
     const prev = this.pointers.get(e.pointerId);
     if (prev) this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (this.pointers.size === 2 && prev) {
@@ -334,7 +810,7 @@ export class Editor3D {
   }
 
   private onWheel = (e: WheelEvent) => {
-    if (this.playMode) return;
+    if (this.playMode || this.vrSessionActive) return;
     e.preventDefault();
     const delta = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
     const factor = Math.exp(delta * 0.0012);
@@ -369,8 +845,10 @@ export class Editor3D {
   setTool(tool: ToolMode) {
     this.tool = tool;
     if (tool !== "hand") this.gizmo.setMode(tool);
-    this.gizmo.enabled = tool !== "hand" && !this.playMode;
-    if (tool === "hand") this.gizmo.detach();
+    // En VR, la sélection/saisie passe par les manettes : pas de gizmo bureau
+    // dans le casque.
+    this.gizmo.enabled = tool !== "hand" && !this.playMode && !this.vrSessionActive;
+    if (tool === "hand" || this.vrSessionActive) this.gizmo.detach();
   }
   setSnap(increment: number) {
     this.snap = increment;
@@ -380,11 +858,14 @@ export class Editor3D {
   }
 
   sync(sceneData: SceneData, selectedId: string | null) {
+    this.lastScene = sceneData;
+    this.lastSelectedId = selectedId;
     const seen = new Set<string>();
     for (const o of sceneData.objects) {
       seen.add(o.id);
       let group = this.objects.get(o.id);
-      if (!group || group.userData.kind !== o.kind) {
+      const panelText = panelTextOf(o);
+      if (!group || group.userData.kind !== o.kind || group.userData.panelText !== panelText) {
         if (group) { group.parent?.remove(group); }
         group = this.buildObject(o);
         this.objects.set(o.id, group);
@@ -409,36 +890,96 @@ export class Editor3D {
     for (const [id, group] of this.objects) {
       if (!seen.has(id)) { group.parent?.remove(group); this.objects.delete(id); }
     }
-    // gizmo + selection outline
+    // gizmo + selection outline (outline seule en VR, gizmo bureau masqué)
     const selected = selectedId ? this.objects.get(selectedId) : undefined;
-    if (selected && this.tool !== "hand" && !this.playMode) {
+    if (selected && this.tool !== "hand" && !this.playMode && !this.vrSessionActive) {
       if (this.gizmo.object !== selected) this.gizmo.attach(selected);
     } else if (this.gizmo.object) this.gizmo.detach();
     this.refreshSelectionBox(selected);
   }
 
   private refreshSelectionBox(selected?: THREE.Group) {
-    if (this.selectionBox) { this.scene.remove(this.selectionBox); this.selectionBox.dispose(); this.selectionBox = null; }
-    const target = selected ?? (this.gizmo.object as THREE.Group | undefined);
+    const target = selected ?? (this.gizmo.object as THREE.Group | undefined)
+      ?? (this.lastSelectedId ? this.objects.get(this.lastSelectedId) : undefined);
     if (target && target.visible) {
+      if (this.selectionBox && this.selectionBoxTarget === target) {
+        this.selectionBox.update();
+        return;
+      }
+      if (this.selectionBox) { this.scene.remove(this.selectionBox); this.selectionBox.dispose(); }
       this.selectionBox = new THREE.BoxHelper(target, 0x2dd4ee);
+      this.selectionBoxTarget = target;
       this.scene.add(this.selectionBox);
+      return;
     }
+    if (this.selectionBox) { this.scene.remove(this.selectionBox); this.selectionBox.dispose(); this.selectionBox = null; }
+    this.selectionBoxTarget = null;
   }
 
   private buildObject(o: GameObjectData): THREE.Group {
     const group = new THREE.Group();
     group.userData.goId = o.id;
     group.userData.kind = o.kind;
-    if (isMeshKind(o.kind)) {
+    group.userData.panelText = panelTextOf(o);
+    const parts = COMPOSITE_PARTS[o.kind];
+    if (parts) {
+      for (const part of parts) {
+        const piece = new THREE.Mesh(
+          new THREE.BoxGeometry(...part.size),
+          new THREE.MeshStandardMaterial({ color: o.color, roughness: o.roughness, metalness: o.metalness }),
+        );
+        piece.position.set(...part.at);
+        piece.castShadow = true; piece.receiveShadow = true;
+        piece.name = "mesh-part";
+        piece.userData.shade = part.shade;
+        group.add(piece);
+      }
+    } else if (isMeshKind(o.kind)) {
       const mesh = new THREE.Mesh(
         geometryFor(o.kind),
         new THREE.MeshStandardMaterial({ color: o.color, roughness: o.roughness, metalness: o.metalness, side: THREE.DoubleSide }),
       );
-      mesh.castShadow = o.kind !== "plane";
+      mesh.castShadow = o.kind !== "plane" && o.kind !== "floor" && o.kind !== "ceiling";
       mesh.receiveShadow = true;
-      if (o.kind === "plane") mesh.rotation.x = -Math.PI / 2;
-      if (o.kind === "video") (mesh.material as THREE.MeshStandardMaterial).emissive = new THREE.Color("#1d4ed8");
+      if (o.kind === "plane" || o.kind === "floor" || o.kind === "ceiling") mesh.rotation.x = -Math.PI / 2;
+      const mat = mesh.material as THREE.MeshStandardMaterial;
+      if (o.kind === "video" || o.kind === "bigVideoScreen") mat.emissive = new THREE.Color("#1d4ed8");
+      if (["teleportPad", "teleportDestination", "launchPad", "interactButton"].includes(o.kind)) {
+        mat.emissive = new THREE.Color(o.color); mat.emissiveIntensity = 0.35;
+      }
+      if (["respawnZone", "audioZone", "placementZoneBox"].includes(o.kind)) {
+        mat.transparent = true; mat.opacity = 0.22; mat.depthWrite = false;
+        mesh.castShadow = false;
+      }
+      const label = panelTextOf(o);
+      if (label) group.add(textSprite(label));
+      if (o.kind === "uiCanvas" || o.kind === "uiPanel" || o.kind === "uiScrollView") {
+        mat.transparent = true; mat.opacity = 0.85;
+      }
+      if (o.kind === "uiToggle") {
+        const box = new THREE.Mesh(
+          new THREE.BoxGeometry(0.14, 0.5, 0.05),
+          new THREE.MeshBasicMaterial({ color: o.vrc?.uiToggle?.isOn ? "#4ade80" : "#64748b" }),
+        );
+        box.position.set(-0.4, 0, -0.04);
+        group.add(box);
+      }
+      if (o.kind === "uiSlider") {
+        const v = o.vrc?.uiSlider;
+        const ratio = v && v.maxValue > v.minValue
+          ? Math.min(1, Math.max(0, (v.value - v.minValue) / (v.maxValue - v.minValue))) : 0.5;
+        const track = new THREE.Mesh(
+          new THREE.BoxGeometry(0.9, 0.12, 0.03),
+          new THREE.MeshBasicMaterial({ color: "#94a3b8" }),
+        );
+        track.position.set(0, 0, -0.03);
+        const handle = new THREE.Mesh(
+          new THREE.SphereGeometry(0.09, 16, 12),
+          new THREE.MeshBasicMaterial({ color: "#facc15" }),
+        );
+        handle.position.set(-0.45 + ratio * 0.9, 0, -0.06);
+        group.add(track, handle);
+      }
       if (o.kind === "mirror") {
         const m = mesh.material as THREE.MeshStandardMaterial;
         m.metalness = 1; m.roughness = 0.05;
@@ -514,13 +1055,15 @@ export class Editor3D {
   }
 
   private updateObjectVisual(group: THREE.Group, o: GameObjectData) {
-    const mesh = group.getObjectByName("mesh") as THREE.Mesh | undefined;
-    if (mesh) {
-      const mat = mesh.material as THREE.MeshStandardMaterial;
-      mat.color.set(o.color);
+    group.traverse((child) => {
+      if (!(child instanceof THREE.Mesh)) return;
+      if (child.name !== "mesh" && child.name !== "mesh-part") return;
+      const mat = child.material as THREE.MeshStandardMaterial;
+      const shade = typeof child.userData.shade === "number" ? child.userData.shade : 1;
+      mat.color.set(o.color).multiplyScalar(shade);
       mat.roughness = o.roughness;
       mat.metalness = o.metalness;
-    }
+    });
     const light = group.getObjectByName("light") as THREE.Light | undefined;
     if (light) {
       light.color.set(o.light.color);
@@ -592,8 +1135,10 @@ export class Editor3D {
     this.camera.lookAt(this.camTarget);
   }
 
-  async enterVR(): Promise<EnterVRResult> {
-    const xr = (navigator as Navigator & { xr?: { isSessionSupported(m: string): Promise<boolean>; requestSession(m: string, o?: object): Promise<unknown> } }).xr;
+  async enterVR(spawnPos?: Vec3): Promise<EnterVRResult> {
+    if (this.vrSessionActive) return "started";
+    this.pendingVrSpawn = spawnPos ?? null;
+    const xr = (navigator as Navigator & { xr?: { isSessionSupported(m: string): Promise<boolean>; requestSession(m: string, o?: object): Promise<XRSession> } }).xr;
     if (!xr) {
       if (xrBlockedByPermissionsPolicy()) {
         this.cb.onLog("VR immersive bloquée par la fenêtre intégrée qui affiche l'éditeur (permission WebXR non accordée à cette fenêtre) : ouvre l'espace en plein écran dans le navigateur du casque pour entrer en VR. Mode bureau complet actif en attendant.", "warning");
@@ -606,8 +1151,19 @@ export class Editor3D {
       const supported = await xr.isSessionSupported("immersive-vr");
       if (!supported) { this.cb.onLog("Aucun casque VR détecté (immersive-vr non supporté) : mode bureau complet actif.", "warning"); return "unsupported"; }
       const session = await xr.requestSession("immersive-vr", { optionalFeatures: ["local-floor", "bounded-floor"] });
-      await this.renderer.xr.setSession(session as never);
-      this.cb.onLog("Session WebXR immersive-vr démarrée.", "log");
+      // local-floor est demandé en optionnel : s'il n'est pas accordé, on
+      // retombe sur local (origine à hauteur des yeux) et le rig compense,
+      // plutôt que de faire échouer setSession dans Three.js.
+      const enabled = session.enabledFeatures;
+      this.vrReferenceFloor = !enabled || enabled.includes("local-floor");
+      this.renderer.xr.setReferenceSpaceType(this.vrReferenceFloor ? "local-floor" : "local");
+      await this.renderer.xr.setSession(session);
+      this.cb.onLog(
+        `Session WebXR immersive-vr démarrée (${this.vrReferenceFloor ? "local-floor" : "local, sol compensé"}). Contrôles VR : `
+        + VR_CONTROL_LINES.map(([key, action]) => `${key} = ${action.toLowerCase()}`).join(" · ")
+        + ".",
+        "log",
+      );
       return "started";
     } catch (err) {
       // Message clair en français d'abord, puis l'erreur brute exacte du
@@ -625,6 +1181,435 @@ export class Editor3D {
   }
   get inVR() { return this.renderer.xr.isPresenting; }
 
+  // ---- Session VR : entrée / sortie ----
+  // À l'entrée, on sauvegarde la caméra bureau, on place le rig au spawn (ou
+  // à la position Play) et on masque le gizmo. À la sortie, tout est restauré
+  // à l'identique : aucun rig résiduel, aucune caméra bureau déplacée.
+  private onVrSessionStart = () => {
+    if (this.vrSessionActive) return;
+    this.desktopCameraState = {
+      cameraPos: this.camera.position.clone(),
+      cameraQuat: this.camera.quaternion.clone(),
+      camTarget: this.camTarget.clone(),
+      rigPos: this.rig.position.clone(),
+      rigQuat: this.rig.quaternion.clone(),
+      fov: this.camera.fov,
+    };
+    this.vrSessionActive = true;
+    this.vrStartedAt = performance.now();
+    this.vrNoControllerWarned = false;
+    this.vrHelpPinned = false;
+    this.vrHelpUntil = performance.now() + 14_000;
+    this.vrHelpPanel.mesh.visible = true;
+    this.drag = null;
+    this.rightHeld = false;
+    this.keys.clear();
+    this.gizmo.detach();
+    this.gizmo.enabled = false;
+    this.gizmo.getHelper().visible = false;
+
+    let floorPos: THREE.Vector3;
+    let yaw: number;
+    if (this.playMode) {
+      floorPos = new THREE.Vector3(this.playerPos.x, this.playerPos.y - 1.6, this.playerPos.z);
+      yaw = this.playerYaw;
+    } else if (this.pendingVrSpawn) {
+      floorPos = new THREE.Vector3(this.pendingVrSpawn[0], this.pendingVrSpawn[1], this.pendingVrSpawn[2]);
+      const toTarget = this.camTarget.clone().sub(floorPos);
+      toTarget.y = 0;
+      yaw = toTarget.lengthSq() > 0.25 ? Math.atan2(-toTarget.x, -toTarget.z) : 0;
+    } else {
+      floorPos = new THREE.Vector3(this.playerPos.x, this.playerPos.y - 1.6, this.playerPos.z);
+      yaw = this.playerYaw;
+    }
+    this.placeVrRig(floorPos, yaw);
+    // Pose locale neutre en attendant la première pose trackée.
+    this.camera.position.set(0, this.vrReferenceFloor ? 1.6 : 0, 0);
+    this.camera.quaternion.identity();
+    this.showVrToast("Contrôles VR actifs — aide affichée", 3200);
+    this.cb.onLog("Entrée VR : rig placé au spawn, manettes actives (rayons visibles dès qu'elles sont réveillées).", "log");
+  };
+
+  private onVrSessionEnd = () => {
+    if (this.vrGrab) this.finishVrGrab(true);
+    this.vrSessionActive = false;
+    this.vrHelpPanel.mesh.visible = false;
+    this.vrToastPanel.mesh.visible = false;
+    for (const state of this.vrControllers) {
+      state.source = null;
+      state.handedness = "none";
+      state.hoverId = null;
+      state.buttons = [];
+      state.hitMarker.visible = false;
+      state.target.visible = false;
+      state.grip.visible = false;
+    }
+    const saved = this.desktopCameraState;
+    if (saved) {
+      this.rig.position.copy(saved.rigPos);
+      this.rig.quaternion.copy(saved.rigQuat);
+      this.camera.position.copy(saved.cameraPos);
+      this.camera.quaternion.copy(saved.cameraQuat);
+      this.camera.fov = saved.fov;
+      this.camTarget.copy(saved.camTarget);
+      this.desktopCameraState = null;
+    } else {
+      this.rig.position.set(0, 0, 0);
+      this.rig.quaternion.identity();
+    }
+    this.gizmo.getHelper().visible = true;
+    this.resize();
+    if (this.lastScene) this.sync(this.lastScene, this.lastSelectedId);
+    this.setTool(this.tool);
+    this.cb.onLog("Sortie VR : caméra bureau restaurée.", "log");
+  };
+
+  private placeVrRig(floorPos: THREE.Vector3, yaw: number) {
+    this.rig.position.set(floorPos.x, floorPos.y + (this.vrReferenceFloor ? 0 : 1.6), floorPos.z);
+    this.rig.quaternion.setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw);
+    this.rig.updateMatrixWorld(true);
+  }
+
+  private vrFloorY(): number {
+    return this.rig.position.y - (this.vrReferenceFloor ? 0 : 1.6);
+  }
+
+  // Tête réelle dans la map : pose locale WebXR (caméra XR de Three.js)
+  // transformée par le rig. C'est cette position qui part en présence multi.
+  private vrHeadPose(): { pos: THREE.Vector3; quat: THREE.Quaternion; forward: THREE.Vector3 } {
+    const xrCamera = this.renderer.xr.getCamera();
+    const pos = this.rig.localToWorld(xrCamera.position.clone());
+    const quat = this.rig.quaternion.clone().multiply(xrCamera.quaternion);
+    const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(quat);
+    return { pos, quat, forward };
+  }
+
+  // ---- Pointage VR ----
+  private vrRaycast(state: VrControllerState): { id: string; group: THREE.Group; point: THREE.Vector3; distance: number } | null {
+    state.target.updateWorldMatrix(true, false);
+    const origin = new THREE.Vector3();
+    const quat = new THREE.Quaternion();
+    state.target.getWorldPosition(origin);
+    state.target.getWorldQuaternion(quat);
+    const direction = new THREE.Vector3(0, 0, -1).applyQuaternion(quat).normalize();
+    this.raycaster.set(origin, direction);
+    this.raycaster.far = 25;
+    const hits = this.raycaster.intersectObjects(this.root.children, true);
+    for (const hit of hits) {
+      let node: THREE.Object3D | null = hit.object;
+      let hidden = false;
+      let found: THREE.Object3D | null = null;
+      while (node && node !== this.root) {
+        if (!node.visible) hidden = true;
+        if (!found && node.userData.goId) found = node;
+        node = node.parent;
+      }
+      if (!hidden && found?.userData.goId) {
+        return {
+          id: found.userData.goId as string,
+          group: found as THREE.Group,
+          point: hit.point.clone(),
+          distance: hit.distance,
+        };
+      }
+    }
+    return null;
+  }
+
+  private vrRayHitsHelp(state: VrControllerState): boolean {
+    if (!this.vrHelpPanel.mesh.visible) return false;
+    state.target.updateWorldMatrix(true, false);
+    const origin = new THREE.Vector3();
+    const quat = new THREE.Quaternion();
+    state.target.getWorldPosition(origin);
+    state.target.getWorldQuaternion(quat);
+    this.raycaster.set(origin, new THREE.Vector3(0, 0, -1).applyQuaternion(quat).normalize());
+    this.raycaster.far = 25;
+    this.vrHelpPanel.mesh.updateWorldMatrix(true, false);
+    return this.raycaster.intersectObject(this.vrHelpPanel.mesh, false).length > 0;
+  }
+
+  private updateVrHover(state: VrControllerState) {
+    const tracked = state.source?.targetRayMode === "tracked-pointer" && state.target.visible;
+    if (!tracked) {
+      state.hoverId = null;
+      state.hitMarker.visible = false;
+      return;
+    }
+    const hit = this.vrRaycast(state);
+    state.hoverId = hit?.id ?? null;
+    const grabbingThis = this.vrGrab?.controllerIndex === state.index;
+    const length = hit ? Math.max(hit.distance, 0.05) : 10;
+    state.ray.scale.z = length;
+    state.rayMaterial.opacity = hit || grabbingThis ? 0.95 : 0.55;
+    if (hit) {
+      state.hitMarker.position.copy(hit.point);
+      const s = THREE.MathUtils.clamp(hit.distance * 0.035, 0.6, 2.2);
+      state.hitMarker.scale.setScalar(s);
+      state.hitMarker.visible = true;
+    } else {
+      state.hitMarker.visible = false;
+    }
+  }
+
+  private onVrSelect(state: VrControllerState) {
+    if (!this.vrSessionActive) return;
+    if (this.vrRayHitsHelp(state)) {
+      this.vrHelpPinned = false;
+      this.vrHelpUntil = 0;
+      this.vrHelpPanel.mesh.visible = false;
+      this.showVrToast("Aide masquée — clic stick droit pour la rouvrir");
+      return;
+    }
+    if (this.vrGrab) {
+      this.showVrToast("Relâche le grip avant de changer de sélection");
+      return;
+    }
+    const hit = this.vrRaycast(state);
+    this.cb.onSelect(hit?.id ?? null);
+    this.showVrToast(hit ? "Objet sélectionné — grip pour le saisir" : "Sélection effacée", 1800);
+  }
+
+  // ---- Saisie VR (grip) ----
+  private emitGroupTransform(group: THREE.Group, commit: boolean) {
+    const e = group.rotation;
+    this.cb.onTransform(
+      group.userData.goId as string,
+      [group.position.x, group.position.y, group.position.z],
+      [(e.x * 180) / Math.PI, (e.y * 180) / Math.PI, (e.z * 180) / Math.PI],
+      [group.scale.x, group.scale.y, group.scale.z],
+      commit,
+    );
+    this.refreshSelectionBox(group);
+  }
+
+  private onVrGrabStart(state: VrControllerState) {
+    if (!this.vrSessionActive || this.vrGrab) return;
+    if (this.vrRayHitsHelp(state)) return;
+    const hit = this.vrRaycast(state);
+    if (!hit) {
+      this.showVrToast("Grip : vise un objet pour le saisir", 2000);
+      return;
+    }
+    this.cb.onSelect(hit.id);
+    state.grip.updateWorldMatrix(true, false);
+    hit.group.updateWorldMatrix(true, false);
+    const relative = state.grip.matrixWorld.clone().invert().multiply(hit.group.matrixWorld);
+    this.vrGrab = {
+      controllerIndex: state.index,
+      id: hit.id,
+      group: hit.group,
+      relative,
+      startPos: hit.group.position.clone(),
+      startQuat: hit.group.quaternion.clone(),
+      lastEmit: performance.now(),
+    };
+    // Premier émission non-commit : l'app fige le snapshot pré-saisie pour
+    // l'undo, exactement comme le début d'un drag gizmo bureau.
+    this.emitGroupTransform(hit.group, false);
+    this.showVrToast("Objet saisi — déplace la main, relâche le grip pour poser", 2200);
+  }
+
+  private applyVrGrab() {
+    const grab = this.vrGrab;
+    if (!grab) return;
+    const state = this.vrControllers[grab.controllerIndex];
+    if (!state || this.objects.get(grab.id) !== grab.group) {
+      // Objet supprimé (localement ou à distance) pendant la saisie.
+      this.vrGrab = null;
+      this.cb.onTransformCancel();
+      this.showVrToast("Saisie annulée : objet supprimé");
+      return;
+    }
+    state.grip.updateWorldMatrix(true, false);
+    const desiredWorld = state.grip.matrixWorld.clone().multiply(grab.relative);
+    const parent = grab.group.parent;
+    let local = desiredWorld;
+    if (parent) {
+      parent.updateWorldMatrix(true, false);
+      local = parent.matrixWorld.clone().invert().multiply(desiredWorld);
+    }
+    local.decompose(grab.group.position, grab.group.quaternion, grab.group.scale);
+    grab.group.updateMatrixWorld(true);
+    this.refreshSelectionBox(grab.group);
+    const now = performance.now();
+    if (now - grab.lastEmit >= 60) {
+      grab.lastEmit = now;
+      this.emitGroupTransform(grab.group, false);
+    }
+  }
+
+  private finishVrGrab(commit: boolean) {
+    const grab = this.vrGrab;
+    if (!grab) return;
+    if (commit && this.objects.get(grab.id) === grab.group) {
+      this.applyVrGrab();
+      const moved = grab.group.position.distanceTo(grab.startPos) > 0.001
+        || grab.group.quaternion.angleTo(grab.startQuat) > 0.002;
+      this.vrGrab = null;
+      if (moved) {
+        this.emitGroupTransform(grab.group, true);
+        this.showVrToast("Objet posé", 1600);
+      } else {
+        this.cb.onTransformCancel();
+      }
+      return;
+    }
+    this.vrGrab = null;
+    this.cb.onTransformCancel();
+  }
+
+  private onVrGrabEnd(state: VrControllerState) {
+    if (this.vrGrab?.controllerIndex === state.index) this.finishVrGrab(true);
+  }
+
+  // ---- Locomotion + boutons VR ----
+  private vrControllerFor(hand: VrHand): VrControllerState | undefined {
+    return this.vrControllers.find((c) => c.source && c.handedness === hand)
+      ?? this.vrControllers.find((c) => c.source && c.handedness === "none" && c.index === (hand === "left" ? 0 : 1));
+  }
+
+  private rotateRigAroundHead(angle: number) {
+    const head = this.vrHeadPose().pos;
+    const rotation = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), angle);
+    const offset = this.rig.position.clone().sub(head).applyQuaternion(rotation);
+    this.rig.position.copy(head).add(offset);
+    this.rig.quaternion.premultiply(rotation);
+    this.rig.updateMatrixWorld(true);
+  }
+
+  private updateVrLocomotion(dt: number) {
+    const left = this.vrControllerFor("left");
+    const right = this.vrControllerFor("right");
+    const head = this.vrHeadPose();
+    const forward = head.forward.clone();
+    forward.y = 0;
+    if (forward.lengthSq() < 0.0001) forward.set(0, 0, -1);
+    forward.normalize();
+    const rightVec = new THREE.Vector3(-forward.z, 0, forward.x);
+
+    const leftPad = left?.source?.gamepad;
+    if (leftPad) {
+      const x = applyDeadzone(leftPad.axes[2] ?? 0);
+      const y = applyDeadzone(leftPad.axes[3] ?? 0);
+      if (x !== 0 || y !== 0) {
+        // Stick avant (y = -1) = avancer dans la direction du regard.
+        const move = forward.multiplyScalar(-y).add(rightVec.multiplyScalar(x));
+        if (move.lengthSq() > 1) move.normalize();
+        this.rig.position.add(move.multiplyScalar(2.4 * dt));
+        const horizontal = Math.hypot(this.rig.position.x, this.rig.position.z);
+        if (horizontal > 90) {
+          const scale = 90 / horizontal;
+          this.rig.position.x *= scale;
+          this.rig.position.z *= scale;
+        }
+      }
+    }
+
+    const rightPad = right?.source?.gamepad;
+    if (right && rightPad) {
+      const x = rightPad.axes[2] ?? 0;
+      const y = rightPad.axes[3] ?? 0;
+      // Snap turn cranté : un cran de 30° par poussée franche, réarmé quand
+      // le stick revient près du centre. Pas de rotation continue = pas de
+      // nausée forcée.
+      if (Math.abs(x) < 0.35) right.snapArmed = true;
+      if (right.snapArmed && Math.abs(x) > 0.65 && Math.abs(x) >= Math.abs(y) * 0.8) {
+        this.rotateRigAroundHead(x > 0 ? -Math.PI / 6 : Math.PI / 6);
+        right.snapArmed = false;
+      }
+      // Hauteur : stick droit avant = monter, arrière = descendre.
+      const vertical = applyDeadzone(-y, 0.22);
+      if (vertical !== 0 && Math.abs(y) > Math.abs(x) * 0.65) {
+        this.rig.position.y += vertical * 1.7 * dt;
+        const floorY = THREE.MathUtils.clamp(this.vrFloorY(), -1, 40);
+        this.rig.position.y = floorY + (this.vrReferenceFloor ? 0 : 1.6);
+      }
+    }
+    this.rig.updateMatrixWorld(true);
+  }
+
+  private updateVrButtons() {
+    for (const state of this.vrControllers) {
+      const pad = state.source?.gamepad;
+      if (!pad) { state.buttons = []; continue; }
+      const pressed = (i: number) => pad.buttons[i]?.pressed === true;
+      const was = (i: number) => state.buttons[i] === true;
+      const hand: VrHand = state.handedness !== "none" ? state.handedness : state.index === 0 ? "left" : "right";
+
+      // A / X (bouton 4) : dupliquer la sélection ou créer un cube devant soi.
+      if (pressed(4) && !was(4)) {
+        if (this.vrGrab) {
+          this.showVrToast("Relâche le grip avant de créer / dupliquer");
+        } else {
+          const head = this.vrHeadPose();
+          const forward = head.forward.clone();
+          forward.y = 0;
+          if (forward.lengthSq() < 0.0001) forward.set(0, 0, -1);
+          forward.normalize();
+          const pos = head.pos.clone().add(forward.multiplyScalar(1.5));
+          pos.y = Math.max(0.5, head.pos.y - 0.25);
+          this.cb.onVrPrimary(this.lastSelectedId, [pos.x, pos.y, pos.z]);
+          this.showVrToast(this.lastSelectedId ? "Sélection dupliquée" : "Cube créé devant toi");
+        }
+      }
+      // B / Y (bouton 5) : supprimer la sélection (undo : clic stick gauche).
+      if (pressed(5) && !was(5)) {
+        if (this.vrGrab) {
+          this.showVrToast("Relâche le grip avant de supprimer");
+        } else if (this.lastSelectedId) {
+          this.cb.onVrDelete(this.lastSelectedId);
+          this.showVrToast("Sélection supprimée — clic stick gauche : undo", 3200);
+        } else {
+          this.showVrToast("Rien à supprimer : sélectionne d'abord un objet");
+        }
+      }
+      // Clic stick (bouton 3) : gauche = undo, droite = aide.
+      if (pressed(3) && !was(3)) {
+        if (hand === "left") {
+          if (this.vrGrab) {
+            this.showVrToast("Relâche le grip avant l'undo");
+          } else {
+            this.cb.onVrUndo();
+            this.showVrToast("Undo");
+          }
+        } else if (this.vrHelpPanel.mesh.visible) {
+          this.vrHelpPinned = false;
+          this.vrHelpUntil = 0;
+          this.vrHelpPanel.mesh.visible = false;
+          this.showVrToast("Aide masquée");
+        } else {
+          this.vrHelpPinned = true;
+          this.vrHelpPanel.mesh.visible = true;
+        }
+      }
+      state.buttons = pad.buttons.map((b) => b.pressed);
+    }
+  }
+
+  private updateVr(dt: number) {
+    const now = performance.now();
+    if (!this.vrHelpPinned && this.vrHelpPanel.mesh.visible && now > this.vrHelpUntil) {
+      this.vrHelpPanel.mesh.visible = false;
+    }
+    if (this.vrToastPanel.mesh.visible && now > this.vrToastUntil) {
+      this.vrToastPanel.mesh.visible = false;
+    }
+    if (!this.vrNoControllerWarned && now - this.vrStartedAt > 3000
+      && !this.vrControllers.some((c) => c.source?.targetRayMode === "tracked-pointer")) {
+      this.vrNoControllerWarned = true;
+      this.cb.onLog("VR : aucune manette détectée pour l'instant. Réveille les deux manettes Quest (bouton Meta / appui sur une touche) : les rayons apparaîtront dès leur connexion.", "warning");
+      this.showVrToast("Aucune manette détectée — réveille les manettes Quest", 4200);
+    }
+    this.updateVrLocomotion(dt);
+    this.updateVrButtons();
+    if (this.vrGrab) this.applyVrGrab();
+    for (const state of this.vrControllers) this.updateVrHover(state);
+    const head = this.vrHeadPose();
+    this.playerPos.copy(head.pos);
+    this.playerYaw = Math.atan2(-head.forward.x, -head.forward.z);
+  }
+
   startPlay(spawn: Vec3) {
     this.playMode = true;
     this.gizmo.detach();
@@ -634,9 +1619,13 @@ export class Editor3D {
     this.playerYaw = Math.PI; // regarde vers +Z depuis le spawn
     this.playerPitch = 0;
     this.velY = 0;
+    if (this.vrSessionActive) {
+      this.placeVrRig(new THREE.Vector3(spawn[0], Math.max(spawn[1], 0), spawn[2]), this.playerYaw);
+    }
   }
   stopPlay() {
     this.playMode = false;
+    if (this.vrSessionActive) return; // la caméra bureau sera restaurée à la sortie VR
     this.camera.position.set(6, 5, -8);
     this.camTarget.set(0, 0.6, 0);
     this.camera.lookAt(this.camTarget);
@@ -655,17 +1644,13 @@ export class Editor3D {
         const ty = avatar.userData.targetYaw as number | undefined;
         if (typeof ty === "number") avatar.rotation.y += (ty - avatar.rotation.y) * 0.25;
       }
+      if (this.vrSessionActive) this.updateVr(dt);
       if (this.playMode && !this.paused) {
         this.physicsStep?.(dt);
-        this.movePlayer(dt);
+        // En VR, la locomotion vient des manettes (updateVr), pas du clavier.
+        if (!this.vrSessionActive) this.movePlayer(dt);
       }
-      if (!this.playMode && this.rightHeld) this.flyCamera(dt);
-      if (this.renderer.xr.isPresenting) {
-        const cam = this.renderer.xr.getCamera();
-        const p = new THREE.Vector3();
-        cam.getWorldPosition(p);
-        this.playerPos.copy(p);
-      }
+      if (!this.playMode && this.rightHeld && !this.vrSessionActive) this.flyCamera(dt);
       this.renderer.render(this.scene, this.camera);
     } catch (err) {
       this.cb.onLog(`Erreur rendu : ${err instanceof Error ? err.message : String(err)}`, "error");
@@ -721,7 +1706,13 @@ export class Editor3D {
   }
 
   editorPresence(): { pos: Vec3; yaw: number } {
-    if (this.playMode || this.renderer.xr.isPresenting) {
+    if (this.vrSessionActive) {
+      const head = this.vrHeadPose();
+      this.playerPos.copy(head.pos);
+      this.playerYaw = Math.atan2(-head.forward.x, -head.forward.z);
+      return { pos: [head.pos.x, head.pos.y, head.pos.z], yaw: this.playerYaw + Math.PI };
+    }
+    if (this.playMode) {
       return { pos: [this.playerPos.x, this.playerPos.y, this.playerPos.z], yaw: this.playerYaw + Math.PI };
     }
     const t = this.camTarget;
@@ -740,6 +1731,8 @@ export class Editor3D {
 
   dispose() {
     this.disposed = true;
+    this.renderer.xr.removeEventListener("sessionstart", this.onVrSessionStart);
+    this.renderer.xr.removeEventListener("sessionend", this.onVrSessionEnd);
     this.renderer.setAnimationLoop(null);
     window.removeEventListener("keydown", this.onKeyDown);
     window.removeEventListener("keyup", this.onKeyUp);

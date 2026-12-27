@@ -9,11 +9,44 @@
 //   GET  /              le front : l'éditeur buildé (client/dist), en statique
 //   POST /actions       le back : API des actions serveur, compatible avec le
 //                       client existant (POST {action, args} -> {data})
-//                       rooms, signalisation intégrée, snapshot de scène,
-//                       projet + préférences du propriétaire local
+//                       rooms (1 projet complet par room), signalisation
+//                       intégrée, projet solo + préférences du
+//                       propriétaire local
 //   WS   /relay         le relais WebSocket de signalisation WebRTC
 //                       (même logique partagée que server/websocket-relay/)
-//   GET  /health        santé du serveur unique (front, base, relais)
+//   GET  /vscode        clone de VS Code (vscode/index.html, exporté de
+//                       l'espace Muse « Clone de VS Code » : Monaco +
+//                       IndexedDB), même origine que l'éditeur. Le
+//                       bouton « Ouvrir dans VSCode » l'ouvre avec les
+//                       scripts du projet courant (session localStorage
+//                       référencée par un id opaque, jamais les scripts
+//                       dans l'URL) et les modifications reviennent dans
+//                       l'éditeur. /vscode redirige vers /vscode/ en
+//                       conservant la query (?session=…).
+//                       /vscode/udon.d.ts sert les déclarations de
+//                       types des APIs Udon# (copie embarquée dans le
+//                       clone, chargée par Monaco en extraLib) ; aucun
+//                       autre fichier de vscode/ n'est exposé.
+//   GET  /docs          documentation utilisateur (docs/utilisateur/*.md,
+//                       rendue en HTML, navigation incluse ; /docs/<page>
+//                       pour chaque page, /docs/<page>.md pour le Markdown
+//                       brut). Liste blanche stricte : les specs
+//                       fonctionnelles (docs/specs/) et les ADR (docs/adr/)
+//                       du repo ne sont JAMAIS servis (404), ni copiés dans
+//                       le bundle de déploiement.
+//   POST /ai/chat       proxy Gemini en streaming (SSE) pour l'agent IA :
+//                       clé GEMINI_API_KEY côté serveur uniquement (jamais
+//                       dans le bundle client, jamais en URL, jamais
+//                       loggée), modèles en cascade gemini-4-hydrogen ->
+//                       gemini-4-helium -> gemini-3.5-flash-lite.
+//                       GET /ai/status dit si la clé est configurée
+//                       (booléen, jamais la clé). Sans clé : erreur
+//                       claire en français dans le flux. Attention : la
+//                       route est publique comme le reste du serveur —
+//                       qui peut ouvrir l'éditeur peut consommer le
+//                       quota de la clé (limite de débit par IP ci-dessous,
+//                       quota à régler côté Google AI Studio).
+//   GET  /health        santé du serveur unique (front, base, relais, docs)
 //
 // Base de données : PostgreSQL, via DATABASE_URL (obligatoire pour le back
 // rooms/workspace ; voir .env.example). Même modèle de données que
@@ -41,6 +74,11 @@
 // base répond, les actions repartent sans redémarrage (nouvelle tentative
 // au plus toutes les 10 secondes).
 //
+// 1 projet par room : chaque ligne rooms porte SON projet complet
+// (scene_json + blueprint_id + prefabs_json, migration 0004), distinct du
+// projet solo de workspace_state et des autres rooms. Créer/rejoindre/
+// quitter une room ne lit ni n'écrit jamais le workspace solo.
+//
 // Propriétaire / invité hors espace Muse : il n'y a pas d'identité Muse
 // ici. Le workspace (projet solo, pseudo, relais, identifiants TURN) n'est
 // lisible et modifiable que depuis la machine elle-même (requête loopback
@@ -66,6 +104,8 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createRelay, loadDotEnv, MAX_PEERS_PER_ROOM } from './websocket-relay/relay.mjs';
 import { runPostgresMigrations } from './migrate.mjs';
+import { serveDocs, docsAvailable } from './docs.mjs';
+import { GEMINI_MODELS, createGeminiChat, validateAiMessages } from './ai-proxy.mjs';
 
 const serverDir = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.join(serverDir, '..');
@@ -81,11 +121,35 @@ const PORT = Number(platformPort || process.env.PORT || 18765);
 const HOST = platformHost || process.env.HOST || process.env.IP || '127.0.0.1';
 const DATABASE_URL = (process.env.DATABASE_URL || '').trim();
 const DIST_DIR = path.join(rootDir, 'client', 'dist');
+// Documentation utilisateur publique uniquement. docs/specs et docs/adr
+// (repo seulement) ne sont référencés nulle part dans ce serveur.
+const DOCS_DIR = path.join(rootDir, 'docs', 'utilisateur');
+// Clone de VS Code (Monaco) : fichier unique exporté, servi sur /vscode,
+// plus les déclarations de types Udon# canoniques (vscode/udon.d.ts).
+const VSCODE_INDEX = path.join(rootDir, 'vscode', 'index.html');
+const VSCODE_UDON_DTS = path.join(rootDir, 'vscode', 'udon.d.ts');
 const startedAt = Date.now();
 
 const PEER_TTL_MS = 20_000;
 const SIGNAL_TTL_MS = 5 * 60_000;
 const MAX_BODY_BYTES = 1024 * 1024;
+// Agent IA : clé Gemini lue côté serveur uniquement (environnement ou
+// .env chargé ci-dessus). Jamais exposée au client, jamais loggée.
+const GEMINI_API_KEY = process.env.GEMINI_API_KEY || '';
+const geminiChat = createGeminiChat({ apiKey: GEMINI_API_KEY });
+// Limite de débit simple par IP pour /ai/chat (la clé est celle du
+// propriétaire : on borne la consommation par visiteur).
+const AI_RATE_LIMIT = 30;
+const AI_RATE_WINDOW_MS = 10 * 60_000;
+const aiRateByIp = new Map();
+function aiRateLimited(ip) {
+  const now = Date.now();
+  const hits = (aiRateByIp.get(ip) ?? []).filter((t) => now - t < AI_RATE_WINDOW_MS);
+  if (hits.length >= AI_RATE_LIMIT) { aiRateByIp.set(ip, hits); return true; }
+  hits.push(now);
+  aiRateByIp.set(ip, hits);
+  return false;
+}
 
 // ---------------------------------------------------------- PostgreSQL ---
 let pool = null;
@@ -225,6 +289,8 @@ const actions = {
     const db = await ensureDb();
     const { pseudo, peerId, color } = joinFields(args);
     const sceneJson = str(args.sceneJson, 600_000);
+    const blueprintId = str(args.blueprintId, 128);
+    const prefabsJson = typeof args.prefabsJson === 'string' ? str(args.prefabsJson, 600_000) : '[]';
     const now = Date.now();
     for (let attempt = 0; attempt < 5; attempt++) {
       const code = genCode();
@@ -232,24 +298,28 @@ const actions = {
       const { rows } = await db.query('SELECT code_hash FROM rooms WHERE code_hash = $1', [roomHash]);
       if (rows.length) continue;
       await db.query(
-        'INSERT INTO rooms (code_hash, scene_json, scene_version, updated_by, created_at, updated_at) VALUES ($1,$2,1,$3,$4,$4)',
-        [roomHash, sceneJson, peerId, now]);
+        'INSERT INTO rooms (code_hash, scene_json, blueprint_id, prefabs_json, scene_version, updated_by, created_at, updated_at) VALUES ($1,$2,$3,$4,1,$5,$6,$6)',
+        [roomHash, sceneJson, blueprintId, prefabsJson, peerId, now]);
       await upsertPeer(db, peerId, roomHash, pseudo, color);
-      return { ok: true, code, peers: await listPeers(db, roomHash), sceneJson, sceneVersion: 1, error: null };
+      return { ok: true, code, peers: await listPeers(db, roomHash), sceneJson, blueprintId, prefabsJson, sceneVersion: 1, error: null };
     }
-    return { ok: false, code: '', peers: [], sceneJson: '', sceneVersion: 0, error: 'Impossible de générer un code libre, réessaie.' };
+    return { ok: false, code: '', peers: [], sceneJson: '', blueprintId: '', prefabsJson: '[]', sceneVersion: 0, error: 'Impossible de générer un code libre, réessaie.' };
   },
   async joinRoom(args) {
     const db = await ensureDb();
     const { pseudo, peerId, color } = joinFields(args);
     const { roomHash, room } = await roomOf(db, args);
-    if (!room) return { ok: false, peers: [], sceneJson: '', sceneVersion: 0, error: 'Room introuvable : vérifie le code.' };
+    if (!room) return { ok: false, peers: [], sceneJson: '', blueprintId: '', prefabsJson: '[]', sceneVersion: 0, error: 'Room introuvable : vérifie le code.' };
     const current = await listPeers(db, roomHash);
     if (!current.some((p) => p.id === peerId) && current.length >= MAX_PEERS_PER_ROOM) {
-      return { ok: false, peers: current, sceneJson: '', sceneVersion: 0, error: `Room pleine (max ${MAX_PEERS_PER_ROOM} joueurs en mesh P2P).` };
+      return { ok: false, peers: current, sceneJson: '', blueprintId: '', prefabsJson: '[]', sceneVersion: 0, error: `Room pleine (max ${MAX_PEERS_PER_ROOM} joueurs en mesh P2P).` };
     }
     await upsertPeer(db, peerId, roomHash, pseudo, color);
-    return { ok: true, peers: await listPeers(db, roomHash), sceneJson: room.scene_json, sceneVersion: room.scene_version, error: null };
+    return {
+      ok: true, peers: await listPeers(db, roomHash), sceneJson: room.scene_json,
+      blueprintId: room.blueprint_id ?? '', prefabsJson: room.prefabs_json ?? '[]',
+      sceneVersion: room.scene_version, error: null,
+    };
   },
   async heartbeat(args) {
     const db = await ensureDb();
@@ -298,15 +368,27 @@ const actions = {
     if (!(await requirePeer(db, args, roomHash))) return { ok: false, sceneVersion: room.scene_version };
     const version = room.scene_version + 1;
     await db.query(
-      'UPDATE rooms SET scene_json = $1, scene_version = $2, updated_by = $3, updated_at = $4 WHERE code_hash = $5',
-      [str(args.sceneJson, 600_000), version, str(args.peerId, 64), Date.now(), roomHash]);
+      `UPDATE rooms SET scene_json = $1,
+         blueprint_id = COALESCE($2, blueprint_id),
+         prefabs_json = COALESCE($3, prefabs_json),
+         scene_version = $4, updated_by = $5, updated_at = $6
+       WHERE code_hash = $7`,
+      [str(args.sceneJson, 600_000),
+       typeof args.blueprintId === 'string' ? str(args.blueprintId, 128) : null,
+       typeof args.prefabsJson === 'string' ? str(args.prefabsJson, 600_000) : null,
+       version, str(args.peerId, 64), Date.now(), roomHash]);
     return { ok: true, sceneVersion: version };
   },
   async getScene(args) {
     const db = await ensureDb();
     const { roomHash, room } = await roomOf(db, args);
-    if (!room || !(await requirePeer(db, args, roomHash))) return { ok: false, sceneJson: '', sceneVersion: 0 };
-    return { ok: true, sceneJson: room.scene_json, sceneVersion: room.scene_version };
+    if (!room || !(await requirePeer(db, args, roomHash))) {
+      return { ok: false, sceneJson: '', blueprintId: '', prefabsJson: '[]', sceneVersion: 0 };
+    }
+    return {
+      ok: true, sceneJson: room.scene_json, blueprintId: room.blueprint_id ?? '',
+      prefabsJson: room.prefabs_json ?? '[]', sceneVersion: room.scene_version,
+    };
   },
   async loadWorkspace(_args, req) {
     // Sans base : session invité dégradée, l'éditeur s'ouvre quand même.
@@ -444,6 +526,9 @@ const server = http.createServer((req, res) => {
     return res.end(JSON.stringify({
       ok: true, service: 'unity-vrc-webxr-standalone', front: frontBuilt(),
       database: dbStatus, ...(dbStatus === 'ok' ? {} : { databaseError: dbError }),
+      docs: docsAvailable(DOCS_DIR),
+      vscode: fs.existsSync(VSCODE_INDEX),
+      ai: { geminiConfigured: Boolean(GEMINI_API_KEY), models: GEMINI_MODELS },
       relay: relay.stats(), uptimeSec: Math.floor((Date.now() - startedAt) / 1000),
     }));
   }
@@ -486,6 +571,105 @@ const server = http.createServer((req, res) => {
     return;
   }
 
+  // Agent IA : statut (booléen, jamais la clé) + proxy Gemini en SSE.
+  if (pathname === '/ai/status' && req.method === 'GET') {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    return res.end(JSON.stringify({
+      geminiConfigured: Boolean(GEMINI_API_KEY), models: GEMINI_MODELS,
+    }));
+  }
+  if (pathname === '/ai/chat') {
+    if (req.method !== 'POST') {
+      res.writeHead(405, { 'content-type': 'application/json' });
+      return res.end(JSON.stringify({ error: 'POST attendu : {messages}' }));
+    }
+    if (aiRateLimited(req.socket.remoteAddress ?? 'inconnue')) {
+      res.writeHead(429, { 'content-type': 'application/json' });
+      return res.end(JSON.stringify({
+        error: 'Trop de demandes IA depuis cette adresse : réessaie dans quelques minutes.',
+      }));
+    }
+    let size = 0;
+    const chunks = [];
+    req.on('data', (chunk) => {
+      size += chunk.length;
+      if (size > 256 * 1024) { req.destroy(); return; }
+      chunks.push(chunk);
+    });
+    req.on('end', async () => {
+      let body;
+      try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); }
+      catch {
+        res.writeHead(400, { 'content-type': 'application/json' });
+        return res.end(JSON.stringify({ error: 'corps JSON invalide' }));
+      }
+      const messages = validateAiMessages(body?.messages);
+      if (!messages) {
+        res.writeHead(400, { 'content-type': 'application/json' });
+        return res.end(JSON.stringify({ error: 'messages invalides (liste de {role, content} attendue)' }));
+      }
+      res.writeHead(200, {
+        'content-type': 'text/event-stream; charset=utf-8',
+        'cache-control': 'no-cache',
+        connection: 'keep-alive',
+      });
+      const abort = new AbortController();
+      req.on('close', () => abort.abort());
+      const emit = (event) => {
+        if (!res.writableEnded) res.write(`data: ${JSON.stringify(event)}\n\n`);
+      };
+      await geminiChat(messages, emit, abort.signal);
+      if (!res.writableEnded) res.end();
+    });
+    return;
+  }
+
+  // Clone de VS Code : /vscode -> /vscode/ (query ?session=… conservée),
+  // puis le fichier unique du clone et ses déclarations de types Udon#.
+  // Aucun autre fichier de vscode/ n'est servi (le README du dossier
+  // reste dans le repo).
+  if (pathname === '/vscode/udon.d.ts' && (req.method === 'GET' || req.method === 'HEAD')) {
+    if (!fs.existsSync(VSCODE_UDON_DTS)) {
+      res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
+      return res.end(req.method === 'HEAD' ? undefined
+        : 'Déclarations de types Udon# absentes de ce déploiement (vscode/udon.d.ts manquant).\n');
+    }
+    res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-cache' });
+    if (req.method === 'HEAD') return res.end();
+    return fs.createReadStream(VSCODE_UDON_DTS).pipe(res);
+  }
+  if (pathname === '/vscode' && (req.method === 'GET' || req.method === 'HEAD')) {
+    res.writeHead(302, { location: `/vscode/${url.search}` });
+    return res.end();
+  }
+  if ((pathname === '/vscode/' || pathname === '/vscode/index.html')
+    && (req.method === 'GET' || req.method === 'HEAD')) {
+    if (!fs.existsSync(VSCODE_INDEX)) {
+      res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
+      return res.end(req.method === 'HEAD' ? undefined
+        : 'Clone VS Code absent de ce déploiement (vscode/index.html manquant).\n');
+    }
+    res.writeHead(200, { 'content-type': MIME['.html'], 'cache-control': 'no-cache' });
+    if (req.method === 'HEAD') return res.end();
+    return fs.createReadStream(VSCODE_INDEX).pipe(res);
+  }
+
+  // Documentation utilisateur publique : /docs + pages en liste blanche.
+  if (serveDocs(req, res, pathname, DOCS_DIR)) return;
+
+  // Garde-fou specs/ADR : ces documents internes (repo uniquement) ne sont
+  // servis sous AUCUNE route. Sans ce refus explicite, le repli SPA
+  // ci-dessous répondrait l'éditeur en 200 sur ces chemins ; on veut un
+  // 404 clair, y compris pour tout .md demandé hors de /docs.
+  if (
+    pathname === '/specs' || pathname.startsWith('/specs/')
+    || pathname === '/adr' || pathname.startsWith('/adr/')
+    || pathname.endsWith('.md')
+  ) {
+    res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
+    return res.end(req.method === 'HEAD' ? undefined : 'Introuvable.\n');
+  }
+
   if (req.method === 'GET' || req.method === 'HEAD') return serveFront(req, res, pathname);
   res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
   res.end('Introuvable.\n');
@@ -504,6 +688,9 @@ server.listen(PORT, HOST, () => {
   console.log(`[standalone]   front  : ${frontBuilt() ? 'éditeur servi à /' : 'client/dist absent, instructions servies à / (bun install && bun run build:client, une fois)'}`);
   console.log('[standalone]   back   : POST /actions (rooms, signalisation intégrée, workspace local) — PostgreSQL via DATABASE_URL');
   console.log(`[standalone]   relais : ws://${HOST}:${PORT}/relay (signalisation WebRTC, même port)`);
+  console.log(`[standalone]   docs   : http://${HOST}:${PORT}/docs (documentation utilisateur${docsAvailable(DOCS_DIR) ? '' : ' — docs/utilisateur absent, /docs répondra 404'} ; specs/ADR du repo jamais servis)`);
+  console.log(`[standalone]   vscode : http://${HOST}:${PORT}/vscode/ (clone de VS Code Monaco, scripts du projet via le bouton « Ouvrir dans VSCode »${fs.existsSync(VSCODE_INDEX) ? '' : ' — vscode/index.html absent, /vscode répondra 404'})`);
+  console.log(`[standalone]   ia     : POST /ai/chat (proxy Gemini streaming, modèles ${GEMINI_MODELS.join(' -> ')} ; clé GEMINI_API_KEY ${GEMINI_API_KEY ? 'configurée côté serveur' : 'ABSENTE : repli Gemini désactivé, message clair dans l\'éditeur'})`);
   console.log(`[standalone]   santé  : http://${HOST}:${PORT}/health`);
   console.log('[standalone]   propriétaire = accès loopback direct (sans reverse-proxy) ; tout visiteur distant est invité, sans accès aux préférences/TURN.');
 });

@@ -1,0 +1,133 @@
+# L'interface façon Unity
+
+L'éditeur reprend la disposition par défaut d'Unity. De haut en bas, de gauche à droite :
+
+- **Barre de menus** : File, Edit, Assets, GameObject, Component, Window, Help.
+- **Barre d'outils** : outils Main / Déplacer / Rotation / Échelle (Q / W / E / R), Undo, Redo, Save, Snap to Grid, puis **Play / Pause / Step** centrés comme dans Unity, et à droite **Entrer en VR**, le micro et **Builder pour VRChat**.
+- **Hierarchy** à gauche, **Scene / Game** au centre, **Inspector** à droite.
+- **Panneau du bas** : onglets Project, Console, VRChat SDK, Room & Vocal, Scripts.
+- **Barre de statut** en bas : sélection courante, nombre de GameObjects, version de référence Unity / SDK, état multi, et le lien **Aide / raccourcis**.
+
+Sur mobile, les panneaux Hierarchy, Inspector et Project s'ouvrent en feuilles par-dessus la vue 3D, depuis les boutons de la barre de statut. Le menu **Window** permet d'afficher ou masquer chaque panneau, d'ouvrir directement le panneau VRChat SDK, Room & Vocal ou la Console, et d'**ouvrir le clone de VS Code** avec les scripts du projet (auto-hébergé ; voir [Scripts](scripts.md)).
+
+## Zones redimensionnables (locales)
+
+Comme dans Unity, les zones se redimensionnent en **glissant leur bord** à la souris ou au tactile : Hierarchy, Inspector, panneau du bas (Project / Console / VRChat SDK / Room & Vocal / Scripts), arbre de dossiers de Project et liste des scripts. Sur mobile, glisse le **bord supérieur** du panneau ouvert pour régler sa hauteur. Les curseurs deviennent `col-resize` / `row-resize` sur les bords, et chaque zone a des tailles minimale et maximale : un panneau ne peut jamais être perdu, et la vue Scene garde toujours sa place.
+
+- **Double-clic sur un bord** : réinitialise la taille de cette zone.
+- **Window > Réinitialiser la disposition (locale)** : remet toutes les zones aux tailles Unity par défaut.
+- **Clavier** : clique ou tabule jusqu'à un bord pour le focaliser, puis flèches pour ajuster (Maj = pas plus grand), PageUp/PageDown pour un grand pas, Origine pour la taille par défaut. Aucune molette n'est requise.
+
+La disposition est **strictement locale** : tes tailles sont conservées dans ton navigateur uniquement et retrouvées au rechargement. Elles ne font partie ni de ton projet solo, ni du projet d'une room, et ne sont **jamais synchronisées** avec les autres créateurs : en multi, redimensionner tes panneaux ne change jamais l'écran des autres participants, et chacun garde sa propre disposition.
+
+## Onglets déplaçables de zone en zone (docking)
+
+Comme dans Unity, **tous les onglets se déplacent en drag & drop** : Hierarchy, Scene, Game, Inspector, Project, Console, VRChat SDK, Room & Vocal, Scripts. Glisse un onglet (souris ou tactile, sans molette ni clic milieu) sur une autre zone — gauche, centre, droite ou bas — : un indicateur orange montre où il s'insérera, et tu peux aussi **réordonner** les onglets dans une même zone. Une zone dont tu retires tous les onglets se replie proprement ; pendant un glisser, elle réapparaît en bande « Déposer ici » pour pouvoir y redéposer un onglet.
+
+- **Clavier** : focalise un onglet, puis **Alt+←/→** pour le réordonner dans sa zone, **Alt+↑/↓** pour le déplacer vers la zone précédente/suivante.
+- **Scene et Game** partagent la même vue 3D : si tu les sépares dans deux zones, le canvas s'affiche dans le dernier des deux activé, l'autre propose un bouton pour y ramener la vue.
+- **Window > Réinitialiser la disposition (locale)** remet tailles **et** onglets à la disposition Unity par défaut.
+- Même règle que les tailles : le docking est **strictement local** à ton navigateur, retrouvé au rechargement, jamais synchronisé avec les autres créateurs d'une room.
+
+## Les menus
+
+### File
+
+- **New Project…** : crée un nouveau projet (nom + modèle de départ, avec confirmation). Voir [Créer et gérer un projet](projet.md).
+- **New Scene** : remplace la scène par le modèle Map VRChat par défaut (annulable par Undo).
+- **Open Scene… (.unity / .json)** : importe une scène exportée d'ici (JSON) ou une scène Unity en YAML texte (Force Text).
+- **Save** (Ctrl+S) : sauvegarde le projet côté serveur si tu es propriétaire.
+- **Save As… (JSON de scène)** : télécharge la scène complète en JSON réimportable — ta copie de sécurité.
+- **Build Settings… (VRChat)** et **Builder pour VRChat (.zip Unity)** : génèrent le zip d'export Unity. Voir [Exporter vers VRChat](export-vrchat.md).
+
+### Edit
+
+- **Undo / Redo** (Ctrl+Z / Ctrl+Y), **Duplicate** (Ctrl+D), **Delete** (Suppr).
+- **Preferences… (relais / TURN)** : URL du relais WebSocket public et serveur TURN optionnel pour le multi. Voir [Multi-joueurs](multi-joueurs.md).
+
+### Assets
+
+- **Create** : même menu de création que GameObject.
+- **Import New Asset… (.unity / .json)** : comme File > Open Scene.
+- **Create Prefab from Selected** : transforme l'objet sélectionné en prefab personnel réutilisable (Assets/Prefabs).
+- **Prefabs SDK VRChat (Packages)** : instancier un des 9 prefabs officiels du SDK Worlds (VRCWorld, VRCMirror, lecteurs vidéo AVPro/Unity, AvatarPedestal, VRCChair3, VRCPortalMarker, SimplePenSystem, Udon Variable Sync), ou ouvrir leur dossier dans Project.
+
+### GameObject
+
+Créer des objets : **Create Empty** (Ctrl+Shift+N), **3D Object** (Cube, Sphere, Capsule, Cylinder, Plane, Quad), **Light** (Directional, Point, Spot), **Camera**, et **VRChat** (Spawn Point + Scene Descriptor, Mirror, Video Player / ProTV, Portal Marker, Avatar Pedestal, Chair). L'objet créé devient la sélection.
+
+### Component
+
+Ajouter des composants à l'objet sélectionné : **Physics** (Box / Sphere / Capsule Collider, Rigidbody), **Mesh** (Mesh Renderer), **VRChat SDK Worlds** (20 composants : Scene Descriptor, Object Sync, Pickup, Station, Mirror, Video, Portal, Audio, Spatial Audio, Pedestal, UI Shape, Udon, Object Pool, Player Object, Enable Persistence, Url Input Field, Placement Zone, Billboard, Velocity Tracker, Camera Dolly), **Dynamics** (Phys Bone, Phys Bone Collider, Phys Bone Root, Contact Sender/Receiver, Constraint), **UI** (Canvas, Canvas Scaler, Graphic Raycaster, Button, Toggle, Slider, Input Field, Text, Image, Layout Group, Content Size Fitter, Scroll Rect, Dropdown, TextMesh Pro), **Unity** (Animator, Particle System). Le bouton **Add Component** de l'Inspector offre la même liste avec recherche.
+
+### Window
+
+Afficher / masquer Hierarchy, Inspector, Project / Console ; **Réinitialiser la disposition (locale)** (tailles des zones et docking des onglets remis par défaut, dans ton navigateur uniquement) ; ouvrir VRChat SDK (Control Panel), Room & Vocal, Console ; **Entrer en VR (WebXR)**.
+
+### Help
+
+- **Documentation** : ouvre cette documentation (`/docs`) dans un nouvel onglet.
+- **Raccourcis Unity**, **Outils WebMCP**, **Limites VRChat / multi** : la fenêtre d'aide intégrée.
+- **Scripts TypeScript / Udon#** : ouvre l'onglet Scripts.
+
+## Hierarchy
+
+La liste des GameObjects de ta scène, en arbre : les enfants sont indentés sous leur parent.
+
+- **Clic** : sélectionner (l'Inspector et le gizmo suivent).
+- **Double-clic** ou **F2** (menu contextuel) : renommer.
+- **Clic droit** : menu contextuel complet — créer un enfant, Rename, Duplicate, Delete, **Set Parent** (reparenter, ou remettre à la racine), Activate / Deactivate.
+- **Œil** à droite de chaque ligne : activer / désactiver l'objet (un objet inactif n'est ni rendu ni exporté comme actif).
+- **Recherche** en haut du panneau : filtre par nom, en dépliant l'arbre.
+- Bouton **+** en haut du panneau : menu de création, sous l'objet sélectionné si tu veux un enfant.
+
+## Vue Scene et vue Game
+
+- **Scene** : la vue d'édition 3D. Clique un objet pour le sélectionner, glisse le gizmo pour le transformer.
+- **Game** : ce que voit le joueur. Hors Play, un bandeau t'invite à appuyer sur Play ; en Play, tu incarnes ton avatar au Spawn Point.
+
+Gestes caméra de la vue Scene (détail complet dans [Raccourcis](raccourcis.md)) :
+
+- **Alt + glisser gauche** : orbiter autour du point focal.
+- **Zoom** : molette, pincement trackpad, **Alt + glisser droit**, boutons **+/−** en bas à droite de la vue (appui maintenu accepté), ou touches **+ / −**. Aucune molette n'est requise.
+- **Pan** (déplacer la vue) : outil Main (**Q**) + glisser, ou clic milieu glissé si ta souris en a un.
+- **Vol** : clic droit maintenu + **WASD/QE** (Q bas, E haut, Shift rapide), comme dans Unity.
+- **F** : cadrer la sélection, ou toute la map si rien n'est sélectionné.
+- **Tactile** : un doigt pour orbiter (tap = sélection), deux doigts pour pincer-zoomer et déplacer.
+
+En multi, les joueurs présents s'affichent en pastilles en haut à gauche de la vue, avec leur couleur, l'état de leur micro et la connexion vocale P2P.
+
+## Inspector
+
+Quand un objet est sélectionné, l'Inspector affiche ses composants en sections dépliables, chacune avec son menu **⋮** (Reset, Remove Component…) :
+
+- **En-tête** : case actif, nom, type d'objet, **Tag** et **Layer** (listes Unity / VRChat réelles), **Parent**.
+- **Transform** : Position (mètres), Rotation (degrés, ordre XYZ), Scale. Menu ⋮ > Reset pour revenir à 0,0,0 / 0° / échelle 1.
+- **Mesh Renderer** (objets mesh) : nom du matériau généré, couleur, **Roughness** et **Metalness** (0 à 1). Deux objets avec la même couleur et les mêmes roughness/metalness partagent le même matériau à l'export.
+- **Collider** : type (Box / Sphere / Capsule / Aucun) et **Is Trigger**.
+- **Rigidbody** : Mass (kg), Use Gravity, Is Kinematic.
+- **Light** : couleur, Intensity, Range (Point/Spot), Spot Angle (Spot).
+- **Camera** : Field of View (degrés).
+- **Composants** présents sur l'objet, chacun avec ses réglages : par exemple VRC Scene Descriptor (Capacity, Respawn Y), VRC Pickup (Proximity, Orientation), VRC Object Pool (Pool Size), VRC Phys Bone (Pull, Spring, Gravity…), TextMesh Pro (Text, Font Size), Udon Behaviour (script attaché). Voir [Objets et composants VRChat](objets-composants.md).
+- **Add Component** en bas : ajouter Physics, Mesh ou un composant VRChat SDK Worlds, comme le menu Component.
+
+Les champs numériques acceptent la virgule décimale (`1,5`) et se valident avec Entrée ou en quittant le champ.
+
+## Panneau du bas
+
+- **Project** : tes assets — dossiers Assets, Scenes, Materials, Prefabs, Scripts — plus, comme dans Unity, **Packages > VRChat SDK - Worlds > Prefabs** : les 9 prefabs officiels du SDK, avec recherche, distincts de tes prefabs personnels. Double-clique un prefab (personnel ou SDK) pour l'instancier — ou bouton **Instancier** / glisser-déposer sur la Scene pour les prefabs SDK —, clique un matériau pour sélectionner un objet qui l'utilise, clique un script pour l'ouvrir. Le bouton Import .unity / .json y est aussi.
+- **Console** : les messages de l'éditeur (log, warning, error), filtrables par type, avec bouton Clear. C'est là que les erreurs détaillées s'affichent, en français.
+- **VRChat SDK** : le Control Panel façon SDK — plateforme cible PC / Quest, Build & Test, Build & Publish (guidé), Blueprint ID, validations VRChat et budgets de performance. Voir [Exporter vers VRChat](export-vrchat.md).
+- **Room & Vocal** : créer une room (choix du projet de la room : copie du solo ou nouveau projet) / rejoindre une room (charge son projet, solo restauré à la sortie — 1 projet par room), code à partager, joueurs présents, micro, réglages relais / TURN. Le contexte courant (Projet · Solo / Room CODE) est affiché dans la barre de menus et la barre de statut.
+- **Scripts** : créer, éditer (coloration syntaxique TypeScript et Udon#), attacher et compiler tes scripts, ou les ouvrir dans le clone de VS Code (Monaco) avec retour automatique des modifications. Voir [Scripts](scripts.md).
+
+## Play, Pause, Step
+
+- **Play** : snapshot de la scène, avatar incarné au Spawn Point, physique simple active (les Rigidbody avec gravité tombent au sol). WASD/ZQSD + glisser pour regarder, Espace sauter, Shift courir.
+- **Pause** : fige la physique et le temps de jeu, sans quitter Play.
+- **Step** : avance d'une frame de physique (1/60 s). Hors Play, Step démarre Play.
+- **Stop** (recliquer Play) : la scène est restaurée à l'état d'avant Play, exactement comme dans Unity. Tes expériences en Play ne cassent jamais ta map.
+
+## Snap to Grid
+
+Le bouton aimant de la barre d'outils active l'accrochage à la grille pour le gizmo : incrément de déplacement au choix (0,1 / 0,25 / 0,5 / 1 m), rotation par pas de 15°, échelle par pas de 0,1.

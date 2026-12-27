@@ -6,6 +6,8 @@
 //   1. DATABASE_URL absent  -> /health database:"absent", front servi,
 //      loadWorkspace invité, createRoom = erreur claire en français (503),
 //      relais WebSocket /relay fonctionnel, le tout sur le même port.
+//      Documentation : /docs + pages liées en 200 (rendu et .md brut),
+//      specs fonctionnelles et ADR du repo en 404 sous toutes leurs URL.
 //   2. DATABASE_URL invalide -> /health database:"erreur" sans jamais
 //      exposer le mot de passe, front toujours servi.
 // Avec un vrai PostgreSQL (le tien, ou `docker compose up -d`) :
@@ -15,7 +17,9 @@
 //
 // ajoute le bout en bout complet : createRoom/joinRoom/heartbeat/
 // postSignal/pollSignals/saveScene/getScene, workspace propriétaire local
-// vs invité via reverse-proxy (TURN jamais exposé).
+// vs invité via reverse-proxy (TURN jamais exposé), et le scénario
+// 1 projet par room : room A nommée/modifiée, solo intact, room B
+// différente, retour dans A = son projet retrouvé.
 // Nécessite Node >= 22 (WebSocket + fetch globaux côté test) ; le serveur
 // lui-même tourne sous Node >= 18 (+ pilote pg installé).
 import { spawn } from 'node:child_process';
@@ -36,6 +40,7 @@ const check = (name, cond, extra = '') => {
 function startServer(extraEnv) {
   const env = { ...process.env, PORT: String(PORT), HOST: '127.0.0.1', ...extraEnv };
   if (!('DATABASE_URL' in extraEnv)) delete env.DATABASE_URL;
+  if (!('GEMINI_API_KEY' in extraEnv)) delete env.GEMINI_API_KEY;
   const srv = spawn(process.execPath, ['server/standalone.mjs'], {
     cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -94,6 +99,76 @@ async function checkFront(health) {
       && html.includes('bun run build:client'));
   }
 }
+// Documentation : /docs sert la doc utilisateur (rendue + Markdown brut),
+// et les specs fonctionnelles / ADR du repo restent inaccessibles (404)
+// sous toutes leurs formes d'URL. Ce contrôle tourne sans base : la doc
+// ne dépend pas de PostgreSQL.
+async function checkDocs(health) {
+  check('/health docs: true (documentation utilisateur présente)', health.docs === true,
+    JSON.stringify(health));
+  const index = await fetch(`${BASE}/docs`);
+  const indexHtml = await index.text();
+  check('GET /docs sert la documentation rendue (200 + navigation)',
+    index.status === 200 && indexHtml.includes('/docs/demarrage') && indexHtml.includes('<h1'),
+    `HTTP ${index.status}`);
+  const page = await fetch(`${BASE}/docs/demarrage`);
+  const pageHtml = await page.text();
+  check('GET /docs/demarrage page liée rendue (200)',
+    page.status === 200 && pageHtml.includes('<h1'), `HTTP ${page.status}`);
+  const raw = await fetch(`${BASE}/docs/demarrage.md`);
+  const rawText = await raw.text();
+  check('GET /docs/demarrage.md Markdown brut (200)',
+    raw.status === 200 && (raw.headers.get('content-type') ?? '').includes('text/markdown')
+      && rawText.startsWith('#'),
+    `HTTP ${raw.status} ${raw.headers.get('content-type')}`);
+  // Non-exposition des documents internes : specs + ADR, toutes formes.
+  for (const forbidden of [
+    '/docs/specs', '/docs/adr', '/docs/specs/', '/docs/adr/',
+    '/docs/specs/README.md', '/docs/adr/README.md',
+    '/specs', '/adr', '/specs/README.md', '/adr/README.md',
+    '/docs/%2e%2e%2fspecs%2fREADME.md', '/docs/..%2fadr%2fREADME.md',
+    '/README.md', '/docs/page-inexistante',
+  ]) {
+    const res = await fetch(`${BASE}${forbidden}`);
+    const body = await res.text();
+    check(`GET ${forbidden} = 404 (specs/ADR jamais servis)`,
+      res.status === 404 && !body.includes('ADR') && !body.includes('Spécification'),
+      `HTTP ${res.status}`);
+  }
+}
+// Clone de VS Code : servi sur /vscode (même origine que l'éditeur),
+// redirection /vscode -> /vscode/ avec query de session conservée,
+// déclarations de types Udon# servies, et aucun autre fichier du
+// dossier vscode/ exposé.
+async function checkVsCode(health) {
+  check('/health vscode: true (clone VS Code présent)', health.vscode === true,
+    JSON.stringify(health));
+  const redirect = await fetch(`${BASE}/vscode?session=test-session`, { redirect: 'manual' });
+  check('GET /vscode redirige vers /vscode/ (session conservée)',
+    redirect.status === 302 && redirect.headers.get('location') === '/vscode/?session=test-session',
+    `HTTP ${redirect.status} -> ${redirect.headers.get('location')}`);
+  const page = await fetch(`${BASE}/vscode/`);
+  const html = await page.text();
+  check('GET /vscode/ sert le clone Monaco (200 + intégration éditeur)',
+    page.status === 200 && html.includes('Clone de VS Code')
+      && html.includes('monaco-editor') && html.includes('unity-vrc-webxr:vscode-sessions')
+      && html.includes('vscode-scripts-updated')
+      && html.includes('UDON_TYPES_LIB')
+      && html.includes("addTypeLib(udonTypesContent(), 'file:///types/udon.d.ts', false, true)")
+      && html.includes('monaco.editor.registerEditorOpener({')
+      && html.includes('declare class UdonSharpBehaviour'),
+    `HTTP ${page.status}, ${html.length} caractères`);
+  const dts = await fetch(`${BASE}/vscode/udon.d.ts`);
+  const dtsBody = await dts.text();
+  check('GET /vscode/udon.d.ts sert les déclarations Udon# (200)',
+    dts.status === 200 && dtsBody.includes('declare class UdonSharpBehaviour')
+      && dtsBody.includes('declare class Networking')
+      && dtsBody.includes('declare type int = number;'),
+    `HTTP ${dts.status}, ${dtsBody.length} caractères`);
+  const readme = await fetch(`${BASE}/vscode/README.md`);
+  check('GET /vscode/README.md = 404 (README repo uniquement)',
+    readme.status === 404, `HTTP ${readme.status}`);
+}
 async function checkRelay(code) {
   const a = wsClient(), b = wsClient();
   await Promise.all([a.open(), b.open()]);
@@ -130,6 +205,10 @@ function finalSchema(dir) {
       tables.set(m[1], columns);
     }
     for (const m of sql.matchAll(/DROP TABLE(?:\s+IF EXISTS)?\s+(\w+)\s*;/g)) tables.delete(m[1]);
+    for (const m of sql.matchAll(/ALTER TABLE\s+(\w+)\s+ADD COLUMN\s+(\w+)/g)) {
+      const columns = tables.get(m[1]);
+      if (columns && !columns.includes(m[2])) columns.push(m[2]);
+    }
   }
   return { files, tables };
 }
@@ -154,12 +233,40 @@ try {
   check('sans DATABASE_URL : /health database absent', health.ok === true && health.database === 'absent',
     JSON.stringify(health));
   await checkFront(health);
+  await checkDocs(health);
+  await checkVsCode(health);
   const wsGuest = await action('loadWorkspace', {});
   check('sans base : loadWorkspace invité standalone (éditeur ouvrable en solo)',
     wsGuest.isOwner === false && wsGuest.standalone === true);
   const noDb = await actionRaw('createRoom', { pseudo: 'Nico', peerId: 'peer-aaaa', color: '#ff7a1a', sceneJson: '{}' });
   check('sans base : createRoom = 503 erreur claire en français',
     noDb.status === 503 && /DATABASE_URL/.test(noDb.body.error ?? ''), noDb.body.error);
+  // Agent IA sans clé : statut booléen, flux SSE d'erreur française,
+  // aucune clé dans les réponses.
+  const aiStatus = await (await fetch(`${BASE}/ai/status`)).json();
+  check('IA : /ai/status sans clé (geminiConfigured false, modèles en cascade)',
+    aiStatus.geminiConfigured === false
+    && JSON.stringify(aiStatus.models) === JSON.stringify(
+      ['gemini-4-hydrogen', 'gemini-4-helium', 'gemini-3.5-flash-lite']),
+    JSON.stringify(aiStatus));
+  check('IA : /health annonce le repli Gemini non configuré',
+    health.ai?.geminiConfigured === false);
+  const aiChat = await fetch(`${BASE}/ai/chat`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ messages: [{ role: 'user', content: 'salut' }] }),
+  });
+  const aiBody = await aiChat.text();
+  check('IA : /ai/chat sans clé = SSE erreur no_api_key en français',
+    aiChat.status === 200 && /text\/event-stream/.test(aiChat.headers.get('content-type') ?? '')
+    && aiBody.includes('no_api_key') && aiBody.includes('GEMINI_API_KEY'),
+    aiBody.slice(0, 200));
+  const aiBad = await fetch(`${BASE}/ai/chat`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ messages: 'pas une liste' }),
+  });
+  check('IA : /ai/chat messages invalides = 400', aiBad.status === 400);
   await checkRelay('MAP-TEST-0001');
   srv.kill('SIGTERM'); await wait(500);
 
@@ -194,6 +301,43 @@ try {
     const saved = await action('saveScene', { code: created.code, peerId: 'peer-bbbb', sceneJson: '{"name":"V2","objects":[]}' });
     const fetched = await action('getScene', { code: created.code, peerId: 'peer-aaaa' });
     check('saveScene/getScene', saved.ok === true && saved.sceneVersion === 2 && fetched.sceneJson.includes('V2'));
+    // --- 1 projet par room : A nommée/modifiée, solo intact, B différente,
+    // retour dans A = projet de A retrouvé. Le solo n'est jamais
+    // synchronisé ni écrasé par un projet remote.
+    const soloScene = JSON.stringify({ name: 'Projet Solo', objects: [], scripts: [] });
+    await action('saveProject', { sceneJson: soloScene, prefabsJson: '[]', blueprintId: 'wrld_solo' });
+    const sceneA = JSON.stringify({ name: 'Projet Room A', objects: [{ id: 'a1', name: 'CubeA' }], scripts: [] });
+    const roomA = await action('createRoom', {
+      pseudo: 'Nico', peerId: 'peer-aaaa', color: '#ff7a1a',
+      sceneJson: sceneA, blueprintId: 'wrld_a', prefabsJson: '[{"name":"PrefabA","data":{"id":"pa"}}]',
+    });
+    check('room A créée avec son projet complet (blueprint + prefabs)',
+      roomA.ok === true && roomA.blueprintId === 'wrld_a' && roomA.prefabsJson.includes('PrefabA'), roomA.code);
+    const sceneAv2 = JSON.stringify({ name: 'Projet Room A v2', objects: [{ id: 'a1', name: 'CubeA2' }], scripts: [] });
+    await action('saveScene', {
+      code: roomA.code, peerId: 'peer-aaaa', sceneJson: sceneAv2,
+      blueprintId: 'wrld_a2', prefabsJson: '[{"name":"PrefabA2","data":{"id":"pa2"}}]',
+    });
+    const soloAfterA = await action('loadWorkspace', {});
+    check('solo intact après création + édition de la room A',
+      soloAfterA.sceneJson === soloScene && soloAfterA.blueprintId === 'wrld_solo');
+    const sceneB = JSON.stringify({ name: 'Projet Room B', objects: [], scripts: [] });
+    const roomB = await action('createRoom', {
+      pseudo: 'Nico', peerId: 'peer-aaaa', color: '#ff7a1a',
+      sceneJson: sceneB, blueprintId: '', prefabsJson: '[]',
+    });
+    check('room B différente de A (autre code, autre projet)',
+      roomB.ok === true && roomB.code !== roomA.code && roomB.sceneJson === sceneB);
+    const backInA = await action('joinRoom', { code: roomA.code, pseudo: 'Nico', peerId: 'peer-cccc', color: '#ff7a1a' });
+    check('retour dans A : projet de A retrouvé (v2, blueprint, prefabs)',
+      backInA.ok === true && backInA.sceneJson === sceneAv2
+      && backInA.blueprintId === 'wrld_a2' && backInA.prefabsJson.includes('PrefabA2'));
+    const backInB = await action('joinRoom', { code: roomB.code, pseudo: 'Ruby', peerId: 'peer-dddd', color: '#2dd4ee' });
+    check('room B inchangée par les éditions de A',
+      backInB.ok === true && backInB.sceneJson === sceneB && backInB.blueprintId === '');
+    const soloFinal = await action('loadWorkspace', {});
+    check('solo toujours intact après A + B (jamais synchronisé)',
+      soloFinal.sceneJson === soloScene && soloFinal.blueprintId === 'wrld_solo');
     const wsOwner = await action('loadWorkspace', {});
     check('loadWorkspace loopback = propriétaire, standalone', wsOwner.isOwner === true && wsOwner.standalone === true);
     await action('savePreferences', { pseudo: 'Nico', color: '#ff7a1a', relayUrl: '', turnUrl: 'turn:exemple.fr:3478', turnUser: 'u', turnCred: 'secret-test' });

@@ -8,11 +8,39 @@ export const UNITY_REFERENCE_VERSION = "2022.3.22f1";
 export const VRC_SDK_WORLDS_VERSION = "3.10.7";
 export const UNITY_REFERENCE_LABEL = `Unity ${UNITY_REFERENCE_VERSION} · VRChat SDK Worlds ${VRC_SDK_WORLDS_VERSION}`;
 
+import { compileScript, TS_TEMPLATE, type ScriptAsset } from "./udon";
+export type { ScriptAsset, ScriptLanguage } from "./udon";
+
 export type Kind =
   | "empty" | "cube" | "sphere" | "capsule" | "cylinder" | "plane" | "quad"
   | "dirLight" | "pointLight" | "spotLight" | "camera" | "spawn"
-  | "mirror" | "video" | "portal" | "pedestal" | "chair";
+  | "mirror" | "video" | "portal" | "pedestal" | "chair"
+  // Prêts à poser (géométrie simple + composants préconfigurés, voir
+  // READY_TO_PLACE_GROUPS et makeObject) :
+  | "interactButton" | "door" | "teleportPad" | "teleportDestination"
+  | "respawnZone" | "launchPad" | "movingPlatform" | "pickupProp"
+  | "objectPoolSpawner" | "textPanel" | "billboardSign" | "imageFrame"
+  | "urlInputPanel" | "bigVideoScreen" | "audioZone" | "placementZoneBox"
+  | "sofa" | "bed" | "table" | "stairs" | "wall" | "floor" | "ceiling"
+  | "ramp" | "barrier" | "decorativeLight"
+  // Prêts à poser UI (Canvas World Space > éléments, voir makeReadyObjects) :
+  | "uiCanvas" | "uiPanel" | "uiButton" | "uiToggle" | "uiSlider"
+  | "uiInputField" | "uiText" | "uiImage" | "uiScrollView" | "uiDropdown";
 
+export type PlacementPermission = "Unaffected" | "BlockHere" | "OnlyAllowHere";
+export type ContactShape = "Sphere" | "Capsule" | "Box";
+export type ConstraintType = "Position" | "Rotation" | "Scale" | "Parent" | "Aim" | "LookAt";
+export type BillboardFacing = "Back" | "Forward" | "Up" | "Down" | "Left" | "Right";
+
+// Composants attachables à TOUT objet (menu Component / Add Component).
+// Noms vérifiés dans la documentation SDK Worlds (Scene Components,
+// Common Components, PlayerObject, External URLs) : seuls de vrais
+// composants y figurent. Écartés à dessein, car ce ne sont pas des
+// composants à poser : VRCImageDownloader / VRCStringDownloader,
+// VRCGraphics et VRCJSON (classes d'API Udon), VRC Animator Play Audio /
+// Layer Control / Tracking Control / Locomotion Control (state behaviours
+// d'avatar, pas de world), Network ID (attribué par l'utilitaire SDK dans
+// Unity, pas un composant). Voir docs/utilisateur/objets-composants.md.
 export interface VrcComponents {
   sceneDescriptor: { enabled: boolean; capacity: number; respawnHeight: number };
   objectSync: boolean;
@@ -26,6 +54,70 @@ export interface VrcComponents {
   avatarPedestal: boolean;
   uiShape: boolean;
   udonBehaviour: boolean;
+  // --- SDK Worlds : réseau / persistance / contenu distant ---
+  objectPool: { enabled: boolean; poolSize: number };
+  playerObject: boolean;
+  enablePersistence: boolean;
+  urlInputField: boolean;
+  placementZone: {
+    enabled: boolean;
+    portals: PlacementPermission; stickers: PlacementPermission;
+    sharingPedestals: PlacementPermission; attachedItems: PlacementPermission;
+  };
+  billboard: { enabled: boolean; facing: BillboardFacing; allowTilt: boolean; smoothing: number };
+  velocityTracker: boolean;
+  cameraDolly: boolean;
+  // --- Dynamics (worlds + avatars) : PhysBones, Contacts, Constraints ---
+  physBone: {
+    enabled: boolean; pull: number; spring: number; gravity: number;
+    allowGrabbing: boolean; allowCollision: boolean;
+  };
+  physBoneCollider: { enabled: boolean; shape: ContactShape; radius: number; height: number };
+  physBoneRoot: boolean;
+  contactSender: { enabled: boolean; shape: ContactShape; radius: number; tags: string };
+  contactReceiver: { enabled: boolean; shape: ContactShape; radius: number; tags: string };
+  constraint: { enabled: boolean; type: ConstraintType; weight: number };
+  // --- Unity (allowlistés en world) ---
+  canvas: boolean;
+  textMeshPro: { enabled: boolean; text: string; fontSize: number };
+  animator: { enabled: boolean; controller: string };
+  particleSystem: { enabled: boolean; rate: number; maxParticles: number };
+  // --- UI Unity (Canvas World Space, interactif via VRC UI Shape) ---
+  canvasScaler: {
+    enabled: boolean;
+    uiScaleMode: "ConstantPixelSize" | "ScaleWithScreenSize" | "ConstantPhysicalSize";
+    scaleFactor: number; referenceWidth: number; referenceHeight: number;
+  };
+  graphicRaycaster: boolean;
+  uiButton: { enabled: boolean; text: string; interactable: boolean; normalColor: string };
+  uiToggle: { enabled: boolean; label: string; isOn: boolean; interactable: boolean };
+  uiSlider: {
+    enabled: boolean; minValue: number; maxValue: number; value: number;
+    wholeNumbers: boolean; interactable: boolean;
+  };
+  uiInputField: {
+    enabled: boolean; placeholder: string; text: string;
+    characterLimit: number; interactable: boolean;
+  };
+  uiText: {
+    enabled: boolean; text: string; fontSize: number;
+    alignment: "Left" | "Center" | "Right"; color: string;
+  };
+  uiImage: { enabled: boolean; color: string; preserveAspect: boolean; raycastTarget: boolean };
+  layoutGroup: {
+    enabled: boolean; type: "Horizontal" | "Vertical" | "Grid";
+    spacing: number; padding: number;
+  };
+  contentSizeFitter: {
+    enabled: boolean;
+    horizontalFit: "Unconstrained" | "MinSize" | "PreferredSize";
+    verticalFit: "Unconstrained" | "MinSize" | "PreferredSize";
+  };
+  scrollRect: {
+    enabled: boolean; horizontal: boolean; vertical: boolean;
+    movementType: "Unrestricted" | "Elastic" | "Clamped"; scrollSensitivity: number;
+  };
+  uiDropdown: { enabled: boolean; options: string; value: number; interactable: boolean };
 }
 export const defaultVrc = (): VrcComponents => ({
   sceneDescriptor: { enabled: false, capacity: 16, respawnHeight: -10 },
@@ -34,7 +126,449 @@ export const defaultVrc = (): VrcComponents => ({
   station: false, mirror: false, videoPlayer: false, portalMarker: false,
   audioSource: false, spatialAudio: false, avatarPedestal: false,
   uiShape: false, udonBehaviour: false,
+  objectPool: { enabled: false, poolSize: 8 },
+  playerObject: false, enablePersistence: false, urlInputField: false,
+  placementZone: {
+    enabled: false, portals: "BlockHere", stickers: "BlockHere",
+    sharingPedestals: "Unaffected", attachedItems: "Unaffected",
+  },
+  billboard: { enabled: false, facing: "Back", allowTilt: false, smoothing: 0 },
+  velocityTracker: false, cameraDolly: false,
+  physBone: { enabled: false, pull: 0.2, spring: 0.2, gravity: 0, allowGrabbing: true, allowCollision: true },
+  physBoneCollider: { enabled: false, shape: "Sphere", radius: 0.25, height: 0.5 },
+  physBoneRoot: false,
+  contactSender: { enabled: false, shape: "Sphere", radius: 0.25, tags: "Hand" },
+  contactReceiver: { enabled: false, shape: "Sphere", radius: 0.25, tags: "Hand" },
+  constraint: { enabled: false, type: "Position", weight: 1 },
+  canvas: false,
+  textMeshPro: { enabled: false, text: "Texte", fontSize: 1 },
+  animator: { enabled: false, controller: "" },
+  particleSystem: { enabled: false, rate: 20, maxParticles: 200 },
+  canvasScaler: {
+    enabled: false, uiScaleMode: "ScaleWithScreenSize",
+    scaleFactor: 1, referenceWidth: 1920, referenceHeight: 1080,
+  },
+  graphicRaycaster: false,
+  uiButton: { enabled: false, text: "Bouton", interactable: true, normalColor: "#2c5d8a" },
+  uiToggle: { enabled: false, label: "Option", isOn: false, interactable: true },
+  uiSlider: { enabled: false, minValue: 0, maxValue: 1, value: 0.5, wholeNumbers: false, interactable: true },
+  uiInputField: { enabled: false, placeholder: "Saisir un texte…", text: "", characterLimit: 0, interactable: true },
+  uiText: { enabled: false, text: "Texte UI", fontSize: 24, alignment: "Center", color: "#ffffff" },
+  uiImage: { enabled: false, color: "#ffffff", preserveAspect: false, raycastTarget: true },
+  layoutGroup: { enabled: false, type: "Vertical", spacing: 8, padding: 12 },
+  contentSizeFitter: { enabled: false, horizontalFit: "PreferredSize", verticalFit: "PreferredSize" },
+  scrollRect: { enabled: false, horizontal: false, vertical: true, movementType: "Elastic", scrollSensitivity: 20 },
+  uiDropdown: { enabled: false, options: "Option A, Option B, Option C", value: 0, interactable: true },
 });
+
+// Fusion défensive : un projet ancien (JSON, room, prefab) sans les
+// nouveaux champs reçoit les défauts, champ par champ.
+export function normalizeVrc(raw: unknown): VrcComponents {
+  const base = defaultVrc();
+  if (!raw || typeof raw !== "object") return base;
+  const o = raw as Partial<VrcComponents>;
+  const merge = <T extends object>(def: T, val: unknown): T =>
+    val && typeof val === "object" ? { ...def, ...(val as Partial<T>) } : def;
+  return {
+    ...base, ...o,
+    sceneDescriptor: merge(base.sceneDescriptor, o.sceneDescriptor),
+    pickup: merge(base.pickup, o.pickup),
+    objectPool: merge(base.objectPool, o.objectPool),
+    placementZone: merge(base.placementZone, o.placementZone),
+    billboard: merge(base.billboard, o.billboard),
+    physBone: merge(base.physBone, o.physBone),
+    physBoneCollider: merge(base.physBoneCollider, o.physBoneCollider),
+    contactSender: merge(base.contactSender, o.contactSender),
+    contactReceiver: merge(base.contactReceiver, o.contactReceiver),
+    constraint: merge(base.constraint, o.constraint),
+    textMeshPro: merge(base.textMeshPro, o.textMeshPro),
+    animator: merge(base.animator, o.animator),
+    particleSystem: merge(base.particleSystem, o.particleSystem),
+    canvasScaler: merge(base.canvasScaler, o.canvasScaler),
+    uiButton: merge(base.uiButton, o.uiButton),
+    uiToggle: merge(base.uiToggle, o.uiToggle),
+    uiSlider: merge(base.uiSlider, o.uiSlider),
+    uiInputField: merge(base.uiInputField, o.uiInputField),
+    uiText: merge(base.uiText, o.uiText),
+    uiImage: merge(base.uiImage, o.uiImage),
+    layoutGroup: merge(base.layoutGroup, o.layoutGroup),
+    contentSizeFitter: merge(base.contentSizeFitter, o.contentSizeFitter),
+    scrollRect: merge(base.scrollRect, o.scrollRect),
+    uiDropdown: merge(base.uiDropdown, o.uiDropdown),
+  };
+}
+
+// ---------- Catalogue des composants (source unique) ----------
+// Menus Component / Add Component, sections Inspector, placeholders
+// d'export et outil WebMCP set_vrc_component lisent tous ce catalogue :
+// ajouter un composant = une entrée ici + son champ dans VrcComponents.
+export type VrcComponentKey = keyof VrcComponents;
+export interface VrcFieldSpec {
+  key: string; label: string;
+  type: "number" | "boolean" | "select" | "text";
+  options?: readonly string[]; step?: number; min?: number; max?: number;
+}
+export interface VrcComponentSpec {
+  key: VrcComponentKey;
+  label: string; // libellé menu + Inspector
+  group: "VRChat SDK Worlds" | "Dynamics (PhysBones / Contacts / Constraints)" | "UI (Unity + VRChat)" | "Unity";
+  description: string; // aide Inspector (français)
+  exportName: string; // nom du composant à brancher dans Unity
+  exportNote: string; // consigne reportée dans le placeholder
+  fields: VrcFieldSpec[];
+}
+const PERMISSIONS = ["Unaffected", "BlockHere", "OnlyAllowHere"] as const;
+const SHAPES = ["Sphere", "Capsule", "Box"] as const;
+export const VRC_COMPONENT_CATALOG: VrcComponentSpec[] = [
+  { key: "sceneDescriptor", label: "VRC Scene Descriptor", group: "VRChat SDK Worlds",
+    description: "Décrit le monde VRChat (obligatoire, un seul par scène). Spawns : ce Transform.",
+    exportName: "VRC_SceneDescriptor",
+    exportNote: "Add Component > VRC Scene Descriptor, puis vérifier Spawns / Capacity / Respawn Height.",
+    fields: [
+      { key: "capacity", label: "Capacity", type: "number", step: 1, min: 1 },
+      { key: "respawnHeight", label: "Respawn Y", type: "number", step: 1 },
+    ] },
+  { key: "objectSync", label: "VRC Object Sync", group: "VRChat SDK Worlds",
+    description: "Synchronise position/rotation de ce GameObject entre joueurs.",
+    exportName: "VRC_ObjectSync", exportNote: "Synchronise position/rotation entre joueurs.", fields: [] },
+  { key: "pickup", label: "VRC Pickup", group: "VRChat SDK Worlds",
+    description: "Objet ramassable. Requiert VRC Object Sync + Rigidbody + Collider.",
+    exportName: "VRC_Pickup",
+    exportNote: "Nécessite aussi VRC_ObjectSync + Rigidbody + Collider dans Unity.",
+    fields: [
+      { key: "proximity", label: "Proximity", type: "number", step: 0.05, min: 0 },
+      { key: "orientation", label: "Orientation", type: "select", options: ["Any", "Grip", "Gun"] },
+    ] },
+  { key: "station", label: "VRC Station", group: "VRChat SDK Worlds",
+    description: "Station assise (chaise, canapé, lit) : Player Mobility / Enter-Exit à régler dans Unity.",
+    exportName: "VRC_Station", exportNote: "Régler Player Mobility / Enter-Exit dans Unity.", fields: [] },
+  { key: "mirror", label: "VRC Mirror Reflection", group: "VRChat SDK Worlds",
+    description: "Miroir VRChat (layer MirrorReflection, Reflect Layers à régler dans Unity).",
+    exportName: "VRC_MirrorReflection", exportNote: "Layer MirrorReflection, Reflect Layers à régler dans Unity.", fields: [] },
+  { key: "videoPlayer", label: "VRC Video Player / ProTV", group: "VRChat SDK Worlds",
+    description: "Écran vidéo : importer ProTV (ou le VRC Video Player du SDK) dans Unity et brancher l'écran.",
+    exportName: "VRC_VideoPlayer / ProTV (placeholder)",
+    exportNote: "Importer ProTV (ou VRC Video Player du SDK) dans Unity et brancher l'écran.", fields: [] },
+  { key: "portalMarker", label: "VRC Portal Marker", group: "VRChat SDK Worlds",
+    description: "Portail vers un autre monde : World ID à renseigner dans Unity.",
+    exportName: "VRC_PortalMarker", exportNote: "Renseigner le World ID dans Unity.", fields: [] },
+  { key: "audioSource", label: "VRC Audio Source", group: "VRChat SDK Worlds",
+    description: "Source audio VRChat (AudioSource Unity + spatialisation SDK).",
+    exportName: "VRC_AudioSource", exportNote: "AudioSource Unity + spatialisation SDK.", fields: [] },
+  { key: "spatialAudio", label: "VRC Spatial Audio Source", group: "VRChat SDK Worlds",
+    description: "Audio spatialisé : Gain / Near / Far / Volumetric Radius à régler dans Unity.",
+    exportName: "VRC_SpatialAudioSource", exportNote: "Gain / Near / Far / Volumetric Radius à régler dans Unity.", fields: [] },
+  { key: "avatarPedestal", label: "VRC Avatar Pedestal", group: "VRChat SDK Worlds",
+    description: "Piédestal d'avatar : Avatar ID (blueprint) à renseigner dans Unity.",
+    exportName: "VRC_AvatarPedestal", exportNote: "Renseigner l'Avatar ID (blueprint) dans Unity.", fields: [] },
+  { key: "uiShape", label: "VRC UI Shape", group: "VRChat SDK Worlds",
+    description: "Rend un Canvas Unity interactif au laser VRChat.",
+    exportName: "VRC_UIShape", exportNote: "Canvas Unity interactif au laser VRChat.", fields: [] },
+  { key: "udonBehaviour", label: "Udon Behaviour (script .ts / .cs)", group: "VRChat SDK Worlds",
+    description: "Programme Udon de l'objet : attache un script dans l'onglet Scripts.",
+    exportName: "UdonBehaviour (placeholder)",
+    exportNote: "Attacher un script .ts/.cs (onglet Scripts) ou créer le programme UdonSharp dans Unity.",
+    fields: [] },
+  { key: "objectPool", label: "VRC Object Pool", group: "VRChat SDK Worlds",
+    description: "Pool d'objets réutilisables (VRCObjectPool) : les instances existent dans la scène, désactivées, et un script Udon les active/rend au pool. Pool Size = nombre d'instances à préparer dans Unity.",
+    exportName: "VRC_ObjectPool (VRCObjectPool)",
+    exportNote: "Créer les instances du pool dans la scène (désactivées), les référencer dans le composant, piloter TryToSpawn/Return via Udon.",
+    fields: [{ key: "poolSize", label: "Pool Size", type: "number", step: 1, min: 1 }] },
+  { key: "playerObject", label: "VRC Player Object", group: "VRChat SDK Worlds",
+    description: "Template copié automatiquement pour chaque joueur qui rejoint (VRCPlayerObject) : inventaire, score, lampe… Le template est désactivé au runtime.",
+    exportName: "VRC_PlayerObject (VRCPlayerObject)",
+    exportNote: "Template copié par joueur ; retrouver les copies via Networking.GetPlayerObjects / FindComponentInPlayerObjects.",
+    fields: [] },
+  { key: "enablePersistence", label: "VRC Enable Persistence", group: "VRChat SDK Worlds",
+    description: "Persiste les variables synchronisées de l'UdonBehaviour d'un PlayerObject entre visites (VRCEnablePersistence). Même GameObject que l'UdonBehaviour.",
+    exportName: "VRC_EnablePersistence (VRCEnablePersistence)",
+    exportNote: "À poser sur le même GameObject que l'UdonBehaviour du PlayerObject ; activer aussi la persistance dans le Scene Descriptor.",
+    fields: [] },
+  { key: "urlInputField", label: "VRC Url Input Field", group: "VRChat SDK Worlds",
+    description: "Champ de saisie d'URL par le joueur (VRCUrlInputField, UI) : Udon lit un VRCUrl, jamais la chaîne brute. À combiner avec Canvas + VRC UI Shape.",
+    exportName: "VRC_UrlInputField (VRCUrlInputField)",
+    exportNote: "Champ UI sur Canvas + VRC UI Shape ; Udon lit GetUrl() (VRCUrl), la chaîne brute n'est pas exposée.",
+    fields: [] },
+  { key: "placementZone", label: "VRC Placement Zone", group: "VRChat SDK Worlds",
+    description: "Boîte (taille = Scale de l'objet) contrôlant où les joueurs peuvent poser portails, stickers, sharing pedestals et objets attachés.",
+    exportName: "VRC_PlacementZone",
+    exportNote: "Boîte Center/Size dans Unity (ici : Scale de l'objet) ; Unaffected / Block Here / Only Allow Here par type de contenu.",
+    fields: [
+      { key: "portals", label: "Portals", type: "select", options: PERMISSIONS },
+      { key: "stickers", label: "Stickers", type: "select", options: PERMISSIONS },
+      { key: "sharingPedestals", label: "Sharing Pedestals", type: "select", options: PERMISSIONS },
+      { key: "attachedItems", label: "Attached Items", type: "select", options: PERMISSIONS },
+    ] },
+  { key: "billboard", label: "VRC Billboard", group: "VRChat SDK Worlds",
+    description: "Oriente l'objet vers le point de vue du joueur chaque frame (VRCBillboard) : panneaux, étiquettes, icônes.",
+    exportName: "VRC_Billboard (VRCBillboard)",
+    exportNote: "Add Component > VRChat > Worlds > VRC Billboard ; Facing Back (-Z) pour UI/texte, Forward (+Z) pour un modèle.",
+    fields: [
+      { key: "facing", label: "Facing", type: "select", options: ["Back", "Forward", "Up", "Down", "Left", "Right"] },
+      { key: "allowTilt", label: "Allow Tilt", type: "boolean" },
+      { key: "smoothing", label: "Smoothing Factor", type: "number", step: 0.05, min: 0, max: 1 },
+    ] },
+  { key: "velocityTracker", label: "VRC Velocity Tracker", group: "VRChat SDK Worlds",
+    description: "Vitesse linéaire/angulaire lisible depuis Udon (VRCVelocityTracker.GetLinearVelocity…), sans boucle Update maison.",
+    exportName: "VRC_VelocityTracker (VRCVelocityTracker)",
+    exportNote: "Udon lit GetLinearVelocity / GetAngularVelocity (et variantes Fixed) ; zéro si le composant est désactivé.",
+    fields: [] },
+  { key: "cameraDolly", label: "VRC Camera Dolly", group: "VRChat SDK Worlds",
+    description: "Animations de caméra dolly appliquées à la caméra utilisateur VRChat (cinématiques, visites guidées).",
+    exportName: "VRC_CameraDolly",
+    exportNote: "Brancher l'animation de dolly dans Unity (Animator + chemin de caméra).",
+    fields: [] },
+  { key: "physBone", label: "VRC Phys Bone", group: "Dynamics (PhysBones / Contacts / Constraints)",
+    description: "Physique secondaire sur une chaîne d'os/transforms du monde (VRCPhysBone) : drapeaux, cordes, plantes. Limite monde : 1024 PhysBones + Colliders actifs.",
+    exportName: "VRC_PhysBone (VRCPhysBone)",
+    exportNote: "Régler Root Transform et la chaîne dans Unity ; Pull/Spring/Gravity reportés ci-dessous.",
+    fields: [
+      { key: "pull", label: "Pull", type: "number", step: 0.05, min: 0, max: 1 },
+      { key: "spring", label: "Spring", type: "number", step: 0.05, min: 0, max: 1 },
+      { key: "gravity", label: "Gravity", type: "number", step: 0.05, min: -1, max: 1 },
+      { key: "allowGrabbing", label: "Allow Grabbing", type: "boolean" },
+      { key: "allowCollision", label: "Allow Collision", type: "boolean" },
+    ] },
+  { key: "physBoneCollider", label: "VRC Phys Bone Collider", group: "Dynamics (PhysBones / Contacts / Constraints)",
+    description: "Forme de collision contre laquelle les PhysBones rebondissent (VRCPhysBoneCollider).",
+    exportName: "VRC_PhysBoneCollider (VRCPhysBoneCollider)",
+    exportNote: "Shape/Radius/Height à reporter dans Unity ; compte dans la limite des 1024.",
+    fields: [
+      { key: "shape", label: "Shape Type", type: "select", options: SHAPES },
+      { key: "radius", label: "Radius", type: "number", step: 0.05, min: 0 },
+      { key: "height", label: "Height", type: "number", step: 0.05, min: 0 },
+    ] },
+  { key: "physBoneRoot", label: "VRC Phys Bone Root", group: "Dynamics (PhysBones / Contacts / Constraints)",
+    description: "Transform racine d'un ensemble de PhysBones (VRCPhysBoneRoot).",
+    exportName: "VRC_PhysBoneRoot (VRCPhysBoneRoot)",
+    exportNote: "Racine de la collection de PhysBones enfants.",
+    fields: [] },
+  { key: "contactSender", label: "VRC Contact Sender", group: "Dynamics (PhysBones / Contacts / Constraints)",
+    description: "Volume détecté par les Contact Receivers (VRCContactSender). Tags de collision séparés par des virgules (16 max, sensibles à la casse, PascalCase conseillé). Rayon max 3 m.",
+    exportName: "VRC_ContactSender (VRCContactSender)",
+    exportNote: "Shape/Radius/Collision Tags à reporter ; en world, régler aussi Content Types (worlds/avatars/items).",
+    fields: [
+      { key: "shape", label: "Shape Type", type: "select", options: SHAPES },
+      { key: "radius", label: "Radius", type: "number", step: 0.05, min: 0, max: 3 },
+      { key: "tags", label: "Collision Tags", type: "text" },
+    ] },
+  { key: "contactReceiver", label: "VRC Contact Receiver", group: "Dynamics (PhysBones / Contacts / Constraints)",
+    description: "Détecte les Contact Senders et déclenche OnContactEnter/Exit sur les UdonBehaviours du même objet (VRCContactReceiver). Tags séparés par des virgules. Rayon max 3 m.",
+    exportName: "VRC_ContactReceiver (VRCContactReceiver)",
+    exportNote: "Événements OnContactEnter/OnContactExit vers l'UdonBehaviour du même GameObject.",
+    fields: [
+      { key: "shape", label: "Shape Type", type: "select", options: SHAPES },
+      { key: "radius", label: "Radius", type: "number", step: 0.05, min: 0, max: 3 },
+      { key: "tags", label: "Collision Tags", type: "text" },
+    ] },
+  { key: "constraint", label: "VRC Constraint", group: "Dynamics (PhysBones / Contacts / Constraints)",
+    description: "Constraint VRChat (remplace les constraints Unity) : Position, Rotation, Scale, Parent, Aim ou LookAt, sources à brancher dans Unity.",
+    exportName: "VRC_Constraint (VRCPositionConstraint / VRCRotationConstraint / …)",
+    exportNote: "Choisir le type exact dans Unity et brancher les Sources ; Weight reporté ci-dessous.",
+    fields: [
+      { key: "type", label: "Type", type: "select", options: ["Position", "Rotation", "Scale", "Parent", "Aim", "LookAt"] },
+      { key: "weight", label: "Weight", type: "number", step: 0.05, min: 0, max: 1 },
+    ] },
+  { key: "canvas", label: "Canvas (World Space)", group: "UI (Unity + VRChat)",
+    description: "Canvas Unity en World Space : panneaux, menus, champs URL. Ajoute VRC UI Shape pour l'interaction au laser.",
+    exportName: "Canvas (Unity, World Space)",
+    exportNote: "Canvas Render Mode = World Space ; Event Camera gérée par VRChat, VRC UI Shape pour le laser.",
+    fields: [] },
+  { key: "textMeshPro", label: "TextMesh Pro", group: "UI (Unity + VRChat)",
+    description: "Texte haute qualité (TextMeshPro, allowlisté en world) : panneaux, enseignes, compteurs.",
+    exportName: "TextMeshPro (Unity)",
+    exportNote: "Texte et taille reportés ; police/alignement à régler dans Unity.",
+    fields: [
+      { key: "text", label: "Text", type: "text" },
+      { key: "fontSize", label: "Font Size", type: "number", step: 0.1, min: 0 },
+    ] },
+  { key: "animator", label: "Animator", group: "Unity",
+    description: "Animator Unity : portes, plateformes, mécanismes animés (contrôleur à créer dans Unity, pilotable depuis Udon).",
+    exportName: "Animator (Unity)",
+    exportNote: "Créer/assigner l'Animator Controller nommé ci-dessous dans Unity.",
+    fields: [{ key: "controller", label: "Controller", type: "text" }] },
+  { key: "particleSystem", label: "Particle System", group: "Unity",
+    description: "Particules Unity (feu, étincelles, pluie) : surveiller le budget Quest (Max Particles).",
+    exportName: "ParticleSystem (Unity)",
+    exportNote: "Rate over Time / Max Particles reportés ; forme et rendu à régler dans Unity.",
+    fields: [
+      { key: "rate", label: "Rate over Time", type: "number", step: 1, min: 0 },
+      { key: "maxParticles", label: "Max Particles", type: "number", step: 10, min: 0 },
+    ] },
+  { key: "canvasScaler", label: "Canvas Scaler", group: "UI (Unity + VRChat)",
+    description: "Échelle du Canvas (Unity CanvasScaler) : mode, facteur et résolution de référence.",
+    exportName: "CanvasScaler (Unity UI)",
+    exportNote: "UI Scale Mode / Scale Factor / Reference Resolution reportés ci-dessous.",
+    fields: [
+      { key: "uiScaleMode", label: "UI Scale Mode", type: "select", options: ["ConstantPixelSize", "ScaleWithScreenSize", "ConstantPhysicalSize"] },
+      { key: "scaleFactor", label: "Scale Factor", type: "number", step: 0.1, min: 0 },
+      { key: "referenceWidth", label: "Reference Width", type: "number", step: 10, min: 0 },
+      { key: "referenceHeight", label: "Reference Height", type: "number", step: 10, min: 0 },
+    ] },
+  { key: "graphicRaycaster", label: "Graphic Raycaster", group: "UI (Unity + VRChat)",
+    description: "Raycast des éléments UI du Canvas (Unity GraphicRaycaster) : requis pour cliquer boutons/toggles au laser VRChat, avec VRC UI Shape sur le Canvas.",
+    exportName: "GraphicRaycaster (Unity UI)",
+    exportNote: "À poser sur le Canvas, avec Canvas + VRC UI Shape.",
+    fields: [] },
+  { key: "uiButton", label: "Button (UI)", group: "UI (Unity + VRChat)",
+    description: "Bouton Unity UI : texte, interactable, couleur normale. L'action (On Click) se branche sur un UdonBehaviour dans Unity.",
+    exportName: "Button (Unity UI)",
+    exportNote: "Texte/interactable/couleur reportés ; brancher On Click vers l'UdonBehaviour dans Unity.",
+    fields: [
+      { key: "text", label: "Text", type: "text" },
+      { key: "interactable", label: "Interactable", type: "boolean" },
+      { key: "normalColor", label: "Normal Color", type: "text" },
+    ] },
+  { key: "uiToggle", label: "Toggle (UI)", group: "UI (Unity + VRChat)",
+    description: "Case à cocher Unity UI : libellé, état initial, interactable.",
+    exportName: "Toggle (Unity UI)",
+    exportNote: "Libellé/état reportés ; brancher On Value Changed vers l'UdonBehaviour dans Unity.",
+    fields: [
+      { key: "label", label: "Label", type: "text" },
+      { key: "isOn", label: "Is On", type: "boolean" },
+      { key: "interactable", label: "Interactable", type: "boolean" },
+    ] },
+  { key: "uiSlider", label: "Slider (UI)", group: "UI (Unity + VRChat)",
+    description: "Curseur Unity UI : Min/Max/Value, nombres entiers, interactable (volume, difficulté…).",
+    exportName: "Slider (Unity UI)",
+    exportNote: "Min/Max/Value reportés ; brancher On Value Changed vers l'UdonBehaviour dans Unity.",
+    fields: [
+      { key: "minValue", label: "Min Value", type: "number", step: 0.1 },
+      { key: "maxValue", label: "Max Value", type: "number", step: 0.1 },
+      { key: "value", label: "Value", type: "number", step: 0.05 },
+      { key: "wholeNumbers", label: "Whole Numbers", type: "boolean" },
+      { key: "interactable", label: "Interactable", type: "boolean" },
+    ] },
+  { key: "uiInputField", label: "Input Field (UI)", group: "UI (Unity + VRChat)",
+    description: "Champ de saisie texte Unity UI (TMP Input Field) : placeholder, texte initial, limite de caractères (0 = illimitée). Pour une URL VRChat, utilise plutôt VRC Url Input Field.",
+    exportName: "TMP_InputField (Unity UI)",
+    exportNote: "Placeholder/texte/limite reportés ; clavier VRChat via VRC UI Shape sur le Canvas.",
+    fields: [
+      { key: "placeholder", label: "Placeholder", type: "text" },
+      { key: "text", label: "Text", type: "text" },
+      { key: "characterLimit", label: "Character Limit", type: "number", step: 1, min: 0 },
+      { key: "interactable", label: "Interactable", type: "boolean" },
+    ] },
+  { key: "uiText", label: "Text (UI)", group: "UI (Unity + VRChat)",
+    description: "Texte Unity UI : contenu, taille, alignement, couleur hexadécimale.",
+    exportName: "Text / TextMeshProUGUI (Unity UI)",
+    exportNote: "Texte/taille/alignement/couleur reportés ; police à régler dans Unity.",
+    fields: [
+      { key: "text", label: "Text", type: "text" },
+      { key: "fontSize", label: "Font Size", type: "number", step: 1, min: 0 },
+      { key: "alignment", label: "Alignment", type: "select", options: ["Left", "Center", "Right"] },
+      { key: "color", label: "Color", type: "text" },
+    ] },
+  { key: "uiImage", label: "Image (UI)", group: "UI (Unity + VRChat)",
+    description: "Image Unity UI : couleur/teinte, Preserve Aspect, Raycast Target. Le sprite se branche dans Unity.",
+    exportName: "Image (Unity UI)",
+    exportNote: "Couleur/options reportées ; assigner le Source Image (sprite) dans Unity.",
+    fields: [
+      { key: "color", label: "Color", type: "text" },
+      { key: "preserveAspect", label: "Preserve Aspect", type: "boolean" },
+      { key: "raycastTarget", label: "Raycast Target", type: "boolean" },
+    ] },
+  { key: "layoutGroup", label: "Layout Group (UI)", group: "UI (Unity + VRChat)",
+    description: "Dispose les enfants UI automatiquement : Horizontal, Vertical ou Grid, avec Spacing et Padding.",
+    exportName: "Horizontal/Vertical/Grid Layout Group (Unity UI)",
+    exportNote: "Type/spacing/padding reportés ; enfants UI disposés automatiquement dans Unity.",
+    fields: [
+      { key: "type", label: "Type", type: "select", options: ["Horizontal", "Vertical", "Grid"] },
+      { key: "spacing", label: "Spacing", type: "number", step: 1, min: 0 },
+      { key: "padding", label: "Padding", type: "number", step: 1, min: 0 },
+    ] },
+  { key: "contentSizeFitter", label: "Content Size Fitter (UI)", group: "UI (Unity + VRChat)",
+    description: "Ajuste la taille de l'élément à son contenu (Horizontal/Vertical Fit).",
+    exportName: "ContentSizeFitter (Unity UI)",
+    exportNote: "Horizontal/Vertical Fit reportés ci-dessous.",
+    fields: [
+      { key: "horizontalFit", label: "Horizontal Fit", type: "select", options: ["Unconstrained", "MinSize", "PreferredSize"] },
+      { key: "verticalFit", label: "Vertical Fit", type: "select", options: ["Unconstrained", "MinSize", "PreferredSize"] },
+    ] },
+  { key: "scrollRect", label: "Scroll Rect (UI)", group: "UI (Unity + VRChat)",
+    description: "Zone défilante Unity UI : sens horizontal/vertical, Movement Type, sensibilité. Le Content enfant se branche dans Unity.",
+    exportName: "ScrollRect (Unity UI)",
+    exportNote: "Options reportées ; brancher Content/Viewport/Scrollbar dans Unity.",
+    fields: [
+      { key: "horizontal", label: "Horizontal", type: "boolean" },
+      { key: "vertical", label: "Vertical", type: "boolean" },
+      { key: "movementType", label: "Movement Type", type: "select", options: ["Unrestricted", "Elastic", "Clamped"] },
+      { key: "scrollSensitivity", label: "Scroll Sensitivity", type: "number", step: 1, min: 0 },
+    ] },
+  { key: "uiDropdown", label: "Dropdown (UI)", group: "UI (Unity + VRChat)",
+    description: "Liste déroulante Unity UI : options séparées par des virgules, index sélectionné, interactable.",
+    exportName: "TMP_Dropdown (Unity UI)",
+    exportNote: "Options/index reportés ; brancher On Value Changed vers l'UdonBehaviour dans Unity.",
+    fields: [
+      { key: "options", label: "Options", type: "text" },
+      { key: "value", label: "Value (index)", type: "number", step: 1, min: 0 },
+      { key: "interactable", label: "Interactable", type: "boolean" },
+    ] },
+];
+export const vrcComponentSpec = (key: VrcComponentKey): VrcComponentSpec =>
+  VRC_COMPONENT_CATALOG.find((c) => c.key === key) ?? (VRC_COMPONENT_CATALOG[0] as VrcComponentSpec);
+
+export function isVrcComponentEnabled(vrc: VrcComponents, key: VrcComponentKey): boolean {
+  const v = normalizeVrc(vrc)[key];
+  return typeof v === "boolean" ? v : v.enabled;
+}
+
+// Active/retire un composant en conservant ses réglages (comme Unity :
+// Remove puis re-Add repart des réglages gardés ici, pas d'un reset).
+export function setVrcComponentEnabled(vrc: VrcComponents, key: VrcComponentKey, enabled: boolean): VrcComponents {
+  const next = normalizeVrc(vrc);
+  const cur = next[key];
+  if (typeof cur === "boolean") (next as unknown as Record<string, unknown>)[key] = enabled;
+  else (next as unknown as Record<string, unknown>)[key] = { ...cur, enabled };
+  return next;
+}
+
+// Applique des réglages validés contre le catalogue (Inspector + WebMCP).
+// Lève une erreur française nommant le champ fautif.
+export function applyVrcSettings(
+  vrc: VrcComponents, key: VrcComponentKey, settings: Record<string, unknown>,
+): VrcComponents {
+  const spec = vrcComponentSpec(key);
+  const next = setVrcComponentEnabled(vrc, key, true);
+  const cur = next[key];
+  if (typeof cur === "boolean") {
+    const keys = Object.keys(settings);
+    if (keys.length) {
+      throw new Error(`Le composant ${spec.label} n'a pas de réglage « ${keys[0]} » : seul enabled s'applique.`);
+    }
+    return next;
+  }
+  const target = { ...(cur as Record<string, unknown>) };
+  for (const [fieldKey, value] of Object.entries(settings)) {
+    const field = spec.fields.find((fld) => fld.key === fieldKey);
+    if (!field) {
+      throw new Error(`Réglage inconnu « ${fieldKey} » pour ${spec.label}. Réglages possibles : ${spec.fields.map((fld) => fld.key).join(", ") || "(aucun)"}.`);
+    }
+    if (field.type === "number") {
+      if (typeof value !== "number" || !Number.isFinite(value)) {
+        throw new Error(`Réglage « ${fieldKey} » de ${spec.label} : un nombre fini est attendu.`);
+      }
+      let v = value;
+      if (field.min !== undefined) v = Math.max(field.min, v);
+      if (field.max !== undefined) v = Math.min(field.max, v);
+      if (field.step === 1) v = Math.round(v);
+      target[fieldKey] = v;
+    } else if (field.type === "boolean") {
+      if (typeof value !== "boolean") throw new Error(`Réglage « ${fieldKey} » de ${spec.label} : un booléen (true/false) est attendu.`);
+      target[fieldKey] = value;
+    } else if (field.type === "select") {
+      if (typeof value !== "string" || !(field.options ?? []).includes(value)) {
+        throw new Error(`Réglage « ${fieldKey} » de ${spec.label} : valeur « ${String(value)} » inconnue. Valeurs possibles : ${(field.options ?? []).join(", ")}.`);
+      }
+      target[fieldKey] = value;
+    } else {
+      if (typeof value !== "string") throw new Error(`Réglage « ${fieldKey} » de ${spec.label} : une chaîne de caractères est attendue.`);
+      target[fieldKey] = value.slice(0, 500);
+    }
+  }
+  (next as unknown as Record<string, unknown>)[key] = target;
+  return next;
+}
 
 export type Vec3 = [number, number, number];
 
@@ -58,11 +592,23 @@ export interface GameObjectData {
   light: { intensity: number; range: number; angle: number; color: string };
   cameraFov: number;
   vrc: VrcComponents;
+  // Script attaché (TypeScript converti ou Udon# direct) via l'Udon
+  // Behaviour ; null = aucun. Voir client/src/udon.ts.
+  scriptId: string | null;
+  // Instance d'un prefab officiel du SDK VRChat Worlds (catalogue
+  // SDK_PREFABS ci-dessous) : l'id survit à la sauvegarde, à l'undo et à
+  // la synchronisation room ; l'export référence le prefab d'origine du
+  // package com.vrchat.worlds au lieu d'en inventer une copie.
+  sdkPrefabId?: string;
 }
 
 export interface SceneData {
   name: string;
   objects: GameObjectData[];
+  // Scripts du projet (.ts convertis en Udon# à l'export, .cs Udon#
+  // directs exportés tels quels). Dans la scène : sauvegarde workspace et
+  // synchronisation room les transportent comme les objets.
+  scripts: ScriptAsset[];
 }
 
 export const TAGS = ["Untagged", "Respawn", "Finish", "EditorOnly", "MainCamera", "Player", "GameController"];
@@ -81,10 +627,51 @@ const KIND_LABELS: Record<Kind, string> = {
   camera: "Camera", spawn: "Spawn Point",
   mirror: "Mirror", video: "Video Player (ProTV)", portal: "Portal Marker",
   pedestal: "Avatar Pedestal", chair: "Chair (VRC Station)",
+  interactButton: "Interact Button", door: "Door", teleportPad: "Teleport Pad",
+  teleportDestination: "Teleport Destination", respawnZone: "Respawn Zone",
+  launchPad: "Launch Pad", movingPlatform: "Moving Platform",
+  pickupProp: "Pickup Prop", objectPoolSpawner: "Object Pool Spawner",
+  textPanel: "Text Panel", billboardSign: "Billboard Sign",
+  imageFrame: "Image Frame", urlInputPanel: "URL Input Panel",
+  bigVideoScreen: "Big Video Screen", audioZone: "Audio Zone",
+  placementZoneBox: "Placement Zone", sofa: "Sofa (VRC Station)",
+  bed: "Bed (VRC Station)", table: "Table", stairs: "Stairs",
+  wall: "Wall", floor: "Floor", ceiling: "Ceiling", ramp: "Ramp",
+  barrier: "Barrier", decorativeLight: "Decorative Light",
+  uiCanvas: "Canvas (World Space)", uiPanel: "UI Panel (Menu)",
+  uiButton: "Button (UI)", uiToggle: "Toggle (UI)", uiSlider: "Slider (UI)",
+  uiInputField: "Input Field (UI)", uiText: "Text (UI)", uiImage: "Image (UI)",
+  uiScrollView: "Scroll View (UI)", uiDropdown: "Dropdown (UI)",
 };
-export const kindLabel = (k: Kind) => KIND_LABELS[k];
-export const isMeshKind = (k: Kind) => ["cube", "sphere", "capsule", "cylinder", "plane", "quad", "mirror", "video", "pedestal", "chair"].includes(k);
-export const isLightKind = (k: Kind) => k === "dirLight" || k === "pointLight" || k === "spotLight";
+export const kindLabel = (k: Kind) => KIND_LABELS[k] ?? k;
+export const ALL_KINDS = Object.keys(KIND_LABELS) as Kind[];
+const MESH_KINDS: Kind[] = [
+  "cube", "sphere", "capsule", "cylinder", "plane", "quad", "mirror", "video",
+  "pedestal", "chair", "interactButton", "door", "teleportPad",
+  "teleportDestination", "respawnZone", "launchPad", "movingPlatform",
+  "pickupProp", "objectPoolSpawner", "textPanel", "billboardSign",
+  "imageFrame", "urlInputPanel", "bigVideoScreen", "audioZone",
+  "placementZoneBox", "sofa", "bed", "table", "stairs", "wall", "floor",
+  "ceiling", "ramp", "barrier",
+  "uiCanvas", "uiPanel", "uiButton", "uiToggle", "uiSlider", "uiInputField",
+  "uiText", "uiImage", "uiScrollView", "uiDropdown",
+];
+export const isMeshKind = (k: Kind) => MESH_KINDS.includes(k);
+export const isLightKind = (k: Kind) =>
+  k === "dirLight" || k === "pointLight" || k === "spotLight" || k === "decorativeLight";
+
+// Objets prêts à poser du menu GameObject > VRChat, groupés comme dans le
+// menu (et la doc). Chaque kind naît avec géométrie, collider et composants
+// préconfigurés dans makeObject.
+export const READY_TO_PLACE_GROUPS: { group: string; kinds: Kind[] }[] = [
+  { group: "Essentiels VRChat", kinds: ["spawn", "mirror", "video", "portal", "pedestal", "chair"] },
+  { group: "Interaction", kinds: ["interactButton", "door", "pickupProp", "objectPoolSpawner", "movingPlatform", "launchPad"] },
+  { group: "Téléportation & zones", kinds: ["teleportPad", "teleportDestination", "respawnZone", "audioZone", "placementZoneBox"] },
+  { group: "Écrans & panneaux", kinds: ["bigVideoScreen", "textPanel", "billboardSign", "imageFrame", "urlInputPanel"] },
+  { group: "Mobilier", kinds: ["sofa", "bed", "table", "decorativeLight"] },
+  { group: "Architecture", kinds: ["wall", "floor", "ceiling", "stairs", "ramp", "barrier"] },
+  { group: "UI (Canvas World Space)", kinds: ["uiCanvas", "uiPanel", "uiButton", "uiToggle", "uiSlider", "uiInputField", "uiText", "uiImage", "uiScrollView", "uiDropdown"] },
+];
 
 export function makeObject(kind: Kind, scene: SceneData, parentId: string | null = null): GameObjectData {
   const base = KIND_LABELS[kind];
@@ -106,6 +693,46 @@ export function makeObject(kind: Kind, scene: SceneData, parentId: string | null
     capsule: { color: "#e8a87d" },
     cylinder: { color: "#9be89b" },
     quad: { color: "#e87db4" },
+    // --- Prêts à poser : position/échelle/couleur sensées, collider et
+    // trigger adaptés, composants préconfigurés plus bas. ---
+    interactButton: { pos: [0, 1, 2], scale: [0.3, 0.3, 0.12], color: "#facc15" },
+    door: { pos: [0, 1.1, 4], scale: [1.1, 2.2, 0.12], color: "#8a5a33" },
+    teleportPad: { pos: [2, 0.06, 2], scale: [1.2, 0.12, 1.2], color: "#2dd4ee", collider: "capsule", isTrigger: true },
+    teleportDestination: { pos: [2, 0.06, 6], scale: [1.2, 0.12, 1.2], color: "#4ade80", collider: "capsule", tag: "Respawn" },
+    respawnZone: { pos: [0, 0.5, 0], scale: [4, 1, 4], color: "#fb7185", isTrigger: true },
+    launchPad: { pos: [0, 0.12, 3], scale: [1.4, 0.24, 1.4], color: "#f97316", isTrigger: true },
+    movingPlatform: { pos: [0, 1, 5], scale: [2.4, 0.25, 2.4], color: "#64748b", rigidbody: { enabled: true, mass: 10, gravity: false, kinematic: true } },
+    pickupProp: { pos: [1, 0.6, 1], scale: [0.45, 0.45, 0.45], color: "#f472b6", collider: "capsule", layer: "Pickup", rigidbody: { enabled: true, mass: 0.5, gravity: true, kinematic: false } },
+    objectPoolSpawner: { pos: [-2, 0.5, 2], scale: [0.8, 1, 0.8], color: "#38bdf8" },
+    textPanel: { pos: [0, 1.8, 4.5], scale: [2.4, 1.2, 1], color: "#1e293b", collider: "none" },
+    billboardSign: { pos: [0, 2.2, 3], scale: [1.8, 0.7, 1], color: "#312e81", collider: "none" },
+    imageFrame: { pos: [-3, 1.7, 4.5], scale: [1.8, 1.2, 1], color: "#334155", collider: "none" },
+    urlInputPanel: { pos: [3, 1.4, 4.5], scale: [1.8, 0.7, 1], color: "#0f172a", collider: "none", layer: "UI" },
+    bigVideoScreen: { pos: [0, 2.4, 6], scale: [6, 3.375, 1], color: "#14181f", collider: "none" },
+    audioZone: { pos: [4, 1.5, 0], scale: [3, 3, 3], color: "#a78bfa", collider: "sphere", isTrigger: true },
+    placementZoneBox: { pos: [0, 1.5, 0], scale: [6, 3, 6], color: "#facc15", collider: "none" },
+    sofa: { pos: [-3, 0.45, 1], scale: [2.2, 0.9, 0.95], color: "#5b8a72" },
+    bed: { pos: [3.5, 0.35, 1], scale: [1.6, 0.7, 2.2], color: "#7d6ba8" },
+    table: { pos: [0, 0.45, 1], scale: [1.8, 0.9, 1], color: "#9a6b43" },
+    stairs: { pos: [4, 0.75, 4], scale: [1.6, 1.5, 3], color: "#94a3b8" },
+    wall: { pos: [0, 1.5, 5], scale: [6, 3, 0.25], color: "#b8bec9" },
+    floor: { pos: [0, 0, 0], scale: [1, 1, 1], color: "#707a88" },
+    ceiling: { pos: [0, 3.2, 0], rot: [180, 0, 0], scale: [1, 1, 1], color: "#d7dbe2", collider: "none" },
+    ramp: { pos: [2.5, 0.5, 3], rot: [-18, 0, 0], scale: [1.6, 0.18, 3.2], color: "#a8b0bc" },
+    barrier: { pos: [0, 0.55, 3.5], scale: [4, 1.1, 0.15], color: "#eab308" },
+    decorativeLight: { pos: [2, 2.2, 2], color: "#ffd97a", light: { intensity: 0.8, range: 6, angle: 45, color: "#ffd9a0" } },
+    // UI : plans sur layer UI, sans collider (interaction au laser via
+    // VRC UI Shape sur le Canvas parent, voir makeReadyObjects).
+    uiCanvas: { pos: [0, 1.6, 4], scale: [2, 1.2, 1], color: "#1e293b", collider: "none", layer: "UI" },
+    uiPanel: { pos: [0, 1.6, 4], scale: [2, 1.4, 1], color: "#1e293b", collider: "none", layer: "UI" },
+    uiButton: { pos: [0, 1.4, 4], scale: [1.2, 0.35, 1], color: "#2c5d8a", collider: "none", layer: "UI" },
+    uiToggle: { pos: [0, 1.4, 4], scale: [1.2, 0.3, 1], color: "#334155", collider: "none", layer: "UI" },
+    uiSlider: { pos: [0, 1.4, 4], scale: [1.4, 0.25, 1], color: "#475569", collider: "none", layer: "UI" },
+    uiInputField: { pos: [0, 1.4, 4], scale: [1.6, 0.35, 1], color: "#0f172a", collider: "none", layer: "UI" },
+    uiText: { pos: [0, 1.8, 4], scale: [1.8, 0.45, 1], color: "#1e293b", collider: "none", layer: "UI" },
+    uiImage: { pos: [0, 1.6, 4], scale: [1.2, 0.9, 1], color: "#7db4e8", collider: "none", layer: "UI" },
+    uiScrollView: { pos: [0, 1.6, 4], scale: [1.6, 1.2, 1], color: "#273449", collider: "none", layer: "UI" },
+    uiDropdown: { pos: [0, 1.4, 4], scale: [1.4, 0.35, 1], color: "#334155", collider: "none", layer: "UI" },
   };
   const d = defaults[kind] ?? {};
   return {
@@ -115,34 +742,309 @@ export function makeObject(kind: Kind, scene: SceneData, parentId: string | null
     scale: d.scale ?? [1, 1, 1],
     color: d.color ?? "#c8ccd4",
     roughness: d.roughness ?? 0.6, metalness: d.metalness ?? 0,
-    collider: isMeshKind(kind) ? "box" : "none",
-    isTrigger: false,
-    rigidbody: { enabled: false, mass: 1, gravity: true, kinematic: false },
+    collider: d.collider ?? (isMeshKind(kind) ? "box" : "none"),
+    isTrigger: d.isTrigger ?? false,
+    rigidbody: d.rigidbody ?? { enabled: false, mass: 1, gravity: true, kinematic: false },
     tag: d.tag ?? "Untagged", layer: d.layer ?? "Default",
     light: d.light ?? { intensity: 1, range: 10, angle: 30, color: "#ffffff" },
     cameraFov: 60,
+    scriptId: null,
     vrc: (() => {
       const v = defaultVrc();
       if (kind === "spawn") v.sceneDescriptor.enabled = true;
       if (kind === "mirror") v.mirror = true;
-      if (kind === "video") v.videoPlayer = true;
+      if (kind === "video" || kind === "bigVideoScreen") v.videoPlayer = true;
       if (kind === "portal") v.portalMarker = true;
       if (kind === "pedestal") v.avatarPedestal = true;
-      if (kind === "chair") v.station = true;
+      if (kind === "chair" || kind === "sofa" || kind === "bed") v.station = true;
+      // Interaction : comportement Udon à scripter (placeholder exporté).
+      if (["interactButton", "door", "teleportPad", "respawnZone", "launchPad", "imageFrame"].includes(kind)) {
+        v.udonBehaviour = true;
+      }
+      if (kind === "door" || kind === "movingPlatform") v.animator.enabled = true;
+      if (kind === "movingPlatform") { v.objectSync = true; v.udonBehaviour = true; }
+      if (kind === "pickupProp") { v.pickup.enabled = true; v.objectSync = true; }
+      if (kind === "objectPoolSpawner") { v.objectPool.enabled = true; v.udonBehaviour = true; }
+      if (kind === "textPanel") { v.canvas = true; v.textMeshPro.enabled = true; v.uiShape = true; }
+      if (kind === "billboardSign") {
+        v.canvas = true; v.textMeshPro.enabled = true; v.billboard.enabled = true;
+        v.textMeshPro.text = "Bienvenue !";
+      }
+      if (kind === "urlInputPanel") { v.canvas = true; v.uiShape = true; v.urlInputField = true; v.udonBehaviour = true; }
+      if (kind === "audioZone") { v.audioSource = true; v.spatialAudio = true; }
+      if (kind === "placementZoneBox") v.placementZone.enabled = true;
+      if (kind === "uiCanvas" || kind === "uiPanel") {
+        v.canvas = true; v.canvasScaler.enabled = true;
+        v.graphicRaycaster = true; v.uiShape = true;
+      }
+      if (kind === "uiPanel") { v.uiImage.enabled = true; v.layoutGroup.enabled = true; }
+      if (kind === "uiButton") v.uiButton.enabled = true;
+      if (kind === "uiToggle") v.uiToggle.enabled = true;
+      if (kind === "uiSlider") v.uiSlider.enabled = true;
+      if (kind === "uiInputField") v.uiInputField.enabled = true;
+      if (kind === "uiText") v.uiText.enabled = true;
+      if (kind === "uiImage") v.uiImage.enabled = true;
+      if (kind === "uiScrollView") { v.scrollRect.enabled = true; v.uiImage.enabled = true; }
+      if (kind === "uiDropdown") v.uiDropdown.enabled = true;
       return v;
     })(),
   };
 }
 
-export function defaultScene(): SceneData {
-  const empty: SceneData = { name: "SampleScene", objects: [] };
+// Création d'un prêt à poser, hiérarchie comprise : les éléments UI
+// naissent sous un Canvas World Space (Canvas + Canvas Scaler + Graphic
+// Raycaster + VRC UI Shape), comme Unity crée Canvas > Button/Toggle/…
+// Le premier objet retourné est la racine (sélectionnée par l'UI) ; pour
+// un élément UI, l'élément lui-même est le second objet.
+// Si parentId désigne déjà un objet Canvas, l'élément s'y rattache
+// directement sans créer de second Canvas.
+export const UI_ELEMENT_KINDS: Kind[] = [
+  "uiButton", "uiToggle", "uiSlider", "uiInputField", "uiText", "uiImage",
+  "uiScrollView", "uiDropdown",
+];
+export function makeReadyObjects(
+  kind: Kind, scene: SceneData, parentId: string | null = null,
+): GameObjectData[] {
+  if (!UI_ELEMENT_KINDS.includes(kind) && kind !== "uiPanel") {
+    return [makeObject(kind, scene, parentId)];
+  }
+  const growing: SceneData = { ...scene, objects: [...scene.objects] };
+  const parent = parentId ? scene.objects.find((o) => o.id === parentId) : undefined;
+  const parentIsCanvas = Boolean(parent && normalizeVrc(parent.vrc).canvas);
+  const objects: GameObjectData[] = [];
+  let canvas: GameObjectData | null = null;
+  if (!parentIsCanvas) {
+    canvas = makeObject(kind === "uiPanel" ? "uiPanel" : "uiCanvas", growing, parentId);
+    objects.push(canvas);
+    growing.objects.push(canvas);
+  }
+  const canvasId = parentIsCanvas ? (parentId as string) : (canvas as GameObjectData).id;
+  if (kind === "uiPanel") {
+    // Canvas > Titre (Text) + Bouton, disposés par le Layout Group du panneau.
+    const title = makeObject("uiText", growing, canvasId);
+    title.name = "Titre"; title.pos = [0, 0.32, -0.02]; title.scale = [0.8, 0.18, 1];
+    title.vrc.uiText.text = "Menu";
+    objects.push(title); growing.objects.push(title);
+    const button = makeObject("uiButton", growing, canvasId);
+    button.pos = [0, -0.15, -0.02]; button.scale = [0.6, 0.16, 1];
+    objects.push(button);
+    return objects;
+  }
+  const element = makeObject(kind, growing, canvasId);
+  // Position/échelle locales dans le Canvas (qui fait ~2 m de large).
+  element.pos = [0, 0, -0.02];
+  element.scale = kind === "uiScrollView" ? [0.8, 0.85, 1]
+    : kind === "uiImage" ? [0.6, 0.7, 1]
+    : [0.7, 0.22, 1];
+  objects.push(element);
+  return objects;
+}
+
+
+// ---------- Prefabs officiels du SDK VRChat Worlds ----------
+// Liste fidèle à la documentation officielle « SDK Prefabs »
+// (creators.vrchat.com/worlds/sdk-prefabs) : 8 familles, 9 fichiers
+// (VRCVideoSync existe en AVPro et en Unity). Ce sont les prefabs
+// d'exemple livrés dans le package com.vrchat.worlds, sous
+// Samples/UdonExampleScene/Prefabs — pas des composants : Object Pool,
+// Pickup, Player Object, Udon Behaviour, VRC UI Shape / Canvas sont des
+// composants (catalogue VRC_COMPONENT_CATALOG), pas des prefabs SDK, et
+// ne figurent donc pas ici. L'éditeur ne copie pas ces prefabs : il crée
+// une instance placeholder reconnaissable (géométrie + composants
+// préconfigurés) marquée sdkPrefabId, et l'export .unity/README
+// référencent le chemin d'origine dans le package pour glisser le vrai
+// prefab dans Unity à la place du placeholder.
+export type SdkPrefabId =
+  | "vrcWorld" | "vrcMirror" | "udonSyncPlayerAvPro" | "udonSyncPlayerUnity"
+  | "avatarPedestal" | "vrcChair3" | "vrcPortalMarker"
+  | "simplePenSystem" | "udonVariableSync";
+export interface SdkPrefabSpec {
+  id: SdkPrefabId;
+  label: string; // nom officiel (doc SDK Prefabs)
+  fileName: string; // fichier .prefab dans le package
+  packagePath: string; // chemin complet dans com.vrchat.worlds
+  description: string; // aide en français (panneau Project)
+  kind: Kind; // géométrie/composants placeholder dans l'éditeur
+  rootName: string; // nom de l'instance créée
+  components: string[]; // composants préconfigurés (affichage)
+  keywords: string; // recherche panneau Project (fr + en)
+  rootOnly?: boolean; // doit rester à la racine de la hiérarchie
+  setupNote: string; // réglage à faire dans Unity après remplacement
+}
+const SDK_PREFAB_DIR = "Packages/com.vrchat.worlds/Samples/UdonExampleScene/Prefabs";
+export const SDK_PREFABS: SdkPrefabSpec[] = [
+  {
+    id: "vrcWorld", label: "VRCWorld", fileName: "VRCWorld.prefab",
+    packagePath: `${SDK_PREFAB_DIR}/VRCWorld.prefab`,
+    description: "Définit le monde VRChat : VRC Scene Descriptor (spawn, capacité, respawn) + réglages du monde. Un seul par scène.",
+    kind: "spawn", rootName: "VRCWorld",
+    components: ["VRC Scene Descriptor", "Udon Behaviour (réglages du monde)"],
+    keywords: "world monde spawn descriptor scene descriptor pipeline",
+    rootOnly: true,
+    setupNote: "Vérifie Spawns / Capacity / Respawn Height et les réglages de déplacement (jump, walk, run) du prefab.",
+  },
+  {
+    id: "vrcMirror", label: "VRCMirror", fileName: "VRCMirror.prefab",
+    packagePath: `${SDK_PREFAB_DIR}/VRCMirror.prefab`,
+    description: "Le miroir VRChat classique, prêt à poser (VRC Mirror Reflection, layer MirrorReflection).",
+    kind: "mirror", rootName: "VRCMirror",
+    components: ["VRC Mirror Reflection"],
+    keywords: "mirror miroir reflection reflet",
+    setupNote: "Règle les layers reflétés (Reflect Layers) dans l'Inspector du prefab.",
+  },
+  {
+    id: "udonSyncPlayerAvPro", label: "VRCVideoSync (AVPro)", fileName: "UdonSyncPlayer (AVPro).prefab",
+    packagePath: `${SDK_PREFAB_DIR}/VideoPlayers/UdonSyncPlayer (AVPro).prefab`,
+    description: "Lecteur vidéo synchronisé Udon, moteur AVPro : accepte les livestreams (YouTube Live, Twitch…).",
+    kind: "video", rootName: "UdonSyncPlayer (AVPro)",
+    components: ["VRC Video Player (AVPro)", "Canvas + VRC UI Shape", "VRC Url Input Field", "Udon Behaviour (sync)"],
+    keywords: "video vidéo player lecteur avpro livestream stream sync udonsyncplayer",
+    setupNote: "Branche l'écran et le champ d'URL du prefab ; AVPro ne joue pas dans l'éditeur Unity, teste en Build & Test.",
+  },
+  {
+    id: "udonSyncPlayerUnity", label: "VRCVideoSync (Unity)", fileName: "UdonSyncPlayer (Unity).prefab",
+    packagePath: `${SDK_PREFAB_DIR}/VideoPlayers/UdonSyncPlayer (Unity).prefab`,
+    description: "Lecteur vidéo synchronisé Udon, moteur vidéo Unity intégré : plus stable dans certains cas, pas de livestream.",
+    kind: "video", rootName: "UdonSyncPlayer (Unity)",
+    components: ["VRC Video Player (Unity)", "Canvas + VRC UI Shape", "VRC Url Input Field", "Udon Behaviour (sync)"],
+    keywords: "video vidéo player lecteur unity sync udonsyncplayer",
+    setupNote: "Branche l'écran et le champ d'URL du prefab ; le moteur Unity joue les liens directs (mp4/webm).",
+  },
+  {
+    id: "avatarPedestal", label: "VRCAvatarPedestal", fileName: "AvatarPedestal.prefab",
+    packagePath: `${SDK_PREFAB_DIR}/AvatarPedestal.prefab`,
+    description: "Piédestal d'avatar : un clic (Interact) pour porter l'avatar affiché, via Udon.",
+    kind: "pedestal", rootName: "AvatarPedestal",
+    components: ["VRC Avatar Pedestal", "Udon Behaviour (Interact)"],
+    keywords: "avatar pedestal piédestal wear porter",
+    setupNote: "Renseigne le Blueprint ID de l'avatar (avtr_…) et Change Avatars On Use dans le prefab.",
+  },
+  {
+    id: "vrcChair3", label: "VRCChair", fileName: "VRCChair3.prefab",
+    packagePath: `${SDK_PREFAB_DIR}/VRCChair/VRCChair3.prefab`,
+    description: "Chaise où les joueurs s'assoient d'un clic (VRC Station + programme Udon d'assise).",
+    kind: "chair", rootName: "VRCChair3",
+    components: ["VRC Station", "Udon Behaviour (Use Attached Station)"],
+    keywords: "chair chaise station sit assis siège seat",
+    setupNote: "Ajuste Enter/Exit Location de la Station à ton modèle de chaise.",
+  },
+  {
+    id: "vrcPortalMarker", label: "VRCPortalMarker", fileName: "VRCPortalMarker.prefab",
+    packagePath: `${SDK_PREFAB_DIR}/VRCPortalMarker.prefab`,
+    description: "Portail vers un autre monde VRChat (VRC Portal Marker). Doit rester à la racine de la hiérarchie pour synchroniser sa destination.",
+    kind: "portal", rootName: "VRCPortalMarker",
+    components: ["VRC Portal Marker"],
+    keywords: "portal portail marker monde world destination",
+    rootOnly: true,
+    setupNote: "Renseigne le World ID de destination ; garde le prefab à la racine de la scène (exigence du SDK).",
+  },
+  {
+    id: "simplePenSystem", label: "Simple Pen System", fileName: "SimplePenSystem.prefab",
+    packagePath: `${SDK_PREFAB_DIR}/SimplePenSystem.prefab`,
+    description: "Stylo Udon pour dessiner en 3D dans le monde (Pickup + Object Sync + lignes synchronisées).",
+    kind: "pickupProp", rootName: "SimplePenSystem",
+    components: ["VRC Pickup", "VRC Object Sync", "Udon Behaviour (dessin)"],
+    keywords: "pen stylo draw dessiner simple pen system ligne",
+    setupNote: "Le prefab contient le stylo et ses lignes : place-le à portée des joueurs, près d'une surface de dessin.",
+  },
+  {
+    id: "udonVariableSync", label: "Udon Variable Sync", fileName: "Udon Variable Sync.prefab",
+    packagePath: `${SDK_PREFAB_DIR}/Udon Variable Sync.prefab`,
+    description: "Exemple auto-documenté de synchronisation de variables Udon (Canvas UI + boutons/slider synchronisés).",
+    kind: "uiPanel", rootName: "Udon Variable Sync",
+    components: ["Canvas + VRC UI Shape", "Button / Slider (UI)", "Udon Behaviour (variables synchronisées)"],
+    keywords: "udon variable sync synchronisation exemple canvas ui bouton slider",
+    setupNote: "Exemple pédagogique : teste à deux clients (Build & Test) pour voir la synchronisation, puis adapte ou retire.",
+  },
+];
+export const sdkPrefabById = (id: string | undefined): SdkPrefabSpec | undefined =>
+  SDK_PREFABS.find((p) => p.id === id);
+
+// Instancie un prefab SDK dans la scène : hiérarchie placeholder
+// reconnaissable (géométrie du kind + composants préconfigurés), racine
+// marquée sdkPrefabId. Les prefabs rootOnly (VRCWorld, VRCPortalMarker)
+// naissent toujours à la racine, comme l'exige le SDK pour le portail.
+export function makeSdkPrefabObjects(
+  id: SdkPrefabId, scene: SceneData, parentId: string | null = null,
+): GameObjectData[] {
+  const spec = sdkPrefabById(id);
+  if (!spec) throw new Error(`Prefab SDK inconnu : « ${id} ». Prefabs SDK : ${SDK_PREFABS.map((p) => p.id).join(", ")}.`);
+  const objects = makeReadyObjects(spec.kind, scene, spec.rootOnly ? null : parentId);
+  const root = objects[0] as GameObjectData;
+  let name = spec.rootName;
+  let n = 1;
+  while (scene.objects.some((o) => o.name === name)) { n += 1; name = `${spec.rootName} (${n})`; }
+  root.name = name;
+  root.sdkPrefabId = spec.id;
+  const v = root.vrc;
+  if (spec.id === "vrcWorld") {
+    root.pos = [0, 0, 0];
+    v.sceneDescriptor.enabled = true;
+    v.udonBehaviour = true; // réglages du monde (jump/walk/run) du prefab
+  }
+  if (spec.id === "udonSyncPlayerAvPro" || spec.id === "udonSyncPlayerUnity") {
+    v.videoPlayer = true;
+    v.canvas = true; v.uiShape = true; v.urlInputField = true;
+    v.udonBehaviour = true;
+  }
+  if (spec.id === "avatarPedestal" || spec.id === "vrcChair3") v.udonBehaviour = true;
+  if (spec.id === "simplePenSystem") {
+    // Stylo ramassable : fin et allongé, Pickup + Object Sync + Rigidbody
+    // viennent du kind pickupProp, le programme de dessin du prefab.
+    root.pos = [1, 0.9, 1];
+    root.scale = [0.09, 0.38, 0.09];
+    root.rot = [0, 0, 18];
+    root.color = "#2dd4ee";
+    v.udonBehaviour = true;
+  }
+  if (spec.id === "udonVariableSync") {
+    v.udonBehaviour = true;
+    const title = objects[1];
+    if (title) { title.name = "Titre"; title.vrc.uiText.text = "Udon Variable Sync"; }
+    const button = objects[2];
+    if (button) button.vrc.uiButton.text = "Sync";
+  }
+  return objects;
+}
+
+// Nom de projet utilisable partout : affichage, nom de scène, fichiers de
+// l'export VRChat (zip, .unity, .json). Les caractères interdits dans un nom
+// de fichier deviennent des espaces ; un nom vide après nettoyage est refusé
+// par l'UI.
+export function cleanProjectName(raw: string): string {
+  return raw
+    .replace(/[\\/:*?"<>|\u0000-\u001f]/g, " ")
+    .replace(/\s+/g, " ")
+    .replace(/^[.\s]+|[.\s]+$/g, "")
+    .slice(0, 64)
+    .trim();
+}
+
+// Modèle « Map VRChat » : scène minimale valide (sol, spawn + Scene
+// Descriptor, lumière, caméra, cube, miroir), nommée d'après le projet.
+export function defaultScene(name = "SampleScene"): SceneData {
+  const empty: SceneData = { name, objects: [], scripts: [] };
   const cam = makeObject("camera", empty);
   const light = makeObject("dirLight", empty);
   const ground = makeObject("plane", empty); ground.name = "Ground";
   const cube = makeObject("cube", empty); cube.pos = [0, 0.5, 2];
   const spawn = makeObject("spawn", empty); spawn.pos = [0, 0, -2];
   const mirror = makeObject("mirror", empty);
-  return { name: "SampleScene", objects: [cam, light, ground, cube, spawn, mirror] };
+  return {
+    name,
+    objects: [cam, light, ground, cube, spawn, mirror],
+    scripts: [{ id: newId(), name: "InteractExample", language: "typescript", source: TS_TEMPLATE }],
+  };
+}
+
+// Modèle « Vide » : caméra + lumière directionnelle seulement, comme une
+// scène Unity neuve. Les validations VRChat signaleront le spawn/descriptor
+// manquants jusqu'à leur ajout.
+export function emptyScene(name = "EmptyScene"): SceneData {
+  const empty: SceneData = { name, objects: [], scripts: [] };
+  const cam = makeObject("camera", empty);
+  const light = makeObject("dirLight", empty);
+  return { name, objects: [cam, light], scripts: [] };
 }
 
 export function descendants(scene: SceneData, id: string): string[] {
@@ -156,9 +1058,23 @@ export function descendants(scene: SceneData, id: string): string[] {
 
 // ---------- Export Unity YAML ----------
 
+// Mesh builtin Unity exporté pour chaque kind mesh : les prêts à poser
+// composites (escalier, canapé…) s'exportent en primitive simple aux
+// dimensions de l'objet, à remplacer par un vrai modèle dans Unity.
 const BUILTIN_MESH: Partial<Record<Kind, number>> = {
   cube: 10202, sphere: 10207, capsule: 10208, cylinder: 10206, plane: 10209, quad: 10210,
   mirror: 10210, video: 10210, pedestal: 10206, chair: 10202,
+  interactButton: 10202, door: 10202, teleportPad: 10206,
+  teleportDestination: 10206, respawnZone: 10202, launchPad: 10202,
+  movingPlatform: 10202, pickupProp: 10208, objectPoolSpawner: 10202,
+  textPanel: 10210, billboardSign: 10210, imageFrame: 10210,
+  urlInputPanel: 10210, bigVideoScreen: 10210, audioZone: 10207,
+  placementZoneBox: 10202, sofa: 10202, bed: 10202, table: 10202,
+  stairs: 10202, wall: 10202, floor: 10209, ceiling: 10209, ramp: 10202,
+  barrier: 10202,
+  uiCanvas: 10210, uiPanel: 10210, uiButton: 10210, uiToggle: 10210,
+  uiSlider: 10210, uiInputField: 10210, uiText: 10210, uiImage: 10210,
+  uiScrollView: 10210, uiDropdown: 10210,
 };
 const BUILTIN_GUID = "0000000000000000e000000000000000";
 
@@ -329,7 +1245,7 @@ Rigidbody:
       const lid = nextExtra();
       components.push({ fileID: lid });
       const [r, g, b] = hexToRgb(o.light.color);
-      const type = o.kind === "dirLight" ? 1 : o.kind === "pointLight" ? 2 : 0;
+      const type = o.kind === "dirLight" ? 1 : o.kind === "spotLight" ? 0 : 2;
       compDocs.push(`--- !u!108 &${lid}
 Light:
   m_ObjectHideFlags: 0
@@ -376,28 +1292,65 @@ AudioListener:
   m_GameObject: {fileID: ${id.go}}
   m_Enabled: 1`);
     }
-    // Composants VRChat SDK Worlds : placeholders documentés champ par champ.
-    // Le vrai script (GUID du SDK) se branche dans Unity ; voir README du zip.
-    const vrcDocs: { name: string; fields: string }[] = [];
-    const v = o.vrc ?? defaultVrc();
-    if (v.sceneDescriptor.enabled) vrcDocs.push({
-      name: "VRC_SceneDescriptor",
-      fields: `  capacity: ${f(v.sceneDescriptor.capacity)}\n  respawnHeightY: ${f(v.sceneDescriptor.respawnHeight)}\n  spawns:\n  - {fileID: ${id.tr}}\n  # À brancher dans Unity : Add Component > VRC Scene Descriptor,\n  # puis vérifier Spawns / Capacity / Respawn Height.`,
-    });
-    if (v.objectSync) vrcDocs.push({ name: "VRC_ObjectSync", fields: "  # Synchronise position/rotation de ce GameObject entre joueurs." });
-    if (v.pickup.enabled) vrcDocs.push({
-      name: "VRC_Pickup",
-      fields: `  proximity: ${f(v.pickup.proximity)}\n  orientation: ${v.pickup.orientation} # Any=0, Grip=1, Gun=2 dans le SDK\n  # Nécessite aussi VRC_ObjectSync + Rigidbody + Collider dans Unity.`,
-    });
-    if (v.station) vrcDocs.push({ name: "VRC_Station", fields: "  # Station assise (chaise) : régler Player Mobility / Enter-Exit dans Unity." });
-    if (v.mirror) vrcDocs.push({ name: "VRC_MirrorReflection", fields: "  # Miroir VRChat : layer MirrorReflection, Reflect Layers à régler dans Unity." });
-    if (v.videoPlayer) vrcDocs.push({ name: "VRC_VideoPlayer / ProTV (placeholder)", fields: "  # Lecteur vidéo : importer ProTV (ou VRC Video Player du SDK) dans Unity et brancher l'écran." });
-    if (v.portalMarker) vrcDocs.push({ name: "VRC_PortalMarker", fields: "  # Portail vers un autre monde : renseigner le World ID dans Unity." });
-    if (v.audioSource) vrcDocs.push({ name: "VRC_AudioSource", fields: "  # Source audio VRChat (AudioSource Unity + spatialisation SDK)." });
-    if (v.spatialAudio) vrcDocs.push({ name: "VRC_SpatialAudioSource", fields: "  # Audio spatialisé : Gain / Near / Far / Volumetric Radius à régler dans Unity." });
-    if (v.avatarPedestal) vrcDocs.push({ name: "VRC_AvatarPedestal", fields: "  # Piédestal d'avatar : renseigner l'Avatar ID (blueprint) dans Unity." });
-    if (v.uiShape) vrcDocs.push({ name: "VRC_UIShape", fields: "  # Rend un Canvas Unity interactif au laser VRChat." });
-    if (v.udonBehaviour) vrcDocs.push({ name: "UdonBehaviour (placeholder)", fields: "  # Programme UdonSharp à créer et brancher dans Unity. Aucun C# arbitraire n'est compatible VRChat." });
+    // Composants (VRChat SDK Worlds, Dynamics, Unity allowlistés) :
+    // placeholders documentés champ par champ, pilotés par le catalogue
+    // VRC_COMPONENT_CATALOG. Le vrai composant se branche dans Unity ;
+    // voir README du zip.
+    const vrcDocs: { name: string; fields: string; scriptGuid?: string }[] = [];
+    const v = normalizeVrc(o.vrc);
+    for (const spec of VRC_COMPONENT_CATALOG) {
+      if (!isVrcComponentEnabled(v, spec.key)) continue;
+      if (spec.key === "udonBehaviour") {
+        const attached = o.scriptId ? (scene.scripts ?? []).find((sc) => sc.id === o.scriptId) : undefined;
+        if (attached) {
+          const compiled = compileScript(attached);
+          vrcDocs.push({
+            name: `UdonBehaviour — script ${compiled.fileName} (${attached.language === "typescript" ? "converti depuis TypeScript" : "Udon# direct"})`,
+            fields: `  # Script attaché dans l'éditeur : Assets/Scripts/${compiled.fileName} (GUID ci-dessous = celui de son .meta).\n  # Dans Unity, le SDK génère le programme UdonSharp depuis ce .cs : vérifie que l'UdonBehaviour pointe sur ce programme, puis règle les champs publics dans l'Inspector.`,
+            scriptGuid: guidFrom(`script:${compiled.className}`),
+          });
+        } else {
+          vrcDocs.push({ name: spec.exportName, fields: `  # Aucun script attaché dans l'éditeur : ${spec.exportNote} Aucun C# arbitraire n'est compatible VRChat.` });
+        }
+        continue;
+      }
+      const state = v[spec.key];
+      const lines: string[] = [];
+      if (spec.key === "sceneDescriptor") {
+        lines.push(`  capacity: ${f(v.sceneDescriptor.capacity)}`);
+        lines.push(`  respawnHeightY: ${f(v.sceneDescriptor.respawnHeight)}`);
+        lines.push(`  spawns:\n  - {fileID: ${id.tr}}`);
+      } else if (typeof state === "object") {
+        for (const field of spec.fields) {
+          const value = (state as Record<string, unknown>)[field.key];
+          const rendered = typeof value === "number" ? f(value)
+            : typeof value === "boolean" ? (value ? "true" : "false")
+            : JSON.stringify(String(value ?? ""));
+          const hint = spec.key === "pickup" && field.key === "orientation"
+            ? " # Any=0, Grip=1, Gun=2 dans le SDK" : "";
+          lines.push(`  ${field.key}: ${rendered}${hint}`);
+        }
+      }
+      lines.push(`  # À brancher dans Unity : ${spec.exportNote}`);
+      vrcDocs.push({ name: spec.exportName, fields: lines.join("\n") });
+    }
+    // Instance d'un prefab officiel du SDK : placeholder documenté qui
+    // référence le prefab d'origine du package com.vrchat.worlds (aucune
+    // copie inventée du prefab n'est exportée) — dans Unity, on glisse le
+    // vrai prefab à la place de cet objet et de ses enfants placeholder.
+    const sdkSpec = sdkPrefabById(o.sdkPrefabId);
+    if (sdkSpec) {
+      vrcDocs.push({
+        name: `Prefab SDK VRChat — ${sdkSpec.fileName}`,
+        fields: [
+          `  # Instance du prefab officiel du SDK Worlds ${VRC_SDK_WORLDS_VERSION} : ${sdkSpec.label}.`,
+          `  # Prefab d'origine (package com.vrchat.worlds, non copié dans ce zip) :`,
+          `  #   ${sdkSpec.packagePath}`,
+          `  # Dans Unity : glisse ce prefab depuis Packages > VRChat SDK - Worlds > Samples > UdonExampleScene > Prefabs`,
+          `  # à la place de cet objet placeholder (et de ses enfants), reporte son Transform, puis : ${sdkSpec.setupNote}`,
+        ].join("\n"),
+      });
+    }
     for (const doc of vrcDocs) {
       const mid = nextExtra();
       components.push({ fileID: mid });
@@ -412,7 +1365,7 @@ MonoBehaviour:
   m_EditorHideFlags: 0
   # PLACEHOLDER VRChat : ${doc.name} — remplace ce script manquant par le
   # composant du SDK Worlds (même nom) dans Unity, puis reporte les champs :
-  m_Script: {fileID: 11500000, guid: 00000000000000000000000000000000, type: 3}
+  m_Script: {fileID: 11500000, guid: ${doc.scriptGuid ?? "00000000000000000000000000000000"}, type: 3}
   m_Name:
   m_EditorClassIdentifier:
 ${doc.fields}`);
@@ -511,6 +1464,29 @@ Material:
     });
   }
 
+  // Scripts : TypeScript converti en Udon# (.cs) ou Udon# direct exporté
+  // tel quel, dans Assets/Scripts/ avec .meta (GUID stable, référencé par
+  // l'UdonBehaviour des objets attachés). Un script en erreur n'est jamais
+  // exporté en C# faux : sa source et le rapport d'erreurs partent à la place.
+  for (const script of scene.scripts ?? []) {
+    const compiled = compileScript(script);
+    if (compiled.ok && compiled.csharp) {
+      files.push({ path: `Assets/Scripts/${compiled.fileName}`, content: compiled.csharp });
+      files.push({
+        path: `Assets/Scripts/${compiled.fileName}.meta`,
+        content: `fileFormatVersion: 2\nguid: ${guidFrom(`script:${compiled.className}`)}\nMonoImporter:\n  externalObjects: {}\n  serializedVersion: 2\n  defaultReferences: []\n  executionOrder: 0\n  icon: {instanceID: 0}\n  userData: \n  assetBundleName: \n  assetBundleVariant: \n`,
+      });
+    } else {
+      const ext = script.language === "typescript" ? "ts" : "cs";
+      files.push({ path: `Assets/Scripts/${script.name}.${ext}.source.txt`, content: script.source });
+      files.push({
+        path: `Assets/Scripts/${script.name}.ERREURS.txt`,
+        content: `Script « ${script.name} » (${script.language === "typescript" ? "TypeScript" : "Udon# direct"}) NON exporté en .cs : corrige ces erreurs dans l'éditeur (onglet Scripts) puis réexporte.\n\n`
+          + compiled.issues.map((i) => `${i.level === "error" ? "ERREUR" : "Avertissement"}${i.line ? ` ligne ${i.line}` : ""} : ${i.message}`).join("\n") + "\n",
+      });
+    }
+  }
+
   files.push({
     path: "ProjectSettings/ProjectVersion.txt",
     content: `m_EditorVersion: ${UNITY_REFERENCE_VERSION}\n`,
@@ -536,6 +1512,26 @@ Creator Companion — pas Unity 6). Le fichier
 5. Vérifie les matériaux : chaque primitive utilise un matériau Standard généré dans \`Assets/Materials\` (couleur, metallic, smoothness = 1 - roughness). Remplace-les par tes propres matériaux/textures si besoin.
 6. Menu **VRChat SDK > Show Control Panel** : connecte ton compte, onglet Builder, **Build & Test** pour tester en local, puis **Build & Publish** pour publier (compte VRChat avec Trust Rank suffisant requis).
 
+## Scripts (TypeScript → Udon# et Udon# direct)
+${(scene.scripts ?? []).length ? (scene.scripts ?? []).map((sc) => {
+    const c = compileScript(sc);
+    return `- \`Assets/Scripts/${c.ok ? c.fileName : `${sc.name}.ERREURS.txt`}\` — ${sc.language === "typescript" ? "converti depuis le TypeScript de l'éditeur" : "Udon# direct, exporté tel quel"}${c.ok ? "" : " (EN ERREUR : voir le rapport, aucun C# faux n'a été généré)"}.`;
+  }).join("\n") : "- Aucun script dans cette map (onglet Scripts de l'éditeur pour en créer)."}
+Dans Unity, le SDK Worlds génère le programme UdonSharp depuis chaque .cs ;
+vérifie que chaque UdonBehaviour de la scène pointe sur le bon programme et
+règle ses champs publics. La compilation Udon finale est validée ici, dans
+Unity — l'éditeur convertit/valide la structure, il ne compile pas l'Udon.
+
+## Prefabs SDK VRChat instanciés
+${scene.objects.filter((o) => sdkPrefabById(o.sdkPrefabId)).length ? scene.objects.filter((o) => sdkPrefabById(o.sdkPrefabId)).map((o) => {
+    const spec = sdkPrefabById(o.sdkPrefabId) as SdkPrefabSpec;
+    return `- **${o.name}** — prefab officiel **${spec.label}** (\`${spec.fileName}\`), à glisser depuis \`${spec.packagePath}\` (Packages > VRChat SDK - Worlds > Samples > UdonExampleScene > Prefabs) à la place de l'objet placeholder du même nom (et de ses enfants), Transform reporté. ${spec.setupNote}`;
+  }).join("\n") : "- Aucun prefab du SDK instancié dans cette map (panneau Project > Packages > VRChat SDK - Worlds > Prefabs dans l'éditeur)."}
+Les prefabs du SDK ne sont **pas copiés** dans ce zip : ils appartiennent au
+package \`com.vrchat.worlds\` de ton projet Unity, l'export les référence par
+leur chemin d'origine et chaque instance est un placeholder documenté dans la
+scène \`.unity\`.
+
 ## Ce qui est exporté
 - Hiérarchie, Transforms (position/rotation/échelle), état actif, Tag et Layer (index).
 - Primitives Unity (Cube/Sphere/Capsule/Cylinder/Plane/Quad) via les meshes builtin.
@@ -543,8 +1539,8 @@ Creator Companion — pas Unity 6). Le fichier
 - Colliders Box/Sphere/Capsule (+ Is Trigger) et Rigidbody (masse, gravité, kinematic).
 
 ## Limites honnêtes
-- Les composants VRChat (VRC_SceneDescriptor, VRC_Pickup, Udon, mirrors, portals…) ne sont **pas** générés : seul un placeholder documenté marque l'emplacement du spawn. Ajoute-les dans Unity via le SDK.
-- Aucun mesh externe, texture, prefab ou script n'est inclus : seuls les assets ci-dessus existent. Les GUID des matériaux générés sont stables pour ce zip ; si tu déplaces les fichiers sans leurs \`.meta\`, Unity régénérera les GUID et les références casseront.
+- Les composants VRChat / Dynamics / Unity allowlistés (VRC_SceneDescriptor, VRC_Pickup, VRC Object Pool, PlayerObject, Placement Zone, Billboard, PhysBones, Contacts, Constraints, Canvas, TextMeshPro, Animator, Particle System…) ne sont **pas** générés : chaque composant actif est un placeholder documenté à l'emplacement exact de l'objet, avec les réglages de l'éditeur reportés en commentaires. Remplace chaque placeholder par le vrai composant dans Unity (SDK Worlds pour les VRC_*, Unity pour Canvas/TextMeshPro/Animator/Particle System).
+- Les objets prêts à poser composites (escalier, canapé, lit, table, porte…) s'exportent en primitive Unity simple aux dimensions de l'objet : remplace le mesh par ton modèle dans Unity si tu veux le détail. Aucun mesh externe ni texture n'est inclus, et les prefabs officiels du SDK ne sont pas copiés : ils sont référencés par leur chemin dans le package com.vrchat.worlds (voir « Prefabs SDK VRChat instanciés » ci-dessus). Les GUID des matériaux générés sont stables pour ce zip ; si tu déplaces les fichiers sans leurs \`.meta\`, Unity régénérera les GUID et les références casseront.
 - Les Layers utilisent les index par défaut d'Unity ; si ton projet définit d'autres layers, réassigne-les.
 - L'éclairage n'est pas baké : lance un bake Lightmapping dans Unity si tu veux des lightmaps.
 `,
@@ -558,17 +1554,30 @@ Creator Companion — pas Unity 6). Le fichier
 export function parseSceneJson(text: string): SceneData {
   const raw: unknown = JSON.parse(text);
   if (!raw || typeof raw !== "object") throw new Error("JSON de scène invalide.");
-  const obj = raw as { name?: unknown; objects?: unknown };
+  const obj = raw as { name?: unknown; objects?: unknown; scripts?: unknown };
   if (!Array.isArray(obj.objects)) throw new Error("JSON de scène invalide : champ objects manquant.");
-  const objects = (obj.objects as GameObjectData[]).map((o) => ({
-    ...makeObject((o.kind as Kind) ?? "empty", { name: "", objects: [] }),
-    ...o,
-    vrc: { ...defaultVrc(), ...(o.vrc ?? {}),
-      sceneDescriptor: { ...defaultVrc().sceneDescriptor, ...(o.vrc?.sceneDescriptor ?? {}) },
-      pickup: { ...defaultVrc().pickup, ...(o.vrc?.pickup ?? {}) } },
-    id: typeof o.id === "string" && o.id ? o.id : newId(),
-  }));
-  return { name: typeof obj.name === "string" ? obj.name : "ImportedScene", objects };
+  const objects = (obj.objects as GameObjectData[]).map((o) => {
+    const kind = ALL_KINDS.includes(o.kind as Kind) ? (o.kind as Kind) : "empty";
+    const base = makeObject(kind, { name: "", objects: [], scripts: [] });
+    return {
+      ...base,
+      ...o,
+      kind,
+      rigidbody: { ...base.rigidbody, ...(o.rigidbody ?? {}) },
+      light: { ...base.light, ...(o.light ?? {}) },
+      // Rétrocompatibilité : les anciens projets/rooms sans les nouveaux
+      // champs de composants reçoivent leurs défauts.
+      vrc: normalizeVrc(o.vrc),
+      id: typeof o.id === "string" && o.id ? o.id : newId(),
+    };
+  });
+  const scripts: ScriptAsset[] = Array.isArray(obj.scripts)
+    ? (obj.scripts as ScriptAsset[]).filter(
+        (sc) => sc && typeof sc.name === "string" && typeof sc.source === "string"
+          && (sc.language === "typescript" || sc.language === "udonsharp"),
+      ).map((sc) => ({ ...sc, id: typeof sc.id === "string" && sc.id ? sc.id : newId() }))
+    : [];
+  return { name: typeof obj.name === "string" ? obj.name : "ImportedScene", objects, scripts };
 }
 
 const MESH_KIND: Record<number, Kind> = { 10202: "cube", 10207: "sphere", 10208: "capsule", 10206: "cylinder", 10209: "plane", 10210: "quad" };
@@ -623,7 +1632,7 @@ export function parseUnityYaml(text: string, fileName: string): SceneData {
   const goByTransform = new Map<number, number>();
   for (const [go, tr] of trByGo) goByTransform.set(tr.fileId, go);
 
-  const scene: SceneData = { name: fileName.replace(/\.unity$/i, "") || "ImportedScene", objects: [] };
+  const scene: SceneData = { name: fileName.replace(/\.unity$/i, "") || "ImportedScene", objects: [], scripts: [] };
   for (const [fileId, doc] of gameObjects) {
     const kind = meshByGo.get(fileId) ?? lightByGo.get(fileId) ?? (cameraGos.has(fileId) ? "camera" : "empty");
     const o = makeObject(kind, scene);
@@ -732,25 +1741,61 @@ export function downloadBlob(blob: Blob, filename: string) {
 export interface VrcIssue { level: "error" | "warning"; message: string }
 export interface VrcBudgets {
   triangles: number; materials: number; realtimeLights: number;
-  audioSources: number; pickups: number; rankPC: string; rankQuest: string;
+  audioSources: number; pickups: number;
+  physBones: number; contacts: number; objectSyncs: number;
+  udonBehaviours: number; particles: number; canvases: number; uiElements: number;
+  rankPC: string; rankQuest: string;
 }
 const TRIANGLES: Partial<Record<Kind, number>> = {
   cube: 12, chair: 12, quad: 2, plane: 200, mirror: 2, video: 2,
   sphere: 760, capsule: 720, cylinder: 224, pedestal: 224,
+  interactButton: 24, door: 24, teleportPad: 224, teleportDestination: 224,
+  respawnZone: 12, launchPad: 12, movingPlatform: 12, pickupProp: 720,
+  objectPoolSpawner: 12, textPanel: 2, billboardSign: 2, imageFrame: 2,
+  urlInputPanel: 2, bigVideoScreen: 2, audioZone: 760, placementZoneBox: 12,
+  sofa: 60, bed: 60, table: 60, stairs: 60, wall: 12, floor: 200,
+  ceiling: 200, ramp: 12, barrier: 12,
+  uiCanvas: 2, uiPanel: 2, uiButton: 2, uiToggle: 2, uiSlider: 2,
+  uiInputField: 2, uiText: 2, uiImage: 2, uiScrollView: 2, uiDropdown: 2,
 };
 export function vrcBudgets(scene: SceneData): VrcBudgets {
   const active = scene.objects.filter((o) => o.active);
   const triangles = active.reduce((sum, o) => sum + (TRIANGLES[o.kind] ?? 0), 0);
   const materials = new Set(active.filter((o) => isMeshKind(o.kind)).map(materialName)).size;
-  const realtimeLights = active.filter((o) => o.kind === "pointLight" || o.kind === "spotLight").length;
-  const audioSources = active.filter((o) => o.vrc?.audioSource || o.vrc?.spatialAudio).length;
-  const pickups = active.filter((o) => o.vrc?.pickup.enabled).length;
+  const realtimeLights = active.filter((o) => o.kind === "pointLight" || o.kind === "spotLight" || o.kind === "decorativeLight").length;
+  const vrcOf = (o: GameObjectData) => normalizeVrc(o.vrc);
+  const audioSources = active.filter((o) => { const v = vrcOf(o); return v.audioSource || v.spatialAudio; }).length;
+  const pickups = active.filter((o) => vrcOf(o).pickup.enabled).length;
+  // Limites Dynamics du SDK : 1024 PhysBones+Colliders actifs, 1024 Contacts.
+  const physBones = active.reduce((sum, o) => {
+    const v = vrcOf(o);
+    return sum + (v.physBone.enabled ? 1 : 0) + (v.physBoneCollider.enabled ? 1 : 0);
+  }, 0);
+  const contacts = active.reduce((sum, o) => {
+    const v = vrcOf(o);
+    return sum + (v.contactSender.enabled ? 1 : 0) + (v.contactReceiver.enabled ? 1 : 0);
+  }, 0);
+  const objectSyncs = active.filter((o) => vrcOf(o).objectSync).length;
+  const udonBehaviours = active.filter((o) => vrcOf(o).udonBehaviour || o.scriptId).length;
+  const canvases = active.filter((o) => vrcOf(o).canvas).length;
+  const uiElements = active.reduce((sum, o) => {
+    const v = vrcOf(o);
+    return sum + [v.uiButton.enabled, v.uiToggle.enabled, v.uiSlider.enabled,
+      v.uiInputField.enabled, v.uiText.enabled, v.uiImage.enabled,
+      v.scrollRect.enabled, v.uiDropdown.enabled, v.textMeshPro.enabled,
+      v.urlInputField].filter(Boolean).length;
+  }, 0);
+  const particles = active.reduce((sum, o) => {
+    const v = vrcOf(o);
+    return sum + (v.particleSystem.enabled ? v.particleSystem.maxParticles : 0);
+  }, 0);
   const rank = (triLimit: number, matLimit: number) =>
     triangles <= triLimit * 0.25 && materials <= matLimit * 0.4 ? "Excellent"
     : triangles <= triLimit * 0.6 && materials <= matLimit * 0.7 ? "Good"
     : triangles <= triLimit && materials <= matLimit ? "Medium" : "Poor / Very Poor";
   return {
     triangles, materials, realtimeLights, audioSources, pickups,
+    physBones, contacts, objectSyncs, udonBehaviours, particles, canvases, uiElements,
     rankPC: rank(1_000_000, 100), rankQuest: rank(250_000, 30),
   };
 }
@@ -769,7 +1814,8 @@ export function validateVRChat(scene: SceneData, platform: "pc" | "quest"): VrcI
   if (platform === "quest" && b.materials > 30) issues.push({ level: "warning", message: `${b.materials} matériaux : budget Quest conseillé ≤ 30 (draw calls).` });
   if (b.audioSources > 16) issues.push({ level: "warning", message: `${b.audioSources} sources audio : VRChat recommande de limiter les Audio Sources simultanées.` });
   for (const o of active) {
-    if (isMeshKind(o.kind) && o.collider === "none" && o.kind !== "mirror" && o.kind !== "video") {
+    const noColliderOk: Kind[] = ["mirror", "video", "bigVideoScreen", "textPanel", "billboardSign", "imageFrame", "urlInputPanel", "placementZoneBox", "ceiling", ...UI_ELEMENT_KINDS, "uiCanvas", "uiPanel"];
+    if (isMeshKind(o.kind) && o.collider === "none" && !noColliderOk.includes(o.kind)) {
       issues.push({ level: "warning", message: `${o.name} : pas de Collider — les joueurs passeront au travers.` });
     }
     if (o.vrc?.pickup.enabled && !o.vrc.objectSync) {
@@ -780,6 +1826,134 @@ export function validateVRChat(scene: SceneData, platform: "pc" | "quest"): VrcI
     }
     if (o.vrc?.mirror && o.layer !== "MirrorReflection") {
       issues.push({ level: "warning", message: `${o.name} : miroir hors layer MirrorReflection (layer actuel : ${o.layer}).` });
+    }
+  }
+  if (b.physBones > 1024) issues.push({ level: "warning", message: `${b.physBones} PhysBones + Colliders actifs : limite VRChat 1024, au-delà ils cessent de fonctionner.` });
+  if (b.contacts > 1024) issues.push({ level: "warning", message: `${b.contacts} Contacts actifs : limite VRChat 1024, au-delà ils cessent de fonctionner.` });
+  if (platform === "quest" && b.particles > 1000) issues.push({ level: "warning", message: `${b.particles.toLocaleString("fr-FR")} particules max cumulées : budget Quest à surveiller (vise ≤ 1000).` });
+  if (active.some((o) => o.kind === "teleportPad") && !active.some((o) => o.kind === "teleportDestination")) {
+    issues.push({ level: "warning", message: "Teleport Pad sans Teleport Destination : ajoute une destination (GameObject > VRChat > Téléportation & zones) et branche le script de téléportation." });
+  }
+  for (const o of active) {
+    const v = normalizeVrc(o.vrc);
+    if (v.objectPool.enabled && v.objectPool.poolSize < 1) {
+      issues.push({ level: "warning", message: `${o.name} : VRC Object Pool avec Pool Size < 1 — aucune instance à spawner.` });
+    }
+    if (v.playerObject && !v.udonBehaviour && !o.scriptId) {
+      issues.push({ level: "warning", message: `${o.name} : VRC Player Object sans Udon Behaviour — chaque joueur recevra une copie sans logique ni variables synchronisées.` });
+    }
+    if (v.enablePersistence && !v.playerObject) {
+      issues.push({ level: "warning", message: `${o.name} : VRC Enable Persistence hors PlayerObject — la persistance ne s'applique qu'aux PlayerObjects (même GameObject que l'UdonBehaviour).` });
+    }
+    if (v.urlInputField && !v.canvas && !v.uiShape) {
+      issues.push({ level: "warning", message: `${o.name} : VRC Url Input Field sans Canvas ni VRC UI Shape — le champ ne sera ni visible ni cliquable au laser.` });
+    }
+    if (v.placementZone.enabled
+      && [v.placementZone.portals, v.placementZone.stickers, v.placementZone.sharingPedestals, v.placementZone.attachedItems]
+        .every((perm) => perm === "Unaffected")) {
+      issues.push({ level: "warning", message: `${o.name} : VRC Placement Zone entièrement Unaffected — elle ne contrôle rien, règle au moins un type de contenu.` });
+    }
+    for (const [label, contact] of [["Contact Sender", v.contactSender], ["Contact Receiver", v.contactReceiver]] as const) {
+      if (!contact.enabled) continue;
+      const tags = contact.tags.split(",").map((t) => t.trim()).filter(Boolean);
+      if (!tags.length) issues.push({ level: "warning", message: `${o.name} : VRC ${label} sans Collision Tag — aucun contact ne pourra matcher.` });
+      if (tags.length > 16) issues.push({ level: "warning", message: `${o.name} : VRC ${label} avec ${tags.length} Collision Tags — maximum 16 dans le SDK.` });
+      if (contact.radius > 3) issues.push({ level: "warning", message: `${o.name} : VRC ${label} rayon ${contact.radius} m — maximum 3 m dans le SDK.` });
+    }
+    if (v.textMeshPro.enabled && !v.textMeshPro.text.trim()) {
+      issues.push({ level: "warning", message: `${o.name} : TextMesh Pro avec un texte vide.` });
+    }
+    if (v.animator.enabled && !v.animator.controller.trim()) {
+      issues.push({ level: "warning", message: `${o.name} : Animator sans nom de Controller — à créer/assigner dans Unity.` });
+    }
+    if (v.constraint.enabled && (v.constraint.weight < 0 || v.constraint.weight > 1)) {
+      issues.push({ level: "warning", message: `${o.name} : VRC Constraint Weight hors 0–1 (${v.constraint.weight}).` });
+    }
+    if (v.contactReceiver.enabled && !v.udonBehaviour && !o.scriptId) {
+      issues.push({ level: "warning", message: `${o.name} : VRC Contact Receiver sans Udon Behaviour — OnContactEnter/Exit n'auront aucun receveur.` });
+    }
+  }
+  // --- Validations UI (Canvas World Space + VRC UI Shape) ---
+  const hasCanvasAncestor = (o: GameObjectData): boolean => {
+    let cur: GameObjectData | undefined = o;
+    const seen = new Set<string>();
+    while (cur && !seen.has(cur.id)) {
+      seen.add(cur.id);
+      if (normalizeVrc(cur.vrc).canvas) return true;
+      cur = cur.parentId ? scene.objects.find((x) => x.id === cur?.parentId) : undefined;
+    }
+    return false;
+  };
+  for (const o of active) {
+    const v = normalizeVrc(o.vrc);
+    if (v.canvas && !v.uiShape) {
+      issues.push({ level: "warning", message: `${o.name} : Canvas World Space sans VRC UI Shape — les joueurs ne pourront pas cliquer ses éléments au laser VRChat.` });
+    }
+    const interactive: [boolean, string][] = [
+      [v.uiButton.enabled, "Button"], [v.uiToggle.enabled, "Toggle"],
+      [v.uiSlider.enabled, "Slider"], [v.uiInputField.enabled, "Input Field"],
+      [v.uiDropdown.enabled, "Dropdown"], [v.scrollRect.enabled, "Scroll Rect"],
+      [v.urlInputField, "VRC Url Input Field"],
+    ];
+    for (const [on, label] of interactive) {
+      if (on && !hasCanvasAncestor(o)) {
+        issues.push({ level: "warning", message: `${o.name} : ${label} UI hors Canvas — mets-le sous un Canvas World Space (GameObject > VRChat > UI) pour qu'il soit visible et cliquable.` });
+      }
+    }
+    if (v.uiText.enabled && !v.uiText.text.trim()) {
+      issues.push({ level: "warning", message: `${o.name} : Text (UI) avec un texte vide.` });
+    }
+    if (v.uiButton.enabled && !v.uiButton.text.trim()) {
+      issues.push({ level: "warning", message: `${o.name} : Button (UI) sans texte — les joueurs ne sauront pas ce qu'il fait.` });
+    }
+    if (v.uiSlider.enabled && v.uiSlider.minValue >= v.uiSlider.maxValue) {
+      issues.push({ level: "warning", message: `${o.name} : Slider (UI) Min (${v.uiSlider.minValue}) ≥ Max (${v.uiSlider.maxValue}).` });
+    }
+    if (v.uiSlider.enabled && (v.uiSlider.value < v.uiSlider.minValue || v.uiSlider.value > v.uiSlider.maxValue)) {
+      issues.push({ level: "warning", message: `${o.name} : Slider (UI) Value ${v.uiSlider.value} hors [${v.uiSlider.minValue}, ${v.uiSlider.maxValue}].` });
+    }
+    if (v.uiDropdown.enabled) {
+      const options = v.uiDropdown.options.split(",").map((x) => x.trim()).filter(Boolean);
+      if (!options.length) {
+        issues.push({ level: "warning", message: `${o.name} : Dropdown (UI) sans option.` });
+      } else if (v.uiDropdown.value < 0 || v.uiDropdown.value >= options.length) {
+        issues.push({ level: "warning", message: `${o.name} : Dropdown (UI) index ${v.uiDropdown.value} hors des ${options.length} options.` });
+      }
+    }
+    if (v.graphicRaycaster && !v.canvas) {
+      issues.push({ level: "warning", message: `${o.name} : Graphic Raycaster sans Canvas sur le même objet — il se pose sur le Canvas.` });
+    }
+  }
+  for (const script of scene.scripts ?? []) {
+    const compiled = compileScript(script);
+    for (const issue of compiled.issues) {
+      issues.push({
+        level: issue.level,
+        message: `Script ${script.name}.${script.language === "typescript" ? "ts" : "cs"}${issue.line ? ` ligne ${issue.line}` : ""} : ${issue.message}`,
+      });
+    }
+  }
+  // Instances de prefabs officiels du SDK : racine obligatoire pour
+  // VRCWorld / VRCPortalMarker, un seul VRCWorld, id connu du catalogue.
+  const sdkInstances = active.filter((o) => o.sdkPrefabId);
+  for (const o of sdkInstances) {
+    const spec = sdkPrefabById(o.sdkPrefabId);
+    if (!spec) {
+      issues.push({ level: "warning", message: `${o.name} : prefab SDK inconnu « ${o.sdkPrefabId} » — il ne correspond à aucun prefab du SDK Worlds ${VRC_SDK_WORLDS_VERSION} connu de l'éditeur, l'export ne pourra pas le référencer.` });
+    } else if (spec.rootOnly && o.parentId) {
+      issues.push({ level: "warning", message: `${o.name} : le prefab SDK ${spec.label} doit rester à la racine de la hiérarchie${spec.id === "vrcPortalMarker" ? " (exigence du SDK pour synchroniser la destination du portail)" : ""} — remets-le à la racine (Parent : aucun).` });
+    }
+  }
+  const vrcWorlds = sdkInstances.filter((o) => o.sdkPrefabId === "vrcWorld");
+  if (vrcWorlds.length > 1) {
+    issues.push({ level: "warning", message: `${vrcWorlds.length} instances du prefab SDK VRCWorld : un seul VRC Scene Descriptor est attendu par scène, supprime les doublons.` });
+  }
+  for (const o of active) {
+    if (o.scriptId && !(scene.scripts ?? []).some((sc) => sc.id === o.scriptId)) {
+      issues.push({ level: "error", message: `${o.name} : script attaché introuvable dans le projet (supprimé ?) — détache-le ou rattache un script existant.` });
+    }
+    if (o.vrc?.udonBehaviour && !o.scriptId && !sdkPrefabById(o.sdkPrefabId)) {
+      issues.push({ level: "warning", message: `${o.name} : Udon Behaviour sans script attaché — placeholder exporté, attache un script .ts/.cs dans l'onglet Scripts.` });
     }
   }
   if (!issues.length) issues.push({ level: "warning", message: "Aucun problème détecté : la map est prête à builder dans Unity (Build & Test via le SDK)." });

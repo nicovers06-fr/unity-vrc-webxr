@@ -1,7 +1,10 @@
 // Signalisation intégrée des rooms multi-joueurs : boîte aux lettres par room
-// (join / heartbeat / poll / post-signal / leave) + snapshot de scène pour les
-// arrivants tardifs. Le code de room n'est jamais stocké en clair (hash SHA-256)
-// et transite dans le corps des requêtes, jamais dans une URL.
+// (join / heartbeat / poll / post-signal / leave) + projet de la room pour les
+// arrivants tardifs. 1 projet par room : chaque room stocke SON projet complet
+// (scène + scripts, Blueprint ID, prefabs), distinct du projet solo du
+// workspace propriétaire et des autres rooms. Le code de room n'est jamais
+// stocké en clair (hash SHA-256) et transite dans le corps des requêtes,
+// jamais dans une URL.
 import { defineAction, z, type ActionsModule, type Ctx } from "@hatch/space-sdk";
 import { and, asc, eq, gt, lt } from "drizzle-orm";
 import * as schema from "./schema";
@@ -62,13 +65,20 @@ const joinFields = {
 
 export const Actions = {
   createRoom: defineAction({
-    description: "Crée une room protégée par un code généré et y inscrit le joueur avec son pseudo.",
-    request: z.object({ ...joinFields, sceneJson: z.string().max(600_000) }),
+    description: "Crée une room protégée par un code généré, avec SON projet complet (scène, Blueprint ID, prefabs) distinct du projet solo, et y inscrit le joueur avec son pseudo.",
+    request: z.object({
+      ...joinFields,
+      sceneJson: z.string().max(600_000),
+      blueprintId: z.string().max(128).optional(),
+      prefabsJson: z.string().max(600_000).optional(),
+    }),
     response: z.object({
       ok: z.boolean(),
       code: z.string(),
       peers: z.array(peerShape),
       sceneJson: z.string(),
+      blueprintId: z.string(),
+      prefabsJson: z.string(),
       sceneVersion: z.number(),
       error: z.string().nullable(),
     }),
@@ -81,8 +91,9 @@ export const Actions = {
         const [existing] = await db.select().from(schema.rooms).where(eq(schema.rooms.codeHash, roomHash));
         if (existing) continue;
         await db.insert(schema.rooms).values({
-          codeHash: roomHash, sceneJson: args.sceneJson, sceneVersion: 1,
-          updatedBy: args.peerId, createdAt: now, updatedAt: now,
+          codeHash: roomHash, sceneJson: args.sceneJson,
+          blueprintId: args.blueprintId ?? "", prefabsJson: args.prefabsJson ?? "[]",
+          sceneVersion: 1, updatedBy: args.peerId, createdAt: now, updatedAt: now,
         });
         await db.insert(schema.peers).values({
           id: args.peerId, roomHash, pseudo: args.pseudo, color: args.color, lastSeen: now,
@@ -90,28 +101,34 @@ export const Actions = {
           target: schema.peers.id,
           set: { roomHash, pseudo: args.pseudo, color: args.color, lastSeen: now },
         });
-        return { ok: true, code, peers: await listPeers(ctx, roomHash), sceneJson: args.sceneJson, sceneVersion: 1, error: null };
+        return {
+          ok: true, code, peers: await listPeers(ctx, roomHash), sceneJson: args.sceneJson,
+          blueprintId: args.blueprintId ?? "", prefabsJson: args.prefabsJson ?? "[]",
+          sceneVersion: 1, error: null,
+        };
       }
-      return { ok: false, code: "", peers: [], sceneJson: "", sceneVersion: 0, error: "Impossible de générer un code libre, réessaie." };
+      return { ok: false, code: "", peers: [], sceneJson: "", blueprintId: "", prefabsJson: "[]", sceneVersion: 0, error: "Impossible de générer un code libre, réessaie." };
     },
   }),
 
   joinRoom: defineAction({
-    description: "Rejoint une room existante avec son code et un pseudo, et renvoie le snapshot de scène.",
+    description: "Rejoint une room existante avec son code et un pseudo, et renvoie le projet complet de cette room (scène, Blueprint ID, prefabs).",
     request: z.object({ ...joinFields, code: z.string().trim().min(4).max(32) }),
     response: z.object({
       ok: z.boolean(),
       peers: z.array(peerShape),
       sceneJson: z.string(),
+      blueprintId: z.string(),
+      prefabsJson: z.string(),
       sceneVersion: z.number(),
       error: z.string().nullable(),
     }),
     async handler(ctx, args) {
       const { db, roomHash, room } = await requireRoom(ctx, args.code);
-      if (!room) return { ok: false, peers: [], sceneJson: "", sceneVersion: 0, error: "Room introuvable : vérifie le code." };
+      if (!room) return { ok: false, peers: [], sceneJson: "", blueprintId: "", prefabsJson: "[]", sceneVersion: 0, error: "Room introuvable : vérifie le code." };
       const current = await listPeers(ctx, roomHash);
       if (!current.some((p) => p.id === args.peerId) && current.length >= MAX_PEERS) {
-        return { ok: false, peers: current, sceneJson: "", sceneVersion: 0, error: `Room pleine (max ${MAX_PEERS} joueurs en mesh P2P).` };
+        return { ok: false, peers: current, sceneJson: "", blueprintId: "", prefabsJson: "[]", sceneVersion: 0, error: `Room pleine (max ${MAX_PEERS} joueurs en mesh P2P).` };
       }
       const now = Date.now();
       await db.insert(schema.peers).values({
@@ -120,7 +137,11 @@ export const Actions = {
         target: schema.peers.id,
         set: { roomHash, pseudo: args.pseudo, color: args.color, lastSeen: now },
       });
-      return { ok: true, peers: await listPeers(ctx, roomHash), sceneJson: room.sceneJson, sceneVersion: room.sceneVersion, error: null };
+      return {
+        ok: true, peers: await listPeers(ctx, roomHash), sceneJson: room.sceneJson,
+        blueprintId: room.blueprintId, prefabsJson: room.prefabsJson,
+        sceneVersion: room.sceneVersion, error: null,
+      };
     },
   }),
 
@@ -199,11 +220,13 @@ export const Actions = {
   }),
 
   saveScene: defineAction({
-    description: "Enregistre le snapshot de scène de la room pour les arrivants tardifs et la resynchronisation.",
+    description: "Enregistre le projet complet de la room (scène, Blueprint ID, prefabs) pour les arrivants tardifs et la resynchronisation, sans toucher au projet solo ni aux autres rooms.",
     request: z.object({
       code: z.string().min(4).max(32),
       peerId: z.string().min(4).max(64),
       sceneJson: z.string().max(600_000),
+      blueprintId: z.string().max(128).optional(),
+      prefabsJson: z.string().max(600_000).optional(),
     }),
     response: z.object({ ok: z.boolean(), sceneVersion: z.number() }),
     async handler(ctx, args) {
@@ -214,37 +237,49 @@ export const Actions = {
       if (!sender) return { ok: false, sceneVersion: room.sceneVersion };
       const version = room.sceneVersion + 1;
       await db.update(schema.rooms)
-        .set({ sceneJson: args.sceneJson, sceneVersion: version, updatedBy: args.peerId, updatedAt: Date.now() })
+        .set({
+          sceneJson: args.sceneJson,
+          // Champs omis (ancien client) = valeurs de la room conservées.
+          blueprintId: args.blueprintId ?? room.blueprintId,
+          prefabsJson: args.prefabsJson ?? room.prefabsJson,
+          sceneVersion: version, updatedBy: args.peerId, updatedAt: Date.now(),
+        })
         .where(eq(schema.rooms.codeHash, roomHash));
       return { ok: true, sceneVersion: version };
     },
   }),
 
   getScene: defineAction({
-    description: "Renvoie le snapshot de scène actuel de la room.",
+    description: "Renvoie le projet complet actuel de la room (scène, Blueprint ID, prefabs).",
     request: z.object({ code: z.string().min(4).max(32), peerId: z.string().min(4).max(64) }),
-    response: z.object({ ok: z.boolean(), sceneJson: z.string(), sceneVersion: z.number() }),
+    response: z.object({
+      ok: z.boolean(), sceneJson: z.string(), blueprintId: z.string(),
+      prefabsJson: z.string(), sceneVersion: z.number(),
+    }),
     async handler(ctx, args) {
       const { db, roomHash, room } = await requireRoom(ctx, args.code);
-      if (!room) return { ok: false, sceneJson: "", sceneVersion: 0 };
+      if (!room) return { ok: false, sceneJson: "", blueprintId: "", prefabsJson: "[]", sceneVersion: 0 };
       const [sender] = await db.select().from(schema.peers)
         .where(and(eq(schema.peers.id, args.peerId), eq(schema.peers.roomHash, roomHash)));
-      if (!sender) return { ok: false, sceneJson: "", sceneVersion: 0 };
-      return { ok: true, sceneJson: room.sceneJson, sceneVersion: room.sceneVersion };
+      if (!sender) return { ok: false, sceneJson: "", blueprintId: "", prefabsJson: "[]", sceneVersion: 0 };
+      return {
+        ok: true, sceneJson: room.sceneJson, blueprintId: room.blueprintId,
+        prefabsJson: room.prefabsJson, sceneVersion: room.sceneVersion,
+      };
     },
   }),
 
-  // ---- Projet + préférences (base intégrée de l'espace) ----
-  // Remplace l'ancien stockage navigateur : la scène solo, les prefabs, le
-  // blueprint ID et les préférences (pseudo, couleur, relais, TURN) vivent
-  // ici, réservés au propriétaire en lecture comme en écriture. Un invité du
-  // lien public part de la scène par défaut et ne reçoit une map qu'en
-  // rejoignant une room avec son code ; seule l'URL du relais (pas un secret,
-  // le code de room l'est) lui est renvoyée pour pouvoir rejoindre la même
-  // signalisation. Un invité édite en session (export zip/JSON et snapshot
-  // de room restent là).
+  // ---- Projet SOLO + préférences (base intégrée de l'espace) ----
+  // 1 projet par room, et le solo à part : ce workspace ne contient QUE le
+  // projet solo du propriétaire (scène, prefabs, Blueprint ID) et ses
+  // préférences (pseudo, couleur, relais, TURN), réservés au propriétaire
+  // en lecture comme en écriture. Une room ne lit ni n'écrit jamais ici :
+  // son projet vit dans sa ligne rooms. Un invité du lien public part de la
+  // scène par défaut et ne reçoit une map qu'en rejoignant une room avec
+  // son code ; seule l'URL du relais (pas un secret, le code de room l'est)
+  // lui est renvoyée pour pouvoir rejoindre la même signalisation.
   loadWorkspace: defineAction({
-    description: "Charge, pour le propriétaire uniquement, le projet sauvegardé (scène, prefabs, blueprint) et ses préférences (pseudo, relais, TURN) depuis la base intégrée de l'espace.",
+    description: "Charge, pour le propriétaire uniquement, son projet SOLO sauvegardé (scène, prefabs, blueprint — jamais celui d'une room) et ses préférences (pseudo, relais, TURN) depuis la base intégrée de l'espace.",
     request: z.object({}),
     response: z.object({
       isOwner: z.boolean(),
@@ -284,7 +319,7 @@ export const Actions = {
   }),
 
   saveProject: defineAction({
-    description: "Sauvegarde le projet du propriétaire (scène, prefabs et/ou blueprint ID) dans la base intégrée de l'espace.",
+    description: "Sauvegarde le projet SOLO du propriétaire (scène, prefabs et/ou blueprint ID) dans la base intégrée de l'espace ; le projet d'une room se sauvegarde via saveScene, jamais ici.",
     request: z.object({
       sceneJson: z.string().max(600_000).optional(),
       prefabsJson: z.string().max(600_000).optional(),
