@@ -73,7 +73,7 @@ Projet Worlds via Creator Companion (Unity 2022.3.22f1, SDK 3.10.7) → copier A
 
 ## 6. Limites connues
 
-- Aucun asset externe (mesh, texture, prefab Unity, Animator) ; primitives builtin uniquement.
+- Aucun asset externe (mesh, texture, Animator) ; primitives builtin uniquement. Instances de prefabs officiels du SDK (`sdkPrefabId`) : placeholder MonoBehaviour documenté dans la `.unity` + section README « Prefabs SDK VRChat instanciés » référençant le chemin d'origine `Packages/com.vrchat.worlds/Samples/UdonExampleScene/Prefabs/…` à glisser dans Unity à la place du placeholder (Transform reporté, réglage à vérifier par prefab) — aucune copie du prefab SDK dans le zip.
 - Layers par index selon la liste éditeur ; projet Unity différent = réassignation manuelle.
 - Éclairage non baké ; NavMesh/RenderSettings par défaut.
 - Estimation de rang approximative (pas de draw calls réels, pas d'occlusion).

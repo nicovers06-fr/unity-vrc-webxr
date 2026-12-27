@@ -9,9 +9,10 @@
 // déclenchent, et un ancien JSON sans les nouveaux champs se charge
 // (rétrocompatibilité projets/rooms/prefabs).
 import {
-  ALL_KINDS, READY_TO_PLACE_GROUPS, VRC_COMPONENT_CATALOG,
+  ALL_KINDS, READY_TO_PLACE_GROUPS, SDK_PREFABS, VRC_COMPONENT_CATALOG,
   applyVrcSettings, buildUnityExport, defaultScene, isVrcComponentEnabled,
-  makeObject, makeReadyObjects, parseSceneJson, setVrcComponentEnabled, validateVRChat,
+  makeObject, makeReadyObjects, makeSdkPrefabObjects, parseSceneJson,
+  sdkPrefabById, setVrcComponentEnabled, validateVRChat,
   vrcBudgets, type SceneData,
 } from "./src/model";
 
@@ -195,8 +196,95 @@ check("ancien JSON : nouveaux composants aux défauts",
 check("ancien JSON : export sans erreur",
   buildUnityExport(loaded).some((file) => file.path.endsWith(".unity")));
 
+// 6. Prefabs officiels du SDK VRChat Worlds (Packages > VRChat SDK -
+// Worlds > Prefabs) : 9 fichiers réels, instances marquées sdkPrefabId,
+// composants préconfigurés, export référencé vers com.vrchat.worlds.
+check("9 prefabs SDK officiels au catalogue", SDK_PREFABS.length === 9,
+  SDK_PREFABS.map((pf) => pf.fileName).join(", "));
+check("chemins package com.vrchat.worlds",
+  SDK_PREFABS.every((pf) => pf.packagePath.startsWith(
+    "Packages/com.vrchat.worlds/Samples/UdonExampleScene/Prefabs/")));
+const sdkScene: SceneData = { name: "SdkPrefabs", objects: [], scripts: [] };
+for (const pf of SDK_PREFABS) {
+  const objs = makeSdkPrefabObjects(pf.id, sdkScene);
+  const root = objs[0];
+  check(`instanciation prefab SDK ${pf.id}`,
+    Boolean(root && root.sdkPrefabId === pf.id && root.name === pf.rootName), root?.name);
+  sdkScene.objects.push(...objs);
+}
+const sdkRoot = (id: string) => sdkScene.objects.find((o) => o.sdkPrefabId === id);
+check("VRCWorld : Scene Descriptor + racine + spawn",
+  Boolean(sdkRoot("vrcWorld")?.vrc.sceneDescriptor.enabled
+    && sdkRoot("vrcWorld")?.parentId === null && sdkRoot("vrcWorld")?.kind === "spawn"));
+check("VRCMirror : Mirror + layer MirrorReflection",
+  Boolean(sdkRoot("vrcMirror")?.vrc.mirror && sdkRoot("vrcMirror")?.layer === "MirrorReflection"));
+check("UdonSyncPlayer AVPro/Unity : Video + Canvas/UI Shape/Url Input/Udon",
+  ["udonSyncPlayerAvPro", "udonSyncPlayerUnity"].every((id) => {
+    const o = sdkRoot(id);
+    return Boolean(o?.vrc.videoPlayer && o.vrc.canvas && o.vrc.uiShape
+      && o.vrc.urlInputField && o.vrc.udonBehaviour);
+  }));
+check("AvatarPedestal / VRCChair3 / VRCPortalMarker : composants du SDK",
+  Boolean(sdkRoot("avatarPedestal")?.vrc.avatarPedestal
+    && sdkRoot("vrcChair3")?.vrc.station
+    && sdkRoot("vrcPortalMarker")?.vrc.portalMarker
+    && sdkRoot("vrcPortalMarker")?.parentId === null));
+check("SimplePenSystem : Pickup + Object Sync + Rigidbody + Udon",
+  Boolean(sdkRoot("simplePenSystem")?.vrc.pickup.enabled
+    && sdkRoot("simplePenSystem")?.vrc.objectSync
+    && sdkRoot("simplePenSystem")?.rigidbody.enabled
+    && sdkRoot("simplePenSystem")?.vrc.udonBehaviour));
+const varSync = sdkRoot("udonVariableSync");
+check("Udon Variable Sync : Canvas UI Shape + titre/bouton enfants",
+  Boolean(varSync?.vrc.canvas && varSync.vrc.uiShape && varSync.vrc.udonBehaviour
+    && sdkScene.objects.filter((o) => o.parentId === varSync.id).length === 2));
+// RootOnly : un parent demandé est ignoré (racine obligatoire).
+const parentCube = makeObject("cube", sdkScene);
+sdkScene.objects.push(parentCube);
+const portalChild = makeSdkPrefabObjects("vrcPortalMarker", sdkScene, parentCube.id)[0];
+check("VRCPortalMarker forcé à la racine même avec parent demandé",
+  portalChild?.parentId === null && portalChild.name === "VRCPortalMarker (2)");
+// Export : placeholder + README référencent le prefab d'origine.
+const sdkFiles = buildUnityExport(sdkScene);
+const sdkUnity = sdkFiles.find((file) => file.path.endsWith(".unity"))?.content ?? "";
+const sdkReadme = sdkFiles.find((file) => file.path === "README-VRChat.md")?.content ?? "";
+for (const pf of SDK_PREFABS) {
+  check(`export référence prefab SDK ${pf.id}`,
+    sdkUnity.includes(`PLACEHOLDER VRChat : Prefab SDK VRChat — ${pf.fileName}`)
+    && sdkUnity.includes(pf.packagePath) && sdkReadme.includes(pf.packagePath));
+}
+check("README : section Prefabs SDK + non-copie du package",
+  sdkReadme.includes("## Prefabs SDK VRChat instanciés")
+  && sdkReadme.includes("ne sont **pas copiés**"));
+// Validations SDK : portail reparenté, double VRCWorld, id inconnu,
+// pas d'avertissement Udon sans script pour les programmes du prefab.
+const sdkMessages = validateVRChat(sdkScene, "pc").map((i) => i.message).join("\n");
+check("validation SDK : aucun avertissement Udon sans script (programmes du prefab)",
+  !sdkMessages.includes("Udon Behaviour sans script"));
+const badSdk: SceneData = { name: "BadSdk", objects: [], scripts: [] };
+const badParent = makeObject("cube", badSdk);
+const badPortal = makeSdkPrefabObjects("vrcPortalMarker", badSdk)[0];
+if (badPortal) badPortal.parentId = badParent.id;
+const world1 = makeSdkPrefabObjects("vrcWorld", badSdk)[0];
+const world2 = makeSdkPrefabObjects("vrcWorld", badSdk)[0];
+const unknown = makeObject("cube", badSdk);
+unknown.sdkPrefabId = "prefabInventé";
+badSdk.objects.push(badParent, ...(badPortal ? [badPortal] : []),
+  ...(world1 ? [world1] : []), ...(world2 ? [world2] : []), unknown);
+const badSdkMessages = validateVRChat(badSdk, "pc").map((i) => i.message).join("\n");
+check("validation SDK : portail hors racine signalé",
+  badSdkMessages.includes("doit rester à la racine"));
+check("validation SDK : double VRCWorld signalé",
+  badSdkMessages.includes("instances du prefab SDK VRCWorld"));
+check("validation SDK : id inconnu signalé",
+  badSdkMessages.includes("prefab SDK inconnu"));
+// Rétrocompatibilité : sdkPrefabId survit au JSON (sauvegarde/room/undo).
+const roundTrip = parseSceneJson(JSON.stringify(sdkScene));
+check("sdkPrefabId conservé après aller-retour JSON",
+  roundTrip.objects.filter((o) => sdkPrefabById(o.sdkPrefabId)).length === 9);
+
 if (failed) {
   console.error("\nÉCHECS dans le test du catalogue.");
   process.exit(1);
 }
-console.log("\nCatalogue OK : prêts à poser, composants, export, validations, rétrocompatibilité.");
+console.log("\nCatalogue OK : prêts à poser, composants, prefabs SDK, export, validations, rétrocompatibilité.");

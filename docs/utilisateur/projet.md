@@ -54,6 +54,8 @@ Un prefab est un objet modèle que tu réutilises d'une map à l'autre. Les pref
 3. Les prefabs sont sauvegardés avec le projet courant (solo propriétaire, ou room côté serveur), et conservés quand tu crées un nouveau projet dans ce contexte. En session invité solo, ils vivent dans la session.
 4. Suppression : depuis l'onglet Project (ou l'outil WebMCP `delete_prefab`). Les instances déjà posées dans la scène ne sont pas touchées.
 
+À ne pas confondre avec les **prefabs officiels du SDK VRChat Worlds** (Project > Packages > VRChat SDK - Worlds > Prefabs : VRCWorld, VRCMirror, lecteurs vidéo, AvatarPedestal, VRCChair3, VRCPortalMarker, SimplePenSystem, Udon Variable Sync) : ils appartiennent au SDK, pas à ton projet, et l'export les référence par leur chemin dans le package `com.vrchat.worlds` au lieu de les copier. Voir [Objets et composants VRChat](objets-composants.md).
+
 Note honnête : un prefab capture **un** GameObject avec ses réglages (Transform, matériau, colliders, composants VRChat, script attaché), pas un sous-arbre entier. Pour un ensemble d'objets, exporte la scène en JSON ou duplique le parent (Ctrl+D duplique aussi les enfants).
 
 ## Blueprint ID

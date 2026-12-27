@@ -595,6 +595,11 @@ export interface GameObjectData {
   // Script attaché (TypeScript converti ou Udon# direct) via l'Udon
   // Behaviour ; null = aucun. Voir client/src/udon.ts.
   scriptId: string | null;
+  // Instance d'un prefab officiel du SDK VRChat Worlds (catalogue
+  // SDK_PREFABS ci-dessous) : l'id survit à la sauvegarde, à l'undo et à
+  // la synchronisation room ; l'export référence le prefab d'origine du
+  // package com.vrchat.worlds au lieu d'en inventer une copie.
+  sdkPrefabId?: string;
 }
 
 export interface SceneData {
@@ -832,6 +837,173 @@ export function makeReadyObjects(
     : kind === "uiImage" ? [0.6, 0.7, 1]
     : [0.7, 0.22, 1];
   objects.push(element);
+  return objects;
+}
+
+
+// ---------- Prefabs officiels du SDK VRChat Worlds ----------
+// Liste fidèle à la documentation officielle « SDK Prefabs »
+// (creators.vrchat.com/worlds/sdk-prefabs) : 8 familles, 9 fichiers
+// (VRCVideoSync existe en AVPro et en Unity). Ce sont les prefabs
+// d'exemple livrés dans le package com.vrchat.worlds, sous
+// Samples/UdonExampleScene/Prefabs — pas des composants : Object Pool,
+// Pickup, Player Object, Udon Behaviour, VRC UI Shape / Canvas sont des
+// composants (catalogue VRC_COMPONENT_CATALOG), pas des prefabs SDK, et
+// ne figurent donc pas ici. L'éditeur ne copie pas ces prefabs : il crée
+// une instance placeholder reconnaissable (géométrie + composants
+// préconfigurés) marquée sdkPrefabId, et l'export .unity/README
+// référencent le chemin d'origine dans le package pour glisser le vrai
+// prefab dans Unity à la place du placeholder.
+export type SdkPrefabId =
+  | "vrcWorld" | "vrcMirror" | "udonSyncPlayerAvPro" | "udonSyncPlayerUnity"
+  | "avatarPedestal" | "vrcChair3" | "vrcPortalMarker"
+  | "simplePenSystem" | "udonVariableSync";
+export interface SdkPrefabSpec {
+  id: SdkPrefabId;
+  label: string; // nom officiel (doc SDK Prefabs)
+  fileName: string; // fichier .prefab dans le package
+  packagePath: string; // chemin complet dans com.vrchat.worlds
+  description: string; // aide en français (panneau Project)
+  kind: Kind; // géométrie/composants placeholder dans l'éditeur
+  rootName: string; // nom de l'instance créée
+  components: string[]; // composants préconfigurés (affichage)
+  keywords: string; // recherche panneau Project (fr + en)
+  rootOnly?: boolean; // doit rester à la racine de la hiérarchie
+  setupNote: string; // réglage à faire dans Unity après remplacement
+}
+const SDK_PREFAB_DIR = "Packages/com.vrchat.worlds/Samples/UdonExampleScene/Prefabs";
+export const SDK_PREFABS: SdkPrefabSpec[] = [
+  {
+    id: "vrcWorld", label: "VRCWorld", fileName: "VRCWorld.prefab",
+    packagePath: `${SDK_PREFAB_DIR}/VRCWorld.prefab`,
+    description: "Définit le monde VRChat : VRC Scene Descriptor (spawn, capacité, respawn) + réglages du monde. Un seul par scène.",
+    kind: "spawn", rootName: "VRCWorld",
+    components: ["VRC Scene Descriptor", "Udon Behaviour (réglages du monde)"],
+    keywords: "world monde spawn descriptor scene descriptor pipeline",
+    rootOnly: true,
+    setupNote: "Vérifie Spawns / Capacity / Respawn Height et les réglages de déplacement (jump, walk, run) du prefab.",
+  },
+  {
+    id: "vrcMirror", label: "VRCMirror", fileName: "VRCMirror.prefab",
+    packagePath: `${SDK_PREFAB_DIR}/VRCMirror.prefab`,
+    description: "Le miroir VRChat classique, prêt à poser (VRC Mirror Reflection, layer MirrorReflection).",
+    kind: "mirror", rootName: "VRCMirror",
+    components: ["VRC Mirror Reflection"],
+    keywords: "mirror miroir reflection reflet",
+    setupNote: "Règle les layers reflétés (Reflect Layers) dans l'Inspector du prefab.",
+  },
+  {
+    id: "udonSyncPlayerAvPro", label: "VRCVideoSync (AVPro)", fileName: "UdonSyncPlayer (AVPro).prefab",
+    packagePath: `${SDK_PREFAB_DIR}/VideoPlayers/UdonSyncPlayer (AVPro).prefab`,
+    description: "Lecteur vidéo synchronisé Udon, moteur AVPro : accepte les livestreams (YouTube Live, Twitch…).",
+    kind: "video", rootName: "UdonSyncPlayer (AVPro)",
+    components: ["VRC Video Player (AVPro)", "Canvas + VRC UI Shape", "VRC Url Input Field", "Udon Behaviour (sync)"],
+    keywords: "video vidéo player lecteur avpro livestream stream sync udonsyncplayer",
+    setupNote: "Branche l'écran et le champ d'URL du prefab ; AVPro ne joue pas dans l'éditeur Unity, teste en Build & Test.",
+  },
+  {
+    id: "udonSyncPlayerUnity", label: "VRCVideoSync (Unity)", fileName: "UdonSyncPlayer (Unity).prefab",
+    packagePath: `${SDK_PREFAB_DIR}/VideoPlayers/UdonSyncPlayer (Unity).prefab`,
+    description: "Lecteur vidéo synchronisé Udon, moteur vidéo Unity intégré : plus stable dans certains cas, pas de livestream.",
+    kind: "video", rootName: "UdonSyncPlayer (Unity)",
+    components: ["VRC Video Player (Unity)", "Canvas + VRC UI Shape", "VRC Url Input Field", "Udon Behaviour (sync)"],
+    keywords: "video vidéo player lecteur unity sync udonsyncplayer",
+    setupNote: "Branche l'écran et le champ d'URL du prefab ; le moteur Unity joue les liens directs (mp4/webm).",
+  },
+  {
+    id: "avatarPedestal", label: "VRCAvatarPedestal", fileName: "AvatarPedestal.prefab",
+    packagePath: `${SDK_PREFAB_DIR}/AvatarPedestal.prefab`,
+    description: "Piédestal d'avatar : un clic (Interact) pour porter l'avatar affiché, via Udon.",
+    kind: "pedestal", rootName: "AvatarPedestal",
+    components: ["VRC Avatar Pedestal", "Udon Behaviour (Interact)"],
+    keywords: "avatar pedestal piédestal wear porter",
+    setupNote: "Renseigne le Blueprint ID de l'avatar (avtr_…) et Change Avatars On Use dans le prefab.",
+  },
+  {
+    id: "vrcChair3", label: "VRCChair", fileName: "VRCChair3.prefab",
+    packagePath: `${SDK_PREFAB_DIR}/VRCChair/VRCChair3.prefab`,
+    description: "Chaise où les joueurs s'assoient d'un clic (VRC Station + programme Udon d'assise).",
+    kind: "chair", rootName: "VRCChair3",
+    components: ["VRC Station", "Udon Behaviour (Use Attached Station)"],
+    keywords: "chair chaise station sit assis siège seat",
+    setupNote: "Ajuste Enter/Exit Location de la Station à ton modèle de chaise.",
+  },
+  {
+    id: "vrcPortalMarker", label: "VRCPortalMarker", fileName: "VRCPortalMarker.prefab",
+    packagePath: `${SDK_PREFAB_DIR}/VRCPortalMarker.prefab`,
+    description: "Portail vers un autre monde VRChat (VRC Portal Marker). Doit rester à la racine de la hiérarchie pour synchroniser sa destination.",
+    kind: "portal", rootName: "VRCPortalMarker",
+    components: ["VRC Portal Marker"],
+    keywords: "portal portail marker monde world destination",
+    rootOnly: true,
+    setupNote: "Renseigne le World ID de destination ; garde le prefab à la racine de la scène (exigence du SDK).",
+  },
+  {
+    id: "simplePenSystem", label: "Simple Pen System", fileName: "SimplePenSystem.prefab",
+    packagePath: `${SDK_PREFAB_DIR}/SimplePenSystem.prefab`,
+    description: "Stylo Udon pour dessiner en 3D dans le monde (Pickup + Object Sync + lignes synchronisées).",
+    kind: "pickupProp", rootName: "SimplePenSystem",
+    components: ["VRC Pickup", "VRC Object Sync", "Udon Behaviour (dessin)"],
+    keywords: "pen stylo draw dessiner simple pen system ligne",
+    setupNote: "Le prefab contient le stylo et ses lignes : place-le à portée des joueurs, près d'une surface de dessin.",
+  },
+  {
+    id: "udonVariableSync", label: "Udon Variable Sync", fileName: "Udon Variable Sync.prefab",
+    packagePath: `${SDK_PREFAB_DIR}/Udon Variable Sync.prefab`,
+    description: "Exemple auto-documenté de synchronisation de variables Udon (Canvas UI + boutons/slider synchronisés).",
+    kind: "uiPanel", rootName: "Udon Variable Sync",
+    components: ["Canvas + VRC UI Shape", "Button / Slider (UI)", "Udon Behaviour (variables synchronisées)"],
+    keywords: "udon variable sync synchronisation exemple canvas ui bouton slider",
+    setupNote: "Exemple pédagogique : teste à deux clients (Build & Test) pour voir la synchronisation, puis adapte ou retire.",
+  },
+];
+export const sdkPrefabById = (id: string | undefined): SdkPrefabSpec | undefined =>
+  SDK_PREFABS.find((p) => p.id === id);
+
+// Instancie un prefab SDK dans la scène : hiérarchie placeholder
+// reconnaissable (géométrie du kind + composants préconfigurés), racine
+// marquée sdkPrefabId. Les prefabs rootOnly (VRCWorld, VRCPortalMarker)
+// naissent toujours à la racine, comme l'exige le SDK pour le portail.
+export function makeSdkPrefabObjects(
+  id: SdkPrefabId, scene: SceneData, parentId: string | null = null,
+): GameObjectData[] {
+  const spec = sdkPrefabById(id);
+  if (!spec) throw new Error(`Prefab SDK inconnu : « ${id} ». Prefabs SDK : ${SDK_PREFABS.map((p) => p.id).join(", ")}.`);
+  const objects = makeReadyObjects(spec.kind, scene, spec.rootOnly ? null : parentId);
+  const root = objects[0] as GameObjectData;
+  let name = spec.rootName;
+  let n = 1;
+  while (scene.objects.some((o) => o.name === name)) { n += 1; name = `${spec.rootName} (${n})`; }
+  root.name = name;
+  root.sdkPrefabId = spec.id;
+  const v = root.vrc;
+  if (spec.id === "vrcWorld") {
+    root.pos = [0, 0, 0];
+    v.sceneDescriptor.enabled = true;
+    v.udonBehaviour = true; // réglages du monde (jump/walk/run) du prefab
+  }
+  if (spec.id === "udonSyncPlayerAvPro" || spec.id === "udonSyncPlayerUnity") {
+    v.videoPlayer = true;
+    v.canvas = true; v.uiShape = true; v.urlInputField = true;
+    v.udonBehaviour = true;
+  }
+  if (spec.id === "avatarPedestal" || spec.id === "vrcChair3") v.udonBehaviour = true;
+  if (spec.id === "simplePenSystem") {
+    // Stylo ramassable : fin et allongé, Pickup + Object Sync + Rigidbody
+    // viennent du kind pickupProp, le programme de dessin du prefab.
+    root.pos = [1, 0.9, 1];
+    root.scale = [0.09, 0.38, 0.09];
+    root.rot = [0, 0, 18];
+    root.color = "#2dd4ee";
+    v.udonBehaviour = true;
+  }
+  if (spec.id === "udonVariableSync") {
+    v.udonBehaviour = true;
+    const title = objects[1];
+    if (title) { title.name = "Titre"; title.vrc.uiText.text = "Udon Variable Sync"; }
+    const button = objects[2];
+    if (button) button.vrc.uiButton.text = "Sync";
+  }
   return objects;
 }
 
@@ -1162,6 +1334,23 @@ AudioListener:
       lines.push(`  # À brancher dans Unity : ${spec.exportNote}`);
       vrcDocs.push({ name: spec.exportName, fields: lines.join("\n") });
     }
+    // Instance d'un prefab officiel du SDK : placeholder documenté qui
+    // référence le prefab d'origine du package com.vrchat.worlds (aucune
+    // copie inventée du prefab n'est exportée) — dans Unity, on glisse le
+    // vrai prefab à la place de cet objet et de ses enfants placeholder.
+    const sdkSpec = sdkPrefabById(o.sdkPrefabId);
+    if (sdkSpec) {
+      vrcDocs.push({
+        name: `Prefab SDK VRChat — ${sdkSpec.fileName}`,
+        fields: [
+          `  # Instance du prefab officiel du SDK Worlds ${VRC_SDK_WORLDS_VERSION} : ${sdkSpec.label}.`,
+          `  # Prefab d'origine (package com.vrchat.worlds, non copié dans ce zip) :`,
+          `  #   ${sdkSpec.packagePath}`,
+          `  # Dans Unity : glisse ce prefab depuis Packages > VRChat SDK - Worlds > Samples > UdonExampleScene > Prefabs`,
+          `  # à la place de cet objet placeholder (et de ses enfants), reporte son Transform, puis : ${sdkSpec.setupNote}`,
+        ].join("\n"),
+      });
+    }
     for (const doc of vrcDocs) {
       const mid = nextExtra();
       components.push({ fileID: mid });
@@ -1333,6 +1522,16 @@ vérifie que chaque UdonBehaviour de la scène pointe sur le bon programme et
 règle ses champs publics. La compilation Udon finale est validée ici, dans
 Unity — l'éditeur convertit/valide la structure, il ne compile pas l'Udon.
 
+## Prefabs SDK VRChat instanciés
+${scene.objects.filter((o) => sdkPrefabById(o.sdkPrefabId)).length ? scene.objects.filter((o) => sdkPrefabById(o.sdkPrefabId)).map((o) => {
+    const spec = sdkPrefabById(o.sdkPrefabId) as SdkPrefabSpec;
+    return `- **${o.name}** — prefab officiel **${spec.label}** (\`${spec.fileName}\`), à glisser depuis \`${spec.packagePath}\` (Packages > VRChat SDK - Worlds > Samples > UdonExampleScene > Prefabs) à la place de l'objet placeholder du même nom (et de ses enfants), Transform reporté. ${spec.setupNote}`;
+  }).join("\n") : "- Aucun prefab du SDK instancié dans cette map (panneau Project > Packages > VRChat SDK - Worlds > Prefabs dans l'éditeur)."}
+Les prefabs du SDK ne sont **pas copiés** dans ce zip : ils appartiennent au
+package \`com.vrchat.worlds\` de ton projet Unity, l'export les référence par
+leur chemin d'origine et chaque instance est un placeholder documenté dans la
+scène \`.unity\`.
+
 ## Ce qui est exporté
 - Hiérarchie, Transforms (position/rotation/échelle), état actif, Tag et Layer (index).
 - Primitives Unity (Cube/Sphere/Capsule/Cylinder/Plane/Quad) via les meshes builtin.
@@ -1341,7 +1540,7 @@ Unity — l'éditeur convertit/valide la structure, il ne compile pas l'Udon.
 
 ## Limites honnêtes
 - Les composants VRChat / Dynamics / Unity allowlistés (VRC_SceneDescriptor, VRC_Pickup, VRC Object Pool, PlayerObject, Placement Zone, Billboard, PhysBones, Contacts, Constraints, Canvas, TextMeshPro, Animator, Particle System…) ne sont **pas** générés : chaque composant actif est un placeholder documenté à l'emplacement exact de l'objet, avec les réglages de l'éditeur reportés en commentaires. Remplace chaque placeholder par le vrai composant dans Unity (SDK Worlds pour les VRC_*, Unity pour Canvas/TextMeshPro/Animator/Particle System).
-- Les objets prêts à poser composites (escalier, canapé, lit, table, porte…) s'exportent en primitive Unity simple aux dimensions de l'objet : remplace le mesh par ton modèle dans Unity si tu veux le détail. Aucun mesh externe, texture ou prefab n'est inclus. Les GUID des matériaux générés sont stables pour ce zip ; si tu déplaces les fichiers sans leurs \`.meta\`, Unity régénérera les GUID et les références casseront.
+- Les objets prêts à poser composites (escalier, canapé, lit, table, porte…) s'exportent en primitive Unity simple aux dimensions de l'objet : remplace le mesh par ton modèle dans Unity si tu veux le détail. Aucun mesh externe ni texture n'est inclus, et les prefabs officiels du SDK ne sont pas copiés : ils sont référencés par leur chemin dans le package com.vrchat.worlds (voir « Prefabs SDK VRChat instanciés » ci-dessus). Les GUID des matériaux générés sont stables pour ce zip ; si tu déplaces les fichiers sans leurs \`.meta\`, Unity régénérera les GUID et les références casseront.
 - Les Layers utilisent les index par défaut d'Unity ; si ton projet définit d'autres layers, réassigne-les.
 - L'éclairage n'est pas baké : lance un bake Lightmapping dans Unity si tu veux des lightmaps.
 `,
@@ -1734,11 +1933,26 @@ export function validateVRChat(scene: SceneData, platform: "pc" | "quest"): VrcI
       });
     }
   }
+  // Instances de prefabs officiels du SDK : racine obligatoire pour
+  // VRCWorld / VRCPortalMarker, un seul VRCWorld, id connu du catalogue.
+  const sdkInstances = active.filter((o) => o.sdkPrefabId);
+  for (const o of sdkInstances) {
+    const spec = sdkPrefabById(o.sdkPrefabId);
+    if (!spec) {
+      issues.push({ level: "warning", message: `${o.name} : prefab SDK inconnu « ${o.sdkPrefabId} » — il ne correspond à aucun prefab du SDK Worlds ${VRC_SDK_WORLDS_VERSION} connu de l'éditeur, l'export ne pourra pas le référencer.` });
+    } else if (spec.rootOnly && o.parentId) {
+      issues.push({ level: "warning", message: `${o.name} : le prefab SDK ${spec.label} doit rester à la racine de la hiérarchie${spec.id === "vrcPortalMarker" ? " (exigence du SDK pour synchroniser la destination du portail)" : ""} — remets-le à la racine (Parent : aucun).` });
+    }
+  }
+  const vrcWorlds = sdkInstances.filter((o) => o.sdkPrefabId === "vrcWorld");
+  if (vrcWorlds.length > 1) {
+    issues.push({ level: "warning", message: `${vrcWorlds.length} instances du prefab SDK VRCWorld : un seul VRC Scene Descriptor est attendu par scène, supprime les doublons.` });
+  }
   for (const o of active) {
     if (o.scriptId && !(scene.scripts ?? []).some((sc) => sc.id === o.scriptId)) {
       issues.push({ level: "error", message: `${o.name} : script attaché introuvable dans le projet (supprimé ?) — détache-le ou rattache un script existant.` });
     }
-    if (o.vrc?.udonBehaviour && !o.scriptId) {
+    if (o.vrc?.udonBehaviour && !o.scriptId && !sdkPrefabById(o.sdkPrefabId)) {
       issues.push({ level: "warning", message: `${o.name} : Udon Behaviour sans script attaché — placeholder exporté, attache un script .ts/.cs dans l'onglet Scripts.` });
     }
   }

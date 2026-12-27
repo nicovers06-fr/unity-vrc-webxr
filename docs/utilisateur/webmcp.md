@@ -1,6 +1,6 @@
 # Piloter l'éditeur avec WebMCP
 
-**WebMCP** permet à un agent compatible de découvrir et d'appeler des outils structurés exposés par une page web. Cet éditeur expose **63 outils** qui couvrent **tout ce qui se fait à la main** : objets, Transform, matériaux, composants VRChat, scripts, projet, Play, rooms, prefabs, export.
+**WebMCP** permet à un agent compatible de découvrir et d'appeler des outils structurés exposés par une page web. Cet éditeur expose **65 outils** qui couvrent **tout ce qui se fait à la main** : objets, Transform, matériaux, composants VRChat, scripts, projet, Play, rooms, prefabs, export.
 
 Chaque outil appelle exactement les mêmes fonctions que l'interface manuelle : Undo/Redo, diffusion multi-joueurs, sauvegarde du projet et validations VRChat s'appliquent à l'identique. Tu vois le résultat dans l'éditeur, en direct.
 
@@ -12,13 +12,13 @@ Sans l'API, rien ne casse : l'éditeur fonctionne exactement comme avant, un mes
 
 ## Annotations : readOnly et consequential
 
-- **`readOnly`** (12 outils) : lecture seule, aucun effet de bord. Un agent peut les appeler librement pour comprendre l'état de ta map.
+- **`readOnly`** (13 outils) : lecture seule, aucun effet de bord. Un agent peut les appeler librement pour comprendre l'état de ta map.
 - **`consequential`** (15 outils) : action destructrice ou externe — suppression, nouveau projet, sauvegarde, export, import, room, micro, VR. Un client WebMCP sérieux demande ton accord avant de les appeler (par exemple un flag de confirmation côté CLI).
 - Les autres outils modifient l'éditeur de façon réversible (Undo) sans conséquence externe.
 
 Les identifiants et le mot de passe **TURN ne transitent jamais par WebMCP**, ni en lecture ni en écriture. Les préférences exposées sont limitées au pseudo, à la couleur, à l'URL du relais et à l'état propriétaire/standalone.
 
-## Les 63 outils
+## Les 65 outils
 
 ### Lecture (readOnly)
 
@@ -28,7 +28,8 @@ Les identifiants et le mot de passe **TURN ne transitent jamais par WebMCP**, ni
 | `list_objects` | Hiérarchie complète avec id, nom, type, parent, Transform |
 | `get_object` | Détail d'un GameObject, comme l'Inspector |
 | `validate_vrchat` | Validations VRChat et budgets (PC ou Quest) |
-| `list_prefabs` | Prefabs personnels |
+| `list_prefabs` | Prefabs personnels du projet courant |
+| `list_sdk_prefabs` | Prefabs officiels du SDK VRChat Worlds (9 fichiers, recherche optionnelle) |
 | `list_materials` | Matériaux utilisés et objets concernés |
 | `get_preferences` | Préférences non secrètes |
 | `get_room_state` | Room, code, signalisation, joueurs, vocal |
@@ -116,7 +117,8 @@ Les identifiants et le mot de passe **TURN ne transitent jamais par WebMCP**, ni
 | --- | --- |
 | `create_prefab` | Créer un prefab depuis un objet |
 | `instantiate_prefab` | Instancier un prefab dans la scène |
-| `delete_prefab` | Supprimer un prefab — **consequential** |
+| `delete_prefab` | Supprimer un prefab personnel — **consequential** |
+| `instantiate_sdk_prefab` | Instancier un prefab officiel du SDK (VRCWorld, VRCMirror, vidéo AVPro/Unity, pedestal, chaise, portail, stylo, variable sync) |
 
 ### Scripts
 

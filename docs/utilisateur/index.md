@@ -16,7 +16,7 @@ Tu peux éditer **seul**, ou **à plusieurs** dans une room protégée par un co
 6. [Multi-joueurs : rooms et vocal](multi-joueurs.md) — inviter des amis avec un code, parler en vocal, régler le relais et le TURN.
 7. [VR sur Quest](vr-quest.md) — entrer en VR et utiliser les deux manettes.
 8. [Exporter vers VRChat](export-vrchat.md) — validations, budgets, zip Unity, import dans Unity, Build & Test, Build & Publish.
-9. [Piloter l'éditeur avec WebMCP](webmcp.md) — les 63 outils qu'un agent peut appeler à ta place.
+9. [Piloter l'éditeur avec WebMCP](webmcp.md) — les 65 outils qu'un agent peut appeler à ta place.
 10. [Raccourcis clavier et souris](raccourcis.md) — la liste complète, y compris sans molette ni clic milieu.
 11. [Auto-hébergement](auto-hebergement.md) — lancer ta propre instance (front + back, un seul port, PostgreSQL).
 12. [Dépannage](depannage.md) — les erreurs réelles et comment les résoudre.
@@ -24,12 +24,13 @@ Tu peux éditer **seul**, ou **à plusieurs** dans une room protégée par un co
 ## Ce que l'éditeur sait faire, en résumé
 
 - **Édition façon Unity** : Hierarchy avec recherche et menu contextuel, Inspector complet (Transform, matériau, colliders, Rigidbody, lumières, caméra), gizmo déplacer / tourner / redimensionner, snap to grid, undo / redo, duplication, Play / Pause / Step avec physique simple (gravité des Rigidbody) et avatar au spawn.
+- **9 prefabs officiels du SDK VRChat Worlds** dans Project > Packages > VRChat SDK - Worlds > Prefabs (VRCWorld, VRCMirror, lecteurs vidéo AVPro/Unity, AvatarPedestal, VRCChair3, VRCPortalMarker, SimplePenSystem, Udon Variable Sync), avec recherche, instanciables d'un double-clic, distincts de tes prefabs personnels.
 - **42 objets VRChat prêts à poser** (spawn, miroir, vidéo, portail, bouton, porte, téléporteurs, zones, écrans, panneaux, canapé, lit, escalier, mur, sol, Canvas UI et ses éléments…), plus **42 composants** à ajouter sur n'importe quel objet (SDK Worlds, Dynamics PhysBones/Contacts/Constraints, UI Canvas/Button/Toggle/Slider/Input Field/Dropdown…, Unity Animator/Particle System).
 - **Validations et budgets VRChat en continu** : spawn et Scene Descriptor manquants, colliders oubliés, pickups incomplets, triangles et matériaux estimés, rangs de performance PC et Quest.
 - **Multi-joueurs P2P** : rooms protégées par code (`MAP-XXXX-XXXX`), 8 joueurs maximum en mesh WebRTC, avatars « boule à 2 yeux » avec pseudo en nametag, **1 projet par room** synchronisé en quasi temps réel entre participants (ton projet solo n'est jamais synchronisé ni écrasé), vocal client-à-client.
 - **VR WebXR** : session immersive sur Quest, rayons de pointage des deux manettes, sélection à la gâchette, saisie au grip, déplacement aux sticks.
 - **Scripts** : TypeScript converti en UdonSharp à l'export, ou Udon# direct exporté tel quel, attachés aux objets via leur Udon Behaviour.
-- **WebMCP** : 63 outils structurés pour qu'un agent fasse tout ce qui se fait à la main.
+- **WebMCP** : 65 outils structurés pour qu'un agent fasse tout ce qui se fait à la main.
 - **Export Unity** : zip avec scène `.unity` en YAML texte, fichiers `.meta`, matériaux, scripts et un README d'import pas à pas.
 
 ## Limites honnêtes, dès le départ

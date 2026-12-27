@@ -31,6 +31,7 @@ Sur mobile, les panneaux Hierarchy, Inspector et Project s'ouvrent en feuilles p
 - **Create** : même menu de création que GameObject.
 - **Import New Asset… (.unity / .json)** : comme File > Open Scene.
 - **Create Prefab from Selected** : transforme l'objet sélectionné en prefab personnel réutilisable (Assets/Prefabs).
+- **Prefabs SDK VRChat (Packages)** : instancier un des 9 prefabs officiels du SDK Worlds (VRCWorld, VRCMirror, lecteurs vidéo AVPro/Unity, AvatarPedestal, VRCChair3, VRCPortalMarker, SimplePenSystem, Udon Variable Sync), ou ouvrir leur dossier dans Project.
 
 ### GameObject
 
@@ -95,7 +96,7 @@ Les champs numériques acceptent la virgule décimale (`1,5`) et se valident ave
 
 ## Panneau du bas
 
-- **Project** : tes assets — dossiers Assets, Scenes, Materials, Prefabs, Scripts. Double-clique un prefab pour l'instancier, clique un matériau pour sélectionner un objet qui l'utilise, clique un script pour l'ouvrir. Le bouton Import .unity / .json y est aussi.
+- **Project** : tes assets — dossiers Assets, Scenes, Materials, Prefabs, Scripts — plus, comme dans Unity, **Packages > VRChat SDK - Worlds > Prefabs** : les 9 prefabs officiels du SDK, avec recherche, distincts de tes prefabs personnels. Double-clique un prefab (personnel ou SDK) pour l'instancier — ou bouton **Instancier** / glisser-déposer sur la Scene pour les prefabs SDK —, clique un matériau pour sélectionner un objet qui l'utilise, clique un script pour l'ouvrir. Le bouton Import .unity / .json y est aussi.
 - **Console** : les messages de l'éditeur (log, warning, error), filtrables par type, avec bouton Clear. C'est là que les erreurs détaillées s'affichent, en français.
 - **VRChat SDK** : le Control Panel façon SDK — plateforme cible PC / Quest, Build & Test, Build & Publish (guidé), Blueprint ID, validations VRChat et budgets de performance. Voir [Exporter vers VRChat](export-vrchat.md).
 - **Room & Vocal** : créer une room (choix du projet de la room : copie du solo ou nouveau projet) / rejoindre une room (charge son projet, solo restauré à la sortie — 1 projet par room), code à partager, joueurs présents, micro, réglages relais / TURN. Le contexte courant (Projet · Solo / Room CODE) est affiché dans la barre de menus et la barre de statut.

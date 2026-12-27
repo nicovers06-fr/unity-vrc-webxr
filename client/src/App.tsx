@@ -11,13 +11,14 @@ import {
 } from "lucide-react";
 import { Editor3D, VR_CONTROL_LINES, xrBlockedByPermissionsPolicy, type Presence, type ToolMode } from "./Editor3D";
 import {
-  ALL_KINDS, LAYERS, READY_TO_PLACE_GROUPS, TAGS, UNITY_REFERENCE_LABEL,
+  ALL_KINDS, LAYERS, READY_TO_PLACE_GROUPS, SDK_PREFABS, TAGS, UNITY_REFERENCE_LABEL,
   VRC_COMPONENT_CATALOG, applyVrcSettings, buildUnityExport, cleanProjectName,
   defaultScene, descendants, downloadBlob, emptyScene, isLightKind,
-  isMeshKind, isVrcComponentEnabled, kindLabel, makeReadyObjects, materialName,
-  newId, normalizeVrc, parseSceneJson, parseUnityYaml, setVrcComponentEnabled,
+  isMeshKind, isVrcComponentEnabled, kindLabel, makeReadyObjects, makeSdkPrefabObjects,
+  materialName, newId, normalizeVrc, parseSceneJson, parseUnityYaml, sdkPrefabById,
+  setVrcComponentEnabled,
   validateVRChat, vrcBudgets, zipFiles, type GameObjectData, type Kind,
-  type SceneData, type Vec3, type VrcComponentKey,
+  type SceneData, type SdkPrefabId, type Vec3, type VrcComponentKey,
 } from "./model";
 import { RoomNetwork, type DataMessage, type PeerInfo } from "./network";
 import { applyProjectOps, diffProject } from "./projectSync";
@@ -180,6 +181,10 @@ export function App() {
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [hierSearch, setHierSearch] = useState("");
   const [projectFolder, setProjectFolder] = useState("Assets");
+  // Prefabs officiels du SDK (Packages > VRChat SDK - Worlds > Prefabs) :
+  // recherche + prefab sélectionné dans le panneau Project.
+  const [sdkPrefabSearch, setSdkPrefabSearch] = useState("");
+  const [selectedSdkPrefabId, setSelectedSdkPrefabId] = useState<SdkPrefabId | null>(null);
   const [compOpen, setCompOpen] = useState<Record<string, boolean>>({});
   const [compMenu, setCompMenu] = useState<string | null>(null);
   const [addCompOpen, setAddCompOpen] = useState(false);
@@ -1341,6 +1346,30 @@ export function App() {
     return true;
   }, [persistPrefabs, log]);
 
+  // Prefabs officiels du SDK VRChat Worlds (Packages > VRChat SDK -
+  // Worlds > Prefabs) : distincts des prefabs du projet, ils ne sont ni
+  // persistés ni supprimables — l'instance créée porte sdkPrefabId et
+  // l'export référence le prefab d'origine du package com.vrchat.worlds.
+  const instantiateSdkPrefab = useCallback((id: SdkPrefabId, parentId: string | null = null, pos?: Vec3) => {
+    const spec = sdkPrefabById(id);
+    if (!spec) return null;
+    const created = makeSdkPrefabObjects(id, sceneRef.current, parentId);
+    const root = created[0] as GameObjectData;
+    if (pos) root.pos = pos;
+    mutate((sc) => ({ ...sc, objects: [...sc.objects, ...created] }));
+    setSelectedId(root.id);
+    setExpanded((prev) => {
+      const next = new Set(prev);
+      if (root.parentId) next.add(root.parentId);
+      next.add(root.id);
+      return next;
+    });
+    log(`Prefab SDK instancié : ${root.name} (${spec.fileName} — ${spec.packagePath}).`
+      + (spec.rootOnly && parentId ? " Placé à la racine de la hiérarchie, comme l'exige le SDK." : "")
+      + ` Composants préconfigurés : ${spec.components.join(", ")}. À l'export, le README référencera le prefab d'origine à glisser dans Unity.`);
+    return root;
+  }, [mutate, log]);
+
   // ---- Scripts TypeScript -> Udon# / Udon# direct (onglet Scripts) ----
   // Les scripts vivent dans la scène : sauvegarde workspace, undo et
   // synchronisation room les transportent comme les objets.
@@ -1433,7 +1462,7 @@ export function App() {
     setSelectedId, undo, redo, saveLocal, buildVRChat, importSceneText,
     togglePlay, togglePause, stepOnce, setTool, setSnapOn, setSnapInc,
     enterRoom, leaveRoom, setMicEnabled, createNewProject,
-    createPrefabFromObject, instantiatePrefab, deletePrefab, enterVR,
+    createPrefabFromObject, instantiatePrefab, deletePrefab, instantiateSdkPrefab, enterVR,
     createScript, renameScript, deleteScript, updateScriptSource, attachScript,
     setSelectedScriptId,
     setPseudo, setPlayerColor, setRelayUrl, setBlueprintId, setPlatform,
@@ -1542,6 +1571,9 @@ export function App() {
       components: VRC_COMPONENT_CATALOG
         .filter((c) => isVrcComponentEnabled(o.vrc, c.key))
         .map((c) => c.key),
+      sdkPrefab: sdkPrefabById(o.sdkPrefabId)
+        ? { id: o.sdkPrefabId, label: sdkPrefabById(o.sdkPrefabId)?.label, fileName: sdkPrefabById(o.sdkPrefabId)?.fileName, packagePath: sdkPrefabById(o.sdkPrefabId)?.packagePath }
+        : null,
     });
     const roomState = () => {
       const a = A();
@@ -1579,6 +1611,8 @@ export function App() {
         isOwner: a.isOwner, standalone: a.standalone,
         undoDepth: a.undoDepth, redoDepth: a.redoDepth,
         prefabCount: a.prefabs.length,
+        sdkPrefabCount: SDK_PREFABS.length,
+        sdkPrefabInstances: a.scene.objects.filter((o) => o.sdkPrefabId).length,
         room: roomState(),
         unityReference: UNITY_REFERENCE_LABEL,
       };
@@ -1635,6 +1669,26 @@ export function App() {
           context: A().roomCode ? "room" : "solo", roomCode: A().roomCode,
           prefabs: A().prefabs.map((p) => ({ name: p.name, kind: p.data.kind, kindLabel: kindLabel(p.data.kind) })),
         }),
+      },
+      {
+        name: "list_sdk_prefabs",
+        description: "Liste des prefabs officiels du SDK VRChat Worlds (Packages > VRChat SDK - Worlds > Prefabs, panneau Project) : les 9 fichiers réels du package com.vrchat.worlds (VRCWorld, VRCMirror, UdonSyncPlayer AVPro/Unity, AvatarPedestal, VRCChair3, VRCPortalMarker, SimplePenSystem, Udon Variable Sync) avec chemin d'origine, description et composants préconfigurés. Distincts des prefabs du projet (list_prefabs).",
+        inputSchema: schema({
+          search: { type: "string", description: "Filtre de recherche (nom, fichier, mot-clé fr/en), comme la recherche du panneau Project." },
+        }),
+        annotations: { readOnly: true },
+        execute: (args) => {
+          const q = (asString(args, "search") ?? "").trim().toLowerCase();
+          const prefabs = SDK_PREFABS.filter((pf) => !q
+            || `${pf.label} ${pf.fileName} ${pf.description} ${pf.keywords}`.toLowerCase().includes(q));
+          return toolOk({
+            folder: "Packages > VRChat SDK - Worlds > Samples > UdonExampleScene > Prefabs",
+            prefabs: prefabs.map((pf) => ({
+              id: pf.id, label: pf.label, fileName: pf.fileName, packagePath: pf.packagePath,
+              description: pf.description, components: pf.components, rootOnly: Boolean(pf.rootOnly),
+            })),
+          });
+        },
       },
       {
         name: "list_materials",
@@ -2366,7 +2420,7 @@ export function App() {
           showInspector: { type: "boolean", description: "Panneau Inspector visible." },
           showBottom: { type: "boolean", description: "Panneau du bas visible." },
           platform: { type: "string", enum: ["pc", "quest"], description: "Plateforme cible VRChat (onglet SDK)." },
-          projectFolder: { type: "string", enum: ["Assets", "Scenes", "Materials", "Prefabs", "Scripts"], description: "Dossier affiché dans Project." },
+          projectFolder: { type: "string", enum: ["Assets", "Scenes", "Materials", "Prefabs", "Scripts", "Packages", "VRChat SDK - Worlds", "SDK Prefabs"], description: "Dossier affiché dans Project (SDK Prefabs = Packages > VRChat SDK - Worlds > Prefabs, prefabs officiels du SDK)." },
           hierarchySearch: { type: "string", description: "Recherche dans la Hierarchy (chaîne vide pour effacer)." },
           dialog: { type: "string", enum: ["none", "help", "settings", "vrHelp", "newProject", "documentation"], description: "Dialogue à ouvrir (none = fermer Aide/Preferences/aide VR ; documentation = Help > Documentation, ouvre /docs dans un nouvel onglet)." },
         }),
@@ -2375,7 +2429,7 @@ export function App() {
           const centerTab = asEnum(args, "centerTab", ["scene", "game"] as const);
           const bottomTab = asEnum(args, "bottomTab", ["project", "console", "vrcsdk", "room", "scripts"] as const);
           const platform = asEnum(args, "platform", ["pc", "quest"] as const);
-          const projectFolder = asEnum(args, "projectFolder", ["Assets", "Scenes", "Materials", "Prefabs", "Scripts"] as const);
+          const projectFolder = asEnum(args, "projectFolder", ["Assets", "Scenes", "Materials", "Prefabs", "Scripts", "Packages", "VRChat SDK - Worlds", "SDK Prefabs"] as const);
           const dialog = asEnum(args, "dialog", ["none", "help", "settings", "vrHelp", "newProject", "documentation"] as const);
           if (centerTab) a.setCenterTab(centerTab);
           if (bottomTab) { a.setShowBottom(true); a.setBottomTab(bottomTab); }
@@ -2577,6 +2631,23 @@ export function App() {
             fail(`Prefab introuvable : « ${name} ». Prefabs existants : ${A().prefabs.map((p) => p.name).join(", ") || "(aucun)"}.`);
           }
           return toolOk({ deletedPrefab: name });
+        },
+      },
+
+      {
+        name: "instantiate_sdk_prefab",
+        description: "Instancie un prefab officiel du SDK VRChat Worlds dans la scène (double-clic, bouton Instancier ou glisser-déposer depuis Project > Packages > VRChat SDK - Worlds > Prefabs) : objet placeholder reconnaissable avec ses composants préconfigurés, marqué sdkPrefabId, export référencé vers le prefab d'origine du package com.vrchat.worlds. VRCWorld et VRCPortalMarker naissent toujours à la racine. L'instance devient la sélection.",
+        inputSchema: schema({
+          id: { type: "string", enum: SDK_PREFABS.map((pf) => pf.id), description: "Prefab SDK à instancier (voir list_sdk_prefabs)." },
+          parent: { type: "string", description: "Parent : id ou nom exact (défaut : racine ; ignoré pour VRCWorld/VRCPortalMarker, racine obligatoire)." },
+          position: vec3Prop("Position [x, y, z] de l'instance (défaut : position du prefab)."),
+        }, ["id"]),
+        execute: (args) => {
+          const id = reqEnum(args, "id", SDK_PREFABS.map((pf) => pf.id) as SdkPrefabId[]);
+          const parent = args.parent !== undefined ? resolveObject(args, "parent") : null;
+          const inst = A().instantiateSdkPrefab(id, parent?.id ?? null, asVec3(args, "position"));
+          if (!inst) fail(`Prefab SDK introuvable : « ${id} ». Voir list_sdk_prefabs.`);
+          return toolOk({ object: inst ? summary(inst) : null });
         },
       },
 
@@ -2810,6 +2881,21 @@ export function App() {
         label: "Create Prefab from Selected",
         disabled: !selected,
         action: () => { if (selected) createPrefabFromObject(selected); },
+      },
+      { sep: true, label: "" },
+      {
+        label: "Prefabs SDK VRChat (Packages)",
+        children: [
+          ...SDK_PREFABS.map((pf) => ({
+            label: `${pf.label} — ${pf.fileName}`,
+            action: () => instantiateSdkPrefab(pf.id),
+          })),
+          { sep: true, label: "" },
+          {
+            label: "Ouvrir dans Project (recherche)",
+            action: () => { setShowBottom(true); setBottomTab("project"); setProjectFolder("SDK Prefabs"); setMobilePanel("bottom"); },
+          },
+        ],
       },
     ],
     GameObject: createMenu(null),
@@ -3199,7 +3285,15 @@ export function App() {
         )}
 
         {/* Scene / Game */}
-        <section className="panel area-scene" aria-label="Scene">
+        <section
+          className="panel area-scene"
+          aria-label="Scene"
+          onDragOver={(e) => { if (e.dataTransfer.types.includes("application/x-sdk-prefab")) e.preventDefault(); }}
+          onDrop={(e) => {
+            const id = e.dataTransfer.getData("application/x-sdk-prefab") as SdkPrefabId;
+            if (id && sdkPrefabById(id)) { e.preventDefault(); instantiateSdkPrefab(id); }
+          }}
+        >
           <div className="panel-head">
             <button type="button" className={`tab ${centerTab === "scene" ? "active" : ""}`} onClick={() => setCenterTab("scene")}>Scene</button>
             <button type="button" className={`tab ${centerTab === "game" ? "active" : ""}`} onClick={() => setCenterTab("game")}>Game</button>
@@ -3339,6 +3433,24 @@ export function App() {
                       <Folder size={13} className="text-amber-200/80" /> {folder}
                     </button>
                   ))}
+                  {/* Packages du SDK, comme dans Unity : distinct des
+                      assets du projet, en lecture seule. */}
+                  {([
+                    ["Packages", 8],
+                    ["VRChat SDK - Worlds", 22],
+                    ["SDK Prefabs", 36],
+                  ] as [string, number][]).map(([folder, indent]) => (
+                    <button
+                      key={folder}
+                      type="button"
+                      aria-label={folder === "SDK Prefabs" ? "Prefabs du SDK VRChat Worlds" : folder}
+                      className={`hier-row w-full ${projectFolder === folder ? "selected" : ""}`}
+                      style={{ paddingLeft: indent }}
+                      onClick={() => setProjectFolder(folder)}
+                    >
+                      <Folder size={13} className="text-cyan-300/80" /> {folder === "SDK Prefabs" ? "Prefabs" : folder}
+                    </button>
+                  ))}
                 </div>
                 <div className="flex-1 overflow-y-auto p-2">
                   <div className="flex flex-wrap gap-2">
@@ -3389,6 +3501,7 @@ export function App() {
                         <span className="text-[11px] break-all">{sc.name}.{sc.language === "typescript" ? "ts" : "cs"}</span>
                       </button>
                     ))}
+                    {projectFolder !== "Packages" && projectFolder !== "VRChat SDK - Worlds" && projectFolder !== "SDK Prefabs" && (
                     <button
                       type="button"
                       className="flex flex-col items-center gap-1 w-[86px] p-2 rounded hover:bg-[var(--surface2)] text-center text-[var(--dim)]"
@@ -3397,9 +3510,89 @@ export function App() {
                       <Upload size={30} />
                       <span className="text-[11px]">Import .unity / .json</span>
                     </button>
+                    )}
                   </div>
+                  {(projectFolder === "Assets" || projectFolder === "Packages"
+                    || projectFolder === "VRChat SDK - Worlds" || projectFolder === "SDK Prefabs") && (() => {
+                    const q = sdkPrefabSearch.trim().toLowerCase();
+                    const visible = SDK_PREFABS.filter((pf) => !q
+                      || `${pf.label} ${pf.fileName} ${pf.description} ${pf.keywords}`.toLowerCase().includes(q));
+                    const chosen = sdkPrefabById(selectedSdkPrefabId ?? undefined);
+                    return (
+                      <div className="mt-3 border-t border-[var(--border)] pt-2">
+                        <div className="flex flex-wrap items-center gap-2 px-1">
+                          <h3 className="text-[12px] font-semibold">
+                            Packages <span className="text-[var(--dim)]">›</span> VRChat SDK - Worlds <span className="text-[var(--dim)]">›</span> Samples <span className="text-[var(--dim)]">›</span> UdonExampleScene <span className="text-[var(--dim)]">›</span> Prefabs
+                          </h3>
+                          <span className="text-[11px] text-[var(--dim)]">
+                            {SDK_PREFABS.length} prefabs officiels du SDK — distincts des prefabs de ton projet (Assets/Prefabs)
+                          </span>
+                          <label className="flex items-center gap-1.5 ml-auto">
+                            <Search size={13} className="text-[var(--dim)]" />
+                            <input
+                              aria-label="Rechercher un prefab SDK"
+                              className="field w-[170px]"
+                              placeholder="Rechercher (miroir, chaise…)"
+                              value={sdkPrefabSearch}
+                              onChange={(e) => setSdkPrefabSearch(e.target.value)}
+                            />
+                          </label>
+                        </div>
+                        <div className="flex flex-wrap gap-2 mt-1">
+                          {visible.map((pf) => (
+                            <div
+                              key={pf.id}
+                              draggable
+                              onDragStart={(e) => {
+                                e.dataTransfer.setData("application/x-sdk-prefab", pf.id);
+                                e.dataTransfer.effectAllowed = "copy";
+                              }}
+                              className={`flex flex-col items-center gap-1 w-[118px] p-2 rounded text-center cursor-grab ${selectedSdkPrefabId === pf.id ? "bg-[var(--sel)]/40 outline outline-1 outline-[var(--sel)]" : "hover:bg-[var(--surface2)]"}`}
+                              title={`${pf.description} Double-clic ou bouton Instancier pour poser dans la scène ; glisser-déposer sur la vue Scene accepté.`}
+                            >
+                              <button
+                                type="button"
+                                aria-label={`Prefab SDK ${pf.label} (${pf.fileName})`}
+                                className="flex flex-col items-center gap-1 w-full"
+                                onClick={() => {
+                                  setSelectedSdkPrefabId(pf.id);
+                                  log(`Prefab SDK ${pf.label} — ${pf.packagePath}. ${pf.description} Double-clic pour instancier.`);
+                                }}
+                                onDoubleClick={() => instantiateSdkPrefab(pf.id)}
+                              >
+                                <Box size={30} className="text-cyan-300" />
+                                <span className="text-[11px] break-all font-medium">{pf.fileName}</span>
+                                <span className="text-[10px] text-[var(--dim)] leading-tight">{pf.label}</span>
+                              </button>
+                              <button
+                                type="button"
+                                aria-label={`Instancier le prefab SDK ${pf.label}`}
+                                className="btn !py-0.5 !px-2 text-[11px]"
+                                onClick={() => instantiateSdkPrefab(pf.id)}
+                              >
+                                <Plus size={11} /> Instancier
+                              </button>
+                            </div>
+                          ))}
+                          {visible.length === 0 && (
+                            <p className="text-[11.5px] text-[var(--dim)] px-1 py-2">
+                              Aucun prefab SDK ne correspond à « {sdkPrefabSearch} » — essaie miroir, chaise, portail, vidéo, stylo…
+                            </p>
+                          )}
+                        </div>
+                        {chosen && (
+                          <p className="text-[11.5px] text-[var(--dim)] mt-1 px-1">
+                            <strong className="text-[var(--text)]">{chosen.label}</strong> — {chosen.description}{" "}
+                            <span className="mono">{chosen.packagePath}</span>. Composants préconfigurés : {chosen.components.join(", ")}.
+                            {chosen.rootOnly ? " Racine de la hiérarchie obligatoire." : ""}
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })()}
                   <p className="text-[11px] text-[var(--dim)] mt-2 px-1">
                     Assets/Scenes, Assets/Materials et Assets/Prefabs correspondent aux dossiers du zip « Builder pour VRChat ».
+                    Les prefabs SDK (Packages) ne sont pas copiés dans le zip : l'export les référence par leur chemin dans le package com.vrchat.worlds.
                   </p>
                 </div>
               </div>
@@ -4117,7 +4310,7 @@ export function App() {
             <h3 className="font-semibold mt-4">Limites honnêtes</h3>
             <ul className="list-disc pl-5 text-[var(--dim)] space-y-1 mt-1">
               <li>Référence du projet : {UNITY_REFERENCE_LABEL} (versions supportées par VRChat / Creator Companion, pas Unity 6). L'export zip porte ProjectSettings/ProjectVersion.txt aligné dessus.</li>
-              <li>Ce n'est pas tout Unity : primitives, lumières, caméra, colliders, rigidbody, prefabs, 42 objets prêts à poser (dont 10 UI Canvas) et 42 composants attachables à tout objet (SDK Worlds, Dynamics, Unity allowlistés). Pas de terrain sculpté ni de meshes importés ; l'Animator est un placeholder (contrôleur à créer dans Unity).</li>
+              <li>Ce n'est pas tout Unity : primitives, lumières, caméra, colliders, rigidbody, prefabs du projet, les 9 prefabs officiels du SDK VRChat Worlds (Project &gt; Packages &gt; VRChat SDK - Worlds &gt; Prefabs : VRCWorld, VRCMirror, lecteurs vidéo AVPro/Unity, AvatarPedestal, VRCChair3, VRCPortalMarker, SimplePenSystem, Udon Variable Sync — instances placeholder, export référencé vers le package com.vrchat.worlds), 42 objets prêts à poser (dont 10 UI Canvas) et 42 composants attachables à tout objet (SDK Worlds, Dynamics, Unity allowlistés). Pas de terrain sculpté ni de meshes importés ; l'Animator est un placeholder (contrôleur à créer dans Unity).</li>
               <li>Export VRChat : scène .unity YAML (Force Text) + .meta + matériaux + README. Chaque composant VRChat/Dynamics/Unity actif (VRC_SceneDescriptor, Udon, pickups, Object Pool, PlayerObject, PhysBones, Contacts, Constraints, Canvas, TextMeshPro…) est un placeholder documenté à l'emplacement de l'objet, réglages reportés, à brancher dans Unity. Build &amp; Publish obligatoirement dans Unity.</li>
               <li>Multi : mesh P2P WebRTC, ~8 joueurs max. Sans TURN, certains NAT stricts bloquent le P2P direct (présence et scène restent synchronisées via le serveur, le vocal peut échouer).</li>
               <li>WebXR : bouton « Entrer en VR » si le navigateur/casque supporte immersive-vr, avec les deux manettes (rayons, sélection, saisie au grip, déplacement aux sticks). Dans une fenêtre intégrée sans permission WebXR, l'entrée VR est bloquée par le navigateur : ouvre l'espace en plein écran dans le navigateur du casque pour l'activer, sinon bureau complet.</li>
@@ -4233,6 +4426,21 @@ function InspectorBody(props: {
           </select>
         ))}
       </div>
+
+      {sdkPrefabById(obj.sdkPrefabId) && section("sdk-prefab", `Prefab SDK — ${sdkPrefabById(obj.sdkPrefabId)?.label}`, (
+        <div className="text-[11.5px] text-[var(--dim)] space-y-1">
+          <p>{sdkPrefabById(obj.sdkPrefabId)?.description}</p>
+          <p className="mono break-all">{sdkPrefabById(obj.sdkPrefabId)?.packagePath}</p>
+          <p>
+            Instance placeholder : composants préconfigurés ci-dessous, réglables comme les autres.
+            À l'export, le README et le placeholder .unity référencent le prefab d'origine du package
+            com.vrchat.worlds à glisser dans Unity à la place de cet objet.
+          </p>
+          <p>{sdkPrefabById(obj.sdkPrefabId)?.setupNote}</p>
+        </div>
+      ), [
+        { label: "Détacher du prefab SDK (objet libre)", action: () => update({ sdkPrefabId: undefined }) },
+      ])}
 
       {section("transform", "Transform", (
         <>

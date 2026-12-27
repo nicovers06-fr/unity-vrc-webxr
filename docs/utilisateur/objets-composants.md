@@ -89,6 +89,28 @@ Les éléments UI naissent **sous un Canvas World Space** (Canvas + Canvas Scale
 
 Validations UI : un Canvas sans VRC UI Shape est signalé (non cliquable au laser), un élément interactif hors Canvas aussi, ainsi que textes vides, Slider Min ≥ Max ou Value hors bornes, Dropdown sans option ou index hors liste.
 
+## Les prefabs officiels du SDK VRChat Worlds (9)
+
+Panneau **Project > Packages > VRChat SDK - Worlds > Prefabs** (visible aussi depuis **Assets**, avec **recherche** : « miroir », « chaise », « portail »…), ou menu **Assets > Prefabs SDK VRChat (Packages)**. Ce sont les prefabs d'exemple livrés dans le package `com.vrchat.worlds` (`Samples/UdonExampleScene/Prefabs`), tels que listés par la documentation officielle « SDK Prefabs » — **distincts de tes prefabs personnels** (Assets/Prefabs) : ils ne se suppriment pas, ne se sauvegardent pas avec ton projet, et sont toujours là.
+
+| Prefab SDK | Fichier | À quoi il sert |
+| --- | --- | --- |
+| **VRCWorld** | `VRCWorld.prefab` | Définit le monde : VRC Scene Descriptor (spawn, capacité, respawn) + réglages du monde. Un seul par scène, à la racine. |
+| **VRCMirror** | `VRCMirror.prefab` | Le miroir VRChat classique, prêt à poser. |
+| **VRCVideoSync (AVPro)** | `UdonSyncPlayer (AVPro).prefab` | Lecteur vidéo synchronisé Udon, moteur AVPro : accepte les livestreams. |
+| **VRCVideoSync (Unity)** | `UdonSyncPlayer (Unity).prefab` | Lecteur vidéo synchronisé Udon, moteur Unity intégré : plus stable dans certains cas, pas de livestream. |
+| **VRCAvatarPedestal** | `AvatarPedestal.prefab` | Piédestal d'avatar : un clic pour porter l'avatar affiché (Blueprint ID à renseigner dans Unity). |
+| **VRCChair** | `VRCChair3.prefab` | Chaise où les joueurs s'assoient d'un clic (VRC Station). |
+| **VRCPortalMarker** | `VRCPortalMarker.prefab` | Portail vers un autre monde. **Doit rester à la racine** de la hiérarchie (exigence du SDK). |
+| **Simple Pen System** | `SimplePenSystem.prefab` | Stylo Udon pour dessiner en 3D (Pickup + Object Sync + lignes synchronisées). |
+| **Udon Variable Sync** | `Udon Variable Sync.prefab` | Exemple auto-documenté de synchronisation de variables Udon (Canvas UI). |
+
+**Instancier** : double-clic sur la tuile, bouton **Instancier**, ou glisser-déposer sur la vue Scene. L'instance naît avec une géométrie reconnaissable et ses composants préconfigurés (réglables dans l'Inspector, section « Prefab SDK » avec le chemin d'origine), elle devient la sélection, et tout fonctionne comme un objet normal : undo, duplication, multi-joueurs, sauvegarde avec le projet courant.
+
+**À l'export**, le prefab du SDK n'est **pas copié** dans le zip (il appartient au package `com.vrchat.worlds` de ton projet Unity) : chaque instance est un placeholder documenté dans la scène `.unity`, et le README du zip te dit quel prefab glisser depuis `Packages > VRChat SDK - Worlds > Samples > UdonExampleScene > Prefabs` à la place de l'objet placeholder, Transform reporté, avec le réglage à vérifier (Blueprint ID avatar, World ID portail, écran/URL vidéo…).
+
+Note : **Object Pool, Pickup, Player Object, Udon Behaviour, VRC UI Shape / Canvas** ne sont pas des prefabs du SDK, ce sont des **composants** — ils sont dans le catalogue ci-dessous, à ajouter sur n'importe quel objet.
+
 ## Ajouter des composants à n'importe quel objet (42)
 
 Sélectionne l'objet, puis menu **Component** (groupes VRChat SDK Worlds / Dynamics / Unity) ou bouton **Add Component** en bas de l'Inspector — avec **recherche** (« physbone », « pool », « canvas »…). Chaque composant présent apparaît en section dans l'Inspector avec ses réglages, retirable via **⋮ > Remove Component** (les réglages sont conservés si tu le rajoutes).

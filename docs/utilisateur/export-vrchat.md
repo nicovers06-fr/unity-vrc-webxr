@@ -64,7 +64,7 @@ Exception : un Udon Behaviour **avec script attaché** référence le vrai `.cs`
 
 ## Limites de l'export
 
-- Aucun mesh externe, texture, prefab Unity ou Animator : seuls les assets ci-dessus existent. Les primitives sont les meshes builtin d'Unity.
+- Aucun mesh externe, texture ou Animator : seuls les assets ci-dessus existent. Les primitives sont les meshes builtin d'Unity. Les **prefabs officiels du SDK** instanciés dans l'éditeur ne sont pas copiés non plus : chaque instance est un placeholder documenté dans la `.unity`, et le README du zip référence le prefab d'origine à glisser depuis `Packages/com.vrchat.worlds/Samples/UdonExampleScene/Prefabs` dans ton projet Unity.
 - Les layers sont exportés par index selon la liste de l'éditeur ; si ton projet Unity définit d'autres layers, réassigne-les.
 - Les GUID des matériaux et scripts générés sont stables pour un même contenu ; déplacer les fichiers sans leurs `.meta` casse les références.
 - Le rang de performance affiché ici est une estimation ; seul le SDK tranche au build.

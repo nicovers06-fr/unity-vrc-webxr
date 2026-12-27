@@ -8,7 +8,7 @@ Le propriétaire a demandé des outils WebMCP avec une exigence claire : « on d
 
 ## Décision
 
-Exposer **63 outils** couvrant toutes les familles de l'UI (lecture, objets, Transform/caméra, matériaux/composants, projet/scène, édition/vue, multi, prefabs, scripts), chacun appelant les **mêmes fonctions** que l'interface manuelle. Annotations honnêtes : 12 `readOnly`, 15 `consequential` (destructif/externe : suppression, nouveau projet/scène, sauvegarde, exports/imports, enter VR, rooms, micro, suppression prefab/script). Erreurs françaises structurées. Identifiants TURN jamais exposés. Sans API WebMCP dans le navigateur, aucun enregistrement, éditeur inchangé, liste visible dans Help.
+Exposer **65 outils** (63 à la décision, + `list_sdk_prefabs`/`instantiate_sdk_prefab` avec les prefabs officiels du SDK) couvrant toutes les familles de l'UI (lecture, objets, Transform/caméra, matériaux/composants, projet/scène, édition/vue, multi, prefabs, scripts), chacun appelant les **mêmes fonctions** que l'interface manuelle. Annotations honnêtes : 13 `readOnly`, 15 `consequential` (destructif/externe : suppression, nouveau projet/scène, sauvegarde, exports/imports, enter VR, rooms, micro, suppression prefab/script). Erreurs françaises structurées. Identifiants TURN jamais exposés. Sans API WebMCP dans le navigateur, aucun enregistrement, éditeur inchangé, liste visible dans Help.
 
 Règle de maintenance : toute nouvelle fonction manuelle ajoute ou étend un outil dans le même changement.
 
