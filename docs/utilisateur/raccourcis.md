@@ -11,6 +11,7 @@ Les raccourcis suivent ceux d'Unity. Ils sont inactifs pendant que tu écris dan
 | **E** | Rotate Tool : tourner |
 | **R** | Scale Tool : redimensionner |
 | **F** | Cadrer la sélection ; sans sélection, cadrer toute la map |
+| **Ctrl+O** | Open Project… : ouvrir un projet VRChat/Unity en `.zip` (ou glisser-déposer le `.zip` directement sur la vue Scene, dropzone géante) |
 | **Ctrl+D** | Duplicate (objet + enfants, décalé de 0,6 m en X) |
 | **Suppr** (ou Retour arrière) | Delete (objet + enfants, annulable) |
 | **Ctrl+Shift+N** | Create Empty |
