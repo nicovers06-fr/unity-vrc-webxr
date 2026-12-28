@@ -543,8 +543,11 @@ function textPlane(spec: PanelTextSpec, rectSize: [number, number]): THREE.Mesh 
   tex.anisotropy = 8;
   const mesh = new THREE.Mesh(
     new THREE.PlaneGeometry(width, height),
+    // Face avant seulement, comme TMP/Canvas dans Unity (Cull Back) :
+    // en DoubleSide, le texte se lisait en miroir par l'arrière et
+    // les UIs semblaient flotter au mauvais endroit (ADR-0050).
     new THREE.MeshBasicMaterial({
-      map: tex, transparent: true, side: THREE.DoubleSide, depthWrite: false,
+      map: tex, transparent: true, side: THREE.FrontSide, depthWrite: false,
     }),
   );
   mesh.name = "panel-text";
@@ -1703,10 +1706,16 @@ export class Editor3D {
         emissiveIntensity: material.emissionIntensity,
         roughness: slot?.roughness ?? o.roughness,
         metalness: slot?.metalness ?? o.metalness,
-        side: THREE.DoubleSide,
+        // Cull Back comme Unity sauf matériau double face (_Cull: 0 /
+        // doubleSided glTF) : en DoubleSide systématique, pancartes et
+        // écrans se lisaient en miroir par l'arrière (ADR-0050).
+        side: material.doubleSided ? THREE.DoubleSide : THREE.FrontSide,
       });
     }
-    return new THREE.MeshBasicMaterial({ color, map, side: THREE.DoubleSide });
+    return new THREE.MeshBasicMaterial({
+      color, map,
+      side: material.doubleSided ? THREE.DoubleSide : THREE.FrontSide,
+    });
   }
 
   /** Matériaux d'aperçu de tous les slots (multi-matériaux Unity). */

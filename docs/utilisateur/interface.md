@@ -107,7 +107,8 @@ Afficher / masquer Hierarchy, Inspector, Project / Console (même swipe que les 
 
 La liste des GameObjects de ta scène, en arbre : les enfants sont indentés sous leur parent.
 
-- **Clic** : sélectionner (l'Inspector et le gizmo suivent).
+- **Clic** : sélectionner (l'Inspector, le gizmo et la boîte cyan dans la Scene suivent).
+- **Sélection depuis la Scene** : cliquer un objet dans la vue 3D le révèle ici aussi, comme dans Unity — ses parents se déplient automatiquement (même un enfant profond d'un modèle importé), la liste scrolle juste ce qu'il faut pour montrer sa ligne si elle était hors de la zone visible (aucun saut si elle y était déjà), et la ligne sélectionnée passe en bleu avec un bref éclair orange pour la repérer. Ça marche aussi pour une sélection faite par l'agent IA / WebMCP, et re-cliquer l'objet déjà sélectionné dans la Scene re-révèle sa ligne. Le clavier reste à la Scene : Q/W/E/R continuent de fonctionner juste après le clic.
 - **Glisser-déposer** (souris sur la ligne, tactile par la poignée ⠿ à gauche) : dépose en **haut/bas d'une ligne** pour réordonner parmi les frères (trait orange d'insertion), **au milieu d'une ligne** pour déposer l'objet **sur** un autre (il devient son enfant), ou sur le **nom de la scène / la zone vide** pour le remettre à la **racine**. **Échap** annule pendant le glisser. La position de l'objet dans la vue 3D ne change jamais quand tu le reparents, comme dans Unity.
 - **Clavier** (ligne sélectionnée au clavier) : **Alt+↑/↓** réordonner, **Alt+→** parenter sous l'objet au-dessus, **Alt+←** déparenter d'un niveau.
 - **Double-clic** ou **F2** (menu contextuel) : renommer.

@@ -765,7 +765,7 @@ MeshRenderer:
     check("vallée : enfant du prefab présent, mesh FBX résolu par GUID",
       Boolean(toit) && toit?.parentId === chalet?.id
       && Boolean(toit?.meshAsset?.assetId)
-      && toit?.meshAsset?.boundsMax[0] === 8
+      && toit?.meshAsset?.boundsMin[0] === -8 // miroir X FBX (ADR-0050)
       && !toit?.meshAsset?.unresolved,
       JSON.stringify(toit?.meshAsset));
     check("vallée : enfant ajouté sous transform stripped reparenté sur Toit",
@@ -1125,8 +1125,9 @@ Terrain:
       node?.material.textureId === `imported:tex:${G.modelTex}`
       && node?.material.textureName === "pierre.png",
       JSON.stringify(node?.material));
-    check("ModelImporter .meta : useFileScale 0 + globalScale 0.02 -> bounds X 2 m",
-      Math.abs((node?.meshAsset?.boundsMax[0] ?? 0) - 2) < 1e-6,
+    check("ModelImporter .meta : useFileScale 0 + globalScale 0.02 -> bounds X -2..0 m (miroir X)",
+      Math.abs((node?.meshAsset?.boundsMin[0] ?? 0) + 2) < 1e-6
+      && Math.abs((node?.meshAsset?.boundsMax[0] ?? 0)) < 1e-6,
       JSON.stringify(node?.meshAsset));
     const cible = byName("Cible");
     check("prefab imbriqué : modification ciblée par GUID appliquée (x=7)",

@@ -48,7 +48,7 @@ compteurs).
 | `client/src/network.ts`, `projectSync.ts`, `roomLink.ts`, `pseudoStorage.ts` | Mesh WebRTC P2P, ops de sync (dont op `order` du réordonnancement Hierarchy), lien `?room=CODE`, pseudo local |
 | `client/src/projectPayload.ts`, `projectBackup.ts`, `api.ts` | Gros projets (ADR-0036) : sceneJson/prefabsJson compressés gzip+base64 `gz1:` à la frontière API (stockés opaques par les deux serveurs, aucune migration), retry 502/503/504 idempotent, copie locale IndexedDB + bandeau Réessayer si la sauvegarde échoue (projet jamais perdu) |
 | `client/src/sceneCompassModel.ts`, `SceneCompass.tsx` | Boussole d'orientation Unity (ADR-0035) : modèle pur axes X/Y/Z + vues alignées + cadrage ortho, overlay SVG haut-droite de la vue Scene (clic axe = vue alignée, centre = perspective/orthographique, glisser = orbiter, boutons clavier/aria) ; caméra ortho réelle dans Editor3D, Play/VR toujours perspective ; desktop/tablette édition uniquement, jamais téléphone spectateur |
-| `client/src/hierarchy.ts` | Hiérarchie Unity-like (ADR-0033) : réordonner/parenter/déparenter/grouper (Empty parent), transform monde préservé au reparentage, cible de dépôt du drag — logique pure partagée UI/clavier/WebMCP |
+| `client/src/hierarchy.ts` | Hiérarchie Unity-like (ADR-0033) : réordonner/parenter/déparenter/grouper (Empty parent), transform monde préservé au reparentage, cible de dépôt du drag, révélation de la sélection Scene -> Hierarchy (ADR-0049 : `ancestorIds`/`expandedWithAncestors`/`hierarchyScrollDelta`) — logique pure partagée UI/clavier/WebMCP |
 | `client/src/aiAgent.ts`, `AiPanel.tsx` | Agent IA intégré : LanguageModel Chrome d'abord, proxy Gemini ensuite |
 | `client/src/webmcp.ts` | Enregistrement WebMCP (`document.modelContext`) |
 | `client/src/layout.ts`, `LayoutSeparator.tsx`, `phoneMode.ts` | Docking/panneaux **locaux**, mode téléphone spectateur |
@@ -354,7 +354,7 @@ ci-dessus font foi.
     demi-tour Y : sous une racine d'instance -180°, bancs/pancartes/
     portails tombaient à l'opposé des interactions (diagnostic
     positions monde vallée : rose vs spawn, karaoké vs écran ProTV).
-    FBX/OBJ gardent leur miroir Z d'import Unity natif.
+    FBX/OBJ : miroir de l'axe coordonnée, ADR-0050 (invariant 32).
 
 29. **Aides d'aperçu bornées en monde + fonds UI** (ADR-0047) :
     étiquette de placeholder ≤ 3 m monde et compensation de taille
@@ -386,6 +386,39 @@ ci-dessus font foi.
     `boundsMonde`/`centreMonde`/`écartCentreNœud`
     (`meshWorldBounds`, `hierarchy.ts`) ; parité WebMCP
     `get_object.meshBoundsWorld` (compteur 71 inchangé).
+31. **Sélection Scene ↔ Hierarchy** (ADR-0049) : tout changement de
+    `selectedId` (clic Scene/VR — re-clic du même objet compris via
+    tick —, WebMCP/agent, création, reparentage distant en room de
+    l'objet sélectionné) révèle la ligne Hierarchy : tous les
+    parents dépliés (`ancestorIds`/`expandedWithAncestors`, jamais
+    de repli d'autre chose), scroll minimal du seul conteneur
+    `[data-hier-scroll]` (`hierarchyScrollDelta` : delta 0 si déjà
+    entièrement visible, jamais `scrollIntoView`), ligne bleue
+    Unity + ping bref si révélée, recherche masquant l'objet effacée
+    à la sélection, onglet/panneau masqué = révélation rejouée à son
+    retour. **Jamais de `focus()`** sur la ligne (Q/W/E/R restent à
+    la Scene). Réciproque Hierarchy -> Scene = gizmo + boîte cyan
+    via le sync `selectedId`. Sélection strictement locale, jamais
+    synchronisée en room, pas de multi-sélection ; téléphone
+    spectateur inchangé. Compteur 71 inchangé.
+
+32. **FBX/OBJ miroir coordonnée + Euler FBX** (ADR-0050) : le modèle
+    de la vallée est un **FBX** (converti depuis un glb), pas un
+    glTF. Conversion d'axes FBX = lignes [-CoordAxis, UpAxis,
+    FrontAxis] (Y-haut : miroir X diag(-1,1,1), haut/avant préservés
+    comme l'import Unity) ; OBJ miroir X aussi. Jamais miroir Z :
+    il diffère d'un demi-tour Y et, sous une racine d'instance à
+    180°, met tout le modèle à l'opposé des interactions (rose vs
+    spawn, karaoké vs ProTV, pancarte lue en miroir, UIs Canvas
+    « flottantes » alors qu'elles sont à leur place). Euler FBX au
+    RotationOrder du nœud composé axes appliqués dans l'ordre sur
+    le vecteur (XYZ : R = Rz·Ry·Rx, `quatFromEulerDegOrder`) :
+    Lcl Rotation banc (-90, 126.4509, 0) = Rx(-90) redresse puis
+    Ry oriente à plat (bounds monde Y 0.340..1.385) ; composé à
+    l'envers, banc incliné dans le sol (Y -0.35..2.07). Aperçu :
+    culling FrontSide comme Unity sauf matériau `doubleSided`,
+    plan texte TMP/Canvas FrontSide (jamais de texte en miroir par
+    l'arrière).
 
 ## Workflow de changement
 

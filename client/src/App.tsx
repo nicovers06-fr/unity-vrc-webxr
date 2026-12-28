@@ -36,7 +36,8 @@ import {
 import { RoomNetwork, type DataMessage, type PeerInfo } from "./network";
 import { applyProjectOps, diffProject } from "./projectSync";
 import {
-  createGroup, hierarchyDropTarget, meshWorldBounds, moveInHierarchy,
+  ancestorIds, createGroup, expandedWithAncestors, hierarchyDropTarget,
+  hierarchyScrollDelta, meshWorldBounds, moveInHierarchy,
   siblingIndex, siblingsOf, worldPosition,
   type HierarchyDrop,
 } from "./hierarchy";
@@ -430,8 +431,24 @@ export function App() {
   const menuHoverSwitch = useRef<{ name: string; at: number } | null>(null);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; id: string | null } | null>(null);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  const expandedRef = useRef(expanded);
+  expandedRef.current = expanded;
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [hierSearch, setHierSearch] = useState("");
+  const hierSearchRef = useRef(hierSearch);
+  hierSearchRef.current = hierSearch;
+  // Sélection Scene -> Hierarchy (ADR-0049) : tick incrémenté à chaque
+  // clic 3D (même objet déjà sélectionné = re-révélation), ligne mise
+  // en avant brièvement (ping) quand elle a dû être dépliée/scrollée.
+  const [sceneSelectTick, setSceneSelectTick] = useState(0);
+  const [hierPingId, setHierPingId] = useState<string | null>(null);
+  const revealedKeyRef = useRef("");
+  const revealedTickRef = useRef(0);
+  // Séquence de sélection : re-sélectionner le même objet après en
+  // avoir sélectionné un autre (Project, WebMCP…) doit re-révéler,
+  // même si ancêtres et tick Scene n'ont pas changé.
+  const lastRevealSelectedRef = useRef<string | null>(null);
+  const revealSeqRef = useRef(0);
   // Drag & drop Hierarchy (ADR-0033) : pointeur souris/tactile, seuil
   // 6 px, fantôme + indicateur d'insertion / cible « sur l'objet ».
   const [hierDrag, setHierDrag] = useState<{
@@ -1547,7 +1564,13 @@ export function App() {
     let editor: Editor3D;
     try {
       editor = new Editor3D(containerRef.current, {
-      onSelect: (id) => { if (!phoneRef.current) setSelectedId(id); },
+      onSelect: (id) => {
+        if (phoneRef.current) return;
+        setSelectedId(id);
+        // Clic Scene (ou gâchette VR) : révéler dans la Hierarchy même
+        // si l'objet était déjà la sélection (ADR-0049).
+        if (id) setSceneSelectTick((t) => t + 1);
+      },
       onTransform: (id, pos, rot, scale, commit) => {
         if (phoneRef.current) return; // spectateur téléphone : aucun transform local
         if (!commit && preDragRef.current === null) preDragRef.current = JSON.stringify(sceneRef.current);
@@ -1587,7 +1610,74 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Réciproque Hierarchy -> Scene : toute sélection (clic Hierarchy,
+  // Inspector, WebMCP/agent, création) passe par selectedId et ce sync
+  // pose gizmo + boîte de sélection cyan sur l'objet dans la Scene.
   useEffect(() => { editorRef.current?.sync(scene, selectedId); }, [scene, selectedId, tool, playState]);
+
+  // Sélection -> Hierarchy (ADR-0049), quelle que soit l'origine :
+  // clic Scene/VR (tick), WebMCP/agent, création, ou reparentage
+  // distant de l'objet sélectionné en room (ancestorKey change).
+  // Déplie tous les parents, scrolle la ligne dans la zone visible
+  // seulement si elle n'y est pas déjà (aucun saut), et la met en
+  // avant (ping) quand elle a dû être révélée. Jamais de focus()
+  // clavier : Q/W/E/R et les raccourcis restent à la Scene.
+  // Onglet Hierarchy non affiché/panneau fermé : la ligne est absente
+  // du DOM, la révélation attend le prochain changement de dock/panels
+  // (deps) sans marquer la clé comme traitée. Sélection strictement
+  // locale : rien n'est synchronisé aux autres créateurs.
+  const selectedAncestors = selectedId ? ancestorIds(scene, selectedId) : [];
+  const selectedAncestorKey = selectedAncestors.join("/");
+  useEffect(() => {
+    if (!selectedId) { lastRevealSelectedRef.current = null; return; }
+    if (isPhone) return;
+    if (lastRevealSelectedRef.current !== selectedId) {
+      lastRevealSelectedRef.current = selectedId;
+      revealSeqRef.current += 1;
+    }
+    const key = `${selectedId}|${selectedAncestorKey}|${sceneSelectTick}|${revealSeqRef.current}`;
+    if (revealedKeyRef.current === key) return;
+    const obj = sceneRef.current.objects.find((o) => o.id === selectedId);
+    if (!obj) return;
+    // Une recherche Hierarchy qui masque l'objet empêcherait la
+    // révélation : on l'efface (seulement au moment de la sélection,
+    // jamais pendant la frappe — hierSearch n'est pas une dep).
+    const search = hierSearchRef.current;
+    if (search && !obj.name.toLowerCase().includes(search.toLowerCase())) {
+      setHierSearch("");
+    }
+    const ancestors = selectedAncestorKey ? selectedAncestorKey.split("/") : [];
+    const neededExpand = ancestors.some((a) => !expandedRef.current.has(a));
+    if (neededExpand) {
+      setExpanded((prev) => expandedWithAncestors(prev, ancestors) as Set<string>);
+    }
+    const fromSceneClick = sceneSelectTick !== revealedTickRef.current;
+    let raf2 = 0;
+    const raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(() => {
+        const esc = typeof CSS !== "undefined" && CSS.escape
+          ? CSS.escape(selectedId) : selectedId;
+        const row = document.querySelector<HTMLElement>(`[data-hier-id="${esc}"]`);
+        const scroller = row?.closest<HTMLElement>("[data-hier-scroll]");
+        if (!row || !scroller) return; // Hierarchy masquée : réessai au retour
+        revealedKeyRef.current = key;
+        revealedTickRef.current = sceneSelectTick;
+        const rowRect = row.getBoundingClientRect();
+        const viewRect = scroller.getBoundingClientRect();
+        const delta = hierarchyScrollDelta(
+          rowRect.top, rowRect.bottom, viewRect.top, viewRect.bottom,
+        );
+        if (delta !== 0) scroller.scrollTop += delta;
+        if (fromSceneClick || neededExpand || delta !== 0) {
+          setHierPingId(selectedId);
+          window.setTimeout(() => {
+            setHierPingId((cur) => (cur === selectedId ? null : cur));
+          }, 950);
+        }
+      });
+    });
+    return () => { cancelAnimationFrame(raf1); cancelAnimationFrame(raf2); };
+  }, [selectedId, selectedAncestorKey, sceneSelectTick, dock, panels, isPhone]);
   useEffect(() => {
     editorRef.current?.setSpectator(isPhone);
     if (isPhone) {
@@ -5892,7 +5982,8 @@ export function App() {
         <div key={o.id}>
           <div
             data-hier-id={o.id}
-            className={`hier-row ${selectedId === o.id ? "selected" : ""} ${o.active ? "" : "inactive"}${hierDrag?.id === o.id ? " hier-dragging" : ""}${dropClass}`}
+            className={`hier-row ${selectedId === o.id ? "selected" : ""} ${o.active ? "" : "inactive"}${hierDrag?.id === o.id ? " hier-dragging" : ""}${hierPingId === o.id ? " hier-ping" : ""}${dropClass}`}
+            aria-pressed={selectedId === o.id}
             style={{ paddingLeft: 6 + depth * 14 }}
             title="Glisser : haut/bas d'une ligne = réordonner, sur un objet = le parenter, sur le nom de la scène = racine. Alt+↑/↓/←/→ au clavier."
             onClick={() => {

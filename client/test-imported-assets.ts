@@ -165,10 +165,12 @@ Connections:  {
   check("FBX ASCII : géométrie nommée, 2 triangles, UV+normales",
     model.geometries[0]?.name === "Chalet"
     && geo?.triangleCount === 2 && geo.uvs !== null && geo.normals !== null);
-  check("FBX ASCII : bounds en mètres (UnitScaleFactor 100), Z miroité",
-    geo?.boundsMax[0] === 6 && geo.boundsMin[2] === -4 && geo.boundsMax[1] === 3);
-  check("FBX ASCII : nœud Model relié à la géométrie, translation miroir Z",
-    model.nodes[0]?.geometryIndex === 0 && model.nodes[0]?.pos[2] === -3);
+  check("FBX ASCII : bounds en mètres (UnitScaleFactor 100), X miroité (ADR-0050)",
+    geo?.boundsMin[0] === -6 && geo.boundsMax[0] === 0
+    && geo.boundsMax[2] === 4 && geo.boundsMax[1] === 3);
+  check("FBX ASCII : nœud Model relié à la géométrie, translation miroir X",
+    model.nodes[0]?.geometryIndex === 0
+    && model.nodes[0]?.pos[0] === -1 && model.nodes[0]?.pos[2] === 3);
 }
 
 // ---- FBX binaire (tableau Vertices compressé zlib) ----
@@ -323,16 +325,16 @@ async function encodeFbxNode(node: FbxTestNode, at: number): Promise<Uint8Array>
   const inflated = await inflateFbxArrays(bytes);
   const model = parseFbx(inflated, "rocher.fbx");
   const geo = model.geometries[0]?.geometry;
-  check("FBX binaire zlib : géométrie décompressée, échelle cm->m",
+  check("FBX binaire zlib : géométrie décompressée, échelle cm->m, X miroité",
     model.geometries[0]?.name === "Rocher"
     && geo?.triangleCount === 1
-    && Math.abs((geo?.boundsMax[0] ?? 0) - 2) < 1e-6
+    && Math.abs((geo?.boundsMin[0] ?? 0) + 2) < 1e-6
     && Math.abs((geo?.boundsMax[1] ?? 0) - 3) < 1e-6,
     `bounds=${JSON.stringify(geo?.boundsMax)}`);
-  check("FBX binaire : nœud + translation convertie",
+  check("FBX binaire : nœud + translation convertie (miroir X)",
     model.nodes[0]?.geometryIndex === 0
-    && Math.abs((model.nodes[0]?.pos[0] ?? 0) - 1) < 1e-6
-    && Math.abs((model.nodes[0]?.pos[2] ?? 0) + 0.5) < 1e-6);
+    && Math.abs((model.nodes[0]?.pos[0] ?? 0) + 1) < 1e-6
+    && Math.abs((model.nodes[0]?.pos[2] ?? 0) - 0.5) < 1e-6);
 }
 
 // ---- Terrain Unity ----
@@ -454,16 +456,16 @@ Connections:  {
 `;
   const model = parseFbx(new TextEncoder().encode(fbx), "rocher.fbx");
   const node = model.nodes[0];
-  check("FBX PreRotation -90 X : pos (1,2,-3) m, rot Unity [90,0,0]",
-    Math.abs((node?.pos[0] ?? 0) - 1) < 1e-9
+  check("FBX PreRotation -90 X : pos (-1,2,3) m, rot Unity [-90,0,0] (miroir X)",
+    Math.abs((node?.pos[0] ?? 0) + 1) < 1e-9
     && Math.abs((node?.pos[1] ?? 0) - 2) < 1e-9
-    && Math.abs((node?.pos[2] ?? 0) + 3) < 1e-9
-    && Math.abs((node?.rotDeg[0] ?? 0) - 90) < 1e-6,
+    && Math.abs((node?.pos[2] ?? 0) - 3) < 1e-9
+    && Math.abs((node?.rotDeg[0] ?? 0) + 90) < 1e-6,
     JSON.stringify(node));
   const geo = model.geometries[node?.geometryIndex ?? 0]?.geometry;
-  check("FBX GeometricTranslation 100 cm cuite : bounds X décalées de +1 m",
-    Math.abs((geo?.boundsMin[0] ?? 0) - 1) < 1e-9
-    && Math.abs((geo?.boundsMax[0] ?? 0) - 3) < 1e-9,
+  check("FBX GeometricTranslation 100 cm cuite : bounds X décalées de -1 m (miroir X)",
+    Math.abs((geo?.boundsMin[0] ?? 0) + 3) < 1e-9
+    && Math.abs((geo?.boundsMax[0] ?? 0) + 1) < 1e-9,
     JSON.stringify(geo && [geo.boundsMin, geo.boundsMax]));
   check("FBX LayerElementMaterial : 2 groupes de sous-mesh",
     geo?.groups?.length === 2
@@ -515,10 +517,144 @@ Connections:  {
 `;
   const model = parseFbx(new TextEncoder().encode(fbx), "tour.fbx");
   const geo = model.geometries[0]?.geometry;
-  check("FBX Z-haut : hauteur Z 500 cm -> Y Unity 5 m",
+  check("FBX Z-haut : hauteur Z 500 cm -> Y Unity 5 m, X miroité",
     Math.abs((geo?.boundsMax[1] ?? 0) - 5) < 1e-9
-    && Math.abs((geo?.boundsMax[0] ?? 0) - 1) < 1e-9,
+    && Math.abs((geo?.boundsMin[0] ?? 0) + 1) < 1e-9,
     JSON.stringify(geo && [geo.boundsMin, geo.boundsMax]));
+}
+
+
+// ---- ADR-0050 : FBX vallée alpine, valeurs brutes réelles ----
+// Le modèle « Vallée (vallee.glb converti) » est un FBX (Blender,
+// axis_forward=-Z, axis_up=Y : GlobalSettings Up Y+, Front Z+,
+// Coord X+, UnitScaleFactor 100), instance racine rot Y 180° dans la
+// scène Unity. Valeurs Lcl brutes relevées dans le fichier réel :
+// banc (-90, 126.4509, 0), pancarte (0, -15.2407, 0), rose Rx-90.
+// Conversion Unity = miroir de l'axe coordonnée (X) + euler FBX
+// XYZ composé Rz·Ry·Rx : banc à plat (bounds monde Y 0,34..1,39,
+// avant : incliné, Y -0,35..2,07, dans le sol), rose sur le spawn
+// (-1.8, -10), écran karaoké sur le ProTV (-12.86, 2.36, 8.38),
+// portail 01 sur son centre, pancarte face au spawn (texte lisible
+// à l'endroit, avant : lue en miroir par l'arrière).
+{
+  const box = (hx: number, hy: number, hz: number) => {
+    const v: number[] = [];
+    for (const x of [-hx, hx]) for (const y of [-hy, hy]) for (const z of [-hz, hz]) v.push(x, y, z);
+    // 6 faces (quads, index négatif = fin de polygone FBX).
+    const f = [0, 1, 3, -3, 4, 6, 7, -6, 0, 4, 5, -2, 2, 3, 7, -7, 0, 2, 6, -5, 1, 5, 7, -4];
+    return { v: v.join(","), f: f.join(",") };
+  };
+  const bench = box(1, 0.4716, 0.4666);
+  const sign = box(1, 0.0977, 0.0031);
+  const plane = box(1, 1, 0.0032);
+  const model3d = (id: number, name: string, t: string, r: string, sc: string) => `
+  Model: ${id}, "Model::${name}", "Mesh" {
+    Properties70:  {
+      P: "Lcl Translation", "Lcl Translation", "", "A",${t}
+      P: "Lcl Rotation", "Lcl Rotation", "", "A",${r}
+      P: "Lcl Scaling", "Lcl Scaling", "", "A",${sc}
+    }
+  }`;
+  const geom = (id: number, name: string, b: { v: string; f: string }) => `
+  Geometry: ${id}, "Geometry::${name}", "Mesh" {
+    Vertices: *24 { a: ${b.v} }
+    PolygonVertexIndex: *24 { a: ${b.f} }
+  }`;
+  const fbx = `; FBX 7.4.0 project file
+GlobalSettings:  {
+  Properties70:  {
+    P: "UpAxis", "int", "Integer", "",1
+    P: "UpAxisSign", "int", "Integer", "",1
+    P: "FrontAxis", "int", "Integer", "",2
+    P: "FrontAxisSign", "int", "Integer", "",1
+    P: "CoordAxis", "int", "Integer", "",0
+    P: "CoordAxisSign", "int", "Integer", "",1
+    P: "UnitScaleFactor", "double", "Number", "",100
+  }
+}
+Objects:  {
+${geom(1001, "Banc", bench)}${geom(1002, "Pancarte", sign)}${geom(1003, "Rose", plane)}
+${model3d(2001, "Banc · entrée", "-6.2227,0.8627,13.2668", "-90,126.4509,0", "1.12,1.12,1.12")}
+${model3d(2002, "Mon Portfolio XR", "-0.4506,4.499,5.1129", "0,-15.2407,0", "1.66,1.66,1.66")}
+${model3d(2003, "Rose des vents incrustée", "-1.8,0.3575,10", "-90,0,0", "2.35,2.35,2.35")}
+${model3d(2004, "Karaoké · écran violet", "-12.8588,2.36,-8.38", "-90,0,0", "1.6538,1.6538,1.6538")}
+${model3d(2005, "Portail 01 · cadre ouvert", "-1.9546,4.5136,-24.21", "-90,60,0", "1.5336,1.5336,1.5336")}
+${model3d(2006, "Pancarte · Directions", "-2.7525,0,-0.5591", "-90,-27.502,0", "1,1,1")}
+${model3d(2007, "Karaoké  ↑", "1.6979,-5.282,1.7602", "90,0,0", "0.4846,0.4846,0.4846")}
+}
+Connections:  {
+  C: "OO",1001,2001
+  C: "OO",1002,2002
+  C: "OO",1003,2003
+  C: "OO",1003,2004
+  C: "OO",1001,2005
+  C: "OO",1002,2007
+  C: "OO",2007,2006
+  C: "OO",2001,0
+  C: "OO",2002,0
+  C: "OO",2003,0
+  C: "OO",2004,0
+  C: "OO",2005,0
+  C: "OO",2006,0
+}
+`;
+  const model = parseFbx(new TextEncoder().encode(fbx), "Vallee.fbx");
+  const byName = new Map(model.nodes.map((n) => [n.name, n]));
+  const root = localMatrixUnity([0, 0, 0], [0, 180, 0], [1, 1, 1]);
+  const worldMatrixOf = (name: string) => {
+    const chain: typeof model.nodes = [];
+    let cur = byName.get(name);
+    while (cur) { chain.unshift(cur); cur = model.nodes[cur.parentIndex]; }
+    let m = root;
+    for (const n of chain) m = multiplyMat4(m, localMatrixUnity(n.pos, n.rotDeg, n.scale));
+    return m;
+  };
+  const near = (a: Vec3Tuple, b: Vec3Tuple, eps = 1e-3) =>
+    a.every((v, i) => Math.abs(v - (b[i] ?? 0)) < eps);
+  const banc = byName.get("Banc · entrée");
+  check("FBX vallée ADR-0050 : banc local Unity pos (6.2227,.8627,13.2668) rot (-90,-126.4509,0)",
+    !!banc && near(banc.pos, [6.2227, 0.8627, 13.2668])
+    && near(banc.rotDeg, [-90, -126.4509, 0], 1e-3),
+    JSON.stringify(banc && [banc.pos, banc.rotDeg]));
+  // Bounds monde du banc : à plat sur le sol du parvis, pas incliné.
+  const bancGeo = model.geometries[banc?.geometryIndex ?? 0]?.geometry;
+  const bancM = worldMatrixOf("Banc · entrée");
+  let minY = Infinity, maxY = -Infinity;
+  if (bancGeo) {
+    const p = bancGeo.positions;
+    for (let i = 0; i + 2 < p.length; i += 3) {
+      const w = transformPoint(bancM, [p[i] ?? 0, p[i + 1] ?? 0, p[i + 2] ?? 0]);
+      minY = Math.min(minY, w[1]); maxY = Math.max(maxY, w[1]);
+    }
+  }
+  check("FBX vallée ADR-0050 : banc monde à plat, bounds Y 0,34..1,39 (pas dans le sol)",
+    Math.abs(minY - 0.34) < 0.01 && Math.abs(maxY - 1.385) < 0.01,
+    `boundsY=${minY.toFixed(3)}..${maxY.toFixed(3)}`);
+  check("FBX vallée ADR-0050 : rose sur le spawn, écran karaoké sur le ProTV, portail 01 sur son centre",
+    near(transformPoint(worldMatrixOf("Rose des vents incrustée"), [0, 0, 0]), [-1.8, 0.3575, -10])
+    && near(transformPoint(worldMatrixOf("Karaoké · écran violet"), [0, 0, 0]), [-12.8588, 2.36, 8.38])
+    && near(transformPoint(worldMatrixOf("Portail 01 · cadre ouvert"), [0, 0, 0]), [-1.9546, 4.5136, 24.21]));
+  // Pancarte : centre monde (-0.4506,4.499,-5.1129), face avant (+Z
+  // local) tournée vers le spawn (-1.8,-10) : texte lisible à
+  // l'endroit depuis le parvis, pas en miroir par l'arrière.
+  const signM = worldMatrixOf("Mon Portfolio XR");
+  const signCentre = transformPoint(signM, [0, 0, 0]);
+  const signFront = transformPoint(signM, [0, 0, 1])
+    .map((v, i) => v - (signCentre[i] ?? 0)) as Vec3Tuple;
+  const toSpawn: Vec3Tuple = [-1.8 - signCentre[0], 0, -10 - signCentre[2]];
+  const dot = (signFront[0] * toSpawn[0] + signFront[2] * toSpawn[2])
+    / (Math.hypot(signFront[0], signFront[2]) * Math.hypot(toSpawn[0], toSpawn[2]));
+  check("FBX vallée ADR-0050 : pancarte Mon Portfolio face au spawn (texte à l'endroit)",
+    near(signCentre, [-0.4506, 4.499, -5.1129]) && dot > 0.99,
+    `centre=${JSON.stringify(signCentre)} dot=${dot.toFixed(4)}`);
+  const directions = byName.get("Pancarte · Directions");
+  const karaokeUp = byName.get("Karaoké  ↑");
+  check("FBX vallée ADR-0050 : pancarte Directions parent Rx-90/yaw, enfant texte Rx+90",
+    !!directions && near(directions.pos, [2.7525, 0, -0.5591])
+    && near(directions.rotDeg, [-90, 27.502, 0], 1e-3)
+    && !!karaokeUp && near(karaokeUp.pos, [-1.6979, -5.282, 1.7602])
+    && near(karaokeUp.rotDeg, [90, 0, 0], 1e-3),
+    JSON.stringify([directions?.rotDeg, karaokeUp?.pos, karaokeUp?.rotDeg]));
 }
 
 // ---- OBJ + MTL : usemtl, groupes, map_Kd ----
@@ -545,6 +681,9 @@ Kd 0.1 0.1 0.9
 `;
   const model = parseObj(obj, "maison.obj", mtl);
   const geo = model.geometries[0]?.geometry;
+  check("OBJ miroir X (ADR-0050) : bounds X négatives, Z préservé",
+    geo?.boundsMin[0] === -1 && geo.boundsMax[0] === 0
+    && geo.boundsMax[2] === 1);
   check("OBJ usemtl : 2 groupes, matériaux + map_Kd",
     geo?.groups?.length === 2
     && model.materials?.length === 2
@@ -1004,5 +1143,5 @@ RenderTexture:
   }
 }
 
-console.log(failed ? "TEST ASSETS IMPORTÉS : ÉCHEC" : "TEST ASSETS IMPORTÉS : OK (OBJ+MTL, glTF/GLB matériaux + miroir X ADR-0046 + origine/révision ADR-0048, FBX PreRotation/pivot/géométrique/Z-haut/matériaux, TGA/PSD, terrain, mesh .asset, blendshapes/lignes/points/média embarqué + Texture2D .asset/RenderTexture ADR-0040)");
+console.log(failed ? "TEST ASSETS IMPORTÉS : ÉCHEC" : "TEST ASSETS IMPORTÉS : OK (OBJ+MTL, glTF/GLB matériaux + miroir X ADR-0046 + origine/révision ADR-0048, FBX miroir coordonnée + euler ordre ADR-0050 (fixture vallée réelle), PreRotation/pivot/géométrique/Z-haut/matériaux, TGA/PSD, terrain, mesh .asset, blendshapes/lignes/points/média embarqué + Texture2D .asset/RenderTexture ADR-0040)");
 process.exit(failed ? 1 : 0);

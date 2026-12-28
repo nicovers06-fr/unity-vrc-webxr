@@ -18,13 +18,19 @@
 //
 // Convention de coordonnées : ces formats sont droitiers ; Unity est
 // gaucher (Y haut, +Z vers l'avant). Comme l'import Unity, on convertit
-// dans le repère Unity : miroir Z pour OBJ/FBX Y-haut, miroir X pour
-// glTF/GLB (convention glTFast ≥ 4.x : l'avant glTF +Z reste l'avant
-// Unity +Z ; miroiter Z à la place tournait tout le modèle de 180°
-// autour de Y par rapport à Unity — bancs/pancartes de la vallée
-// alpine à l'opposé des interactions, ADR-0046), conversion d'axes
-// complète pour FBX (GlobalSettings Up/Front/CoordAxis, ex. Z-haut),
-// sens des triangles inversé quand la conversion miroite.
+// dans le repère Unity en miroirant l'axe « droite » et en gardant
+// haut et avant : miroir X pour OBJ/FBX Y-haut (conversion d'axes
+// FBX SDK d'Unity : Up et Front préservés, CoordAxis nié — miroiter
+// Z à la place tournait tout le modèle FBX de 180° autour de Y par
+// rapport à Unity : bancs/pancartes de la vallée alpine à l'opposé
+// des interactions, pancarte « Mon Portfolio » lue en miroir par
+// l'arrière, ADR-0050 ; le modèle de la vallée est un FBX converti
+// depuis un glb, pas un glTF, ce qui avait fait accuser glTFast à
+// tort en ADR-0046), miroir X aussi pour glTF/GLB (convention
+// glTFast ≥ 4.x : l'avant glTF +Z reste l'avant Unity +Z),
+// conversion d'axes complète pour FBX (GlobalSettings
+// Up/Front/CoordAxis, ex. Z-haut), sens des triangles inversé quand
+// la conversion miroite.
 // L'échelle FBX suit UnitScaleFactor (cm -> m), comme le ModelImporter
 // d'Unity avec « Use File Scale » ; projectZip applique ensuite les
 // réglages du .meta (globalScale / useFileScale) par-dessus.
@@ -615,9 +621,11 @@ export function parseObj(
     if (!trimmed || trimmed.startsWith("#")) continue;
     const parts = trimmed.split(/\s+/);
     const head = parts[0];
-    if (head === "v") verts.push(Number(parts[1]) || 0, Number(parts[2]) || 0, -(Number(parts[3]) || 0));
+    // OBJ droitier Y-haut -> Unity gaucher : miroir X, comme l'import
+    // Unity des modèles (haut et avant préservés, droite niée).
+    if (head === "v") verts.push(-(Number(parts[1]) || 0), Number(parts[2]) || 0, Number(parts[3]) || 0);
     else if (head === "vt") uvsRaw.push(Number(parts[1]) || 0, Number(parts[2]) || 0);
-    else if (head === "vn") normalsRaw.push(Number(parts[1]) || 0, Number(parts[2]) || 0, -(Number(parts[3]) || 0));
+    else if (head === "vn") normalsRaw.push(-(Number(parts[1]) || 0), Number(parts[2]) || 0, Number(parts[3]) || 0);
     else if (head === "usemtl") {
       const name = parts.slice(1).join(" ").trim();
       currentMaterial = name ? materialFor(name) : -1;
@@ -639,7 +647,7 @@ export function parseObj(
           vn ? resolve(vn, normalsRaw.length / 3) : -1,
         ]);
       }
-      // Triangulation en éventail, sens inversé (miroir Z).
+      // Triangulation en éventail, sens inversé (miroir X).
       for (let i = 1; i + 1 < corners.length; i++) {
         const a = corners[0], b = corners[i + 1], c = corners[i];
         if (a && b && c) {
@@ -1893,13 +1901,22 @@ export function parseFbx(bytes: Uint8Array, fileName = "model.fbx"): ImportedMod
   const warnings: string[] = [];
   // Échelle d'unité : UnitScaleFactor (cm par unité FBX) -> mètres.
   let unitScale = 0.01;
-  // Axes FBX -> Unity : lignes = droite, haut, -avant dans le repère
-  // FBX. Défaut Y-haut (Maya/Blender) : miroir Z, comme Unity. Z-haut
-  // (3ds Max) : (x, z, y) selon les signes, modèle redressé.
+  // Axes FBX -> Unity, conversion d'axes du FBX SDK telle qu'Unity
+  // l'applique : lignes = -droite (CoordAxis nié), haut (UpAxis),
+  // avant (FrontAxis), exprimés dans le repère FBX. Défaut Y-haut
+  // (Maya/Blender) : miroir X diag(-1, 1, 1) — haut et avant
+  // préservés, droite niée. L'ancien miroir Z (droite, haut,
+  // -avant) différait d'un demi-tour Y : sous la racine d'instance
+  // tournée de 180° de la vallée alpine, tout le modèle FBX
+  // tombait à l'opposé des interactions Unity (rose des vents
+  // (1.8, 10) au lieu du spawn (-1.8, -10), karaoké à l'opposé de
+  // l'écran ProTV, pancarte lue en miroir par l'arrière, ADR-0050).
+  // Z-haut (3ds Max/Blender) : (-x, z, -y) selon les signes, modèle
+  // redressé.
   let axisConvert: Mat4 = [
-    1, 0, 0, 0,
+    -1, 0, 0, 0,
     0, 1, 0, 0,
-    0, 0, -1, 0,
+    0, 0, 1, 0,
     0, 0, 0, 1,
   ];
   const globalSettings = fbxChild(root, "GlobalSettings");
@@ -1919,9 +1936,9 @@ export function parseFbx(bytes: Uint8Array, fileName = "model.fbx"): ImportedMod
     const front = axisVec("FrontAxis", "FrontAxisSign");
     if (right && up && front) {
       axisConvert = [
-        right[0], right[1], right[2], 0,
+        -right[0], -right[1], -right[2], 0,
         up[0], up[1], up[2], 0,
-        -front[0], -front[1], -front[2], 0,
+        front[0], front[1], front[2], 0,
         0, 0, 0, 1,
       ];
     }
@@ -2132,6 +2149,9 @@ export function parseFbx(bytes: Uint8Array, fileName = "model.fbx"): ImportedMod
     const name = rawName.split("\0")[0]?.replace(/^Model::/, "") || "Model";
     // Transform complet FBX (formule Autodesk) :
     // T · Roff · Rp · Rpre · R · Rpost⁻¹ · Rp⁻¹ · Soff · Sp · S · Sp⁻¹
+    // Chaque euler suit le RotationOrder du nœud (défaut XYZ :
+    // R = Rz · Ry · Rx, voir quatFromEulerDegOrder — composer dans
+    // l'ordre inverse inclinait bancs/portails/pancartes, ADR-0050).
     const t = vec3Prop(node, "Lcl Translation", [0, 0, 0]);
     const r = vec3Prop(node, "Lcl Rotation", [0, 0, 0]);
     const s = vec3Prop(node, "Lcl Scaling", [1, 1, 1]);

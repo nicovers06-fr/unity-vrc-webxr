@@ -1365,11 +1365,11 @@ ${instance(9001, G.bench, 0, rootMods(100000, 400000, G.bench, "Banc", [0, 0, 0]
   ]));
   const gauche = imported.scene.objects.find((o) => o.name === "PiedGauche");
   const droit = imported.scene.objects.find((o) => o.name === "PiedDroit");
-  check("ADR-0044 pièces homonymes : géométries distinctes (assetId + bounds)",
+  check("ADR-0044 pièces homonymes : géométries distinctes (assetId + bounds miroir X ADR-0050)",
     Boolean(gauche?.meshAsset?.assetId) && Boolean(droit?.meshAsset?.assetId)
     && gauche?.meshAsset?.assetId !== droit?.meshAsset?.assetId
-    && near(gauche?.meshAsset?.boundsMin[0] ?? NaN, 0)
-    && near(droit?.meshAsset?.boundsMin[0] ?? NaN, 5),
+    && near(gauche?.meshAsset?.boundsMin[0] ?? NaN, -1)
+    && near(droit?.meshAsset?.boundsMin[0] ?? NaN, -6),
     JSON.stringify({
       gauche: gauche?.meshAsset, droit: droit?.meshAsset,
     }));

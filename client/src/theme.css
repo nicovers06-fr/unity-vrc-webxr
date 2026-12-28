@@ -135,6 +135,18 @@ select.field { padding: 2px 4px; }
 .hier-row > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .hier-row:hover { background: #3a4049; }
 .hier-row.selected { background: var(--sel); color: #fff; }
+/* Mise en avant brève quand la sélection vient de la Scene (ou d'un
+   outil) et que la ligne a dû être dépliée/scrollée (ADR-0049) :
+   pulse orange -> bleu de sélection, sans déplacer le focus clavier. */
+.hier-row.hier-ping { animation: hier-ping .95s ease-out; }
+@keyframes hier-ping {
+  0% { background: #b35c14; box-shadow: inset 0 0 0 2px var(--accent); }
+  60% { background: #7a4a1e; box-shadow: inset 0 0 0 2px var(--accent); }
+  100% { background: var(--sel); box-shadow: inset 0 0 0 0 transparent; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .hier-row.hier-ping { animation: none; box-shadow: inset 0 0 0 2px var(--accent); }
+}
 .hier-row.inactive { color: #767e8a; }
 /* Drag & drop Hierarchy (ADR-0033) : poignée tactile (touch-action
    none, le corps de la ligne garde le scroll vertical), ligne
