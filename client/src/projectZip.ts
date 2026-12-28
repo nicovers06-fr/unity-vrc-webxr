@@ -64,6 +64,7 @@ import {
 } from "./importedAssetStore";
 import type { ScriptAsset } from "./udon";
 import { DEFAULT_GROUND_TEXTURE_FILE, DEFAULT_GROUND_TEXTURE_ID } from "./groundTexture";
+import { APP_VERSION, IMPORTER_VERSION } from "./importMeta";
 import {
   BUILTIN_SHADER_GUID, normalizeMaterial, shaderByBuiltinFileId, shaderByName,
   type CustomShaderAsset, type MaterialSettings, type MaterialSlotSettings,
@@ -3261,8 +3262,21 @@ async function importProjectZipInner(
     message: "Projet lu, préparation du résumé…",
     doneBytes: totalBytes, totalBytes, doneFiles, totalFiles,
   });
+  // Tampon d'import (ADR-0045) : version d'importeur + zip/scène
+  // d'origine, sur la scène elle-même (solo/room/export). Quand
+  // l'importeur avancera, l'ouverture de ce projet proposera le
+  // réimport au lieu de laisser croire que « ça a rien changé ».
+  scene = {
+    ...scene,
+    importMeta: {
+      importerVersion: IMPORTER_VERSION,
+      fileName: opts.fileName ?? "",
+      scenePath: chosen.path,
+      importedAt: Date.now(),
+    },
+  };
   const attachedScriptCount = scene.objects.filter((o) => o.scriptId).length;
-  const summary = `Projet « ${projectName} » : scène ${chosen.path}, ${scene.objects.length} GameObjects, `
+  const summary = `Projet « ${projectName} » (éditeur v${APP_VERSION}, importeur zip v${IMPORTER_VERSION}) : scène ${chosen.path}, ${scene.objects.length} GameObjects, `
     + `${importStats.prefabsExpanded} instance(s) de prefab dépliée(s)`
     + `${importStats.prefabsUnresolved ? ` (${importStats.prefabsUnresolved} en placeholder)` : ""}, `
     + `${importStats.meshesResolved} mesh(es) chargé(s)`

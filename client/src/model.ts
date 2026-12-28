@@ -27,6 +27,10 @@ import {
 import {
   decodeUnityYamlScalar, encodeUnityYamlScalar,
 } from "./unityYaml";
+import {
+  normalizeSceneImportMeta, type SceneImportMeta,
+} from "./importMeta";
+export type { SceneImportMeta } from "./importMeta";
 import type {
   TextHorizontalAlignment, TextOverflowMode, TextVerticalAlignment,
 } from "./textLayout";
@@ -894,6 +898,13 @@ export interface SceneData {
   // l'Inspector, exportés même si aucun objet ne les utilise encore.
   // Optionnel : les anciens projets/rooms n'en ont pas (défaut []).
   customShaders?: CustomShaderAsset[];
+  // Tampon d'import zip (ADR-0045) : version d'importeur + fichier/
+  // scène d'origine, posé par projectZip.ts à chaque import. Voyage
+  // avec la scène (solo IndexedDB, room, export round-trip) pour
+  // proposer un réimport quand l'importeur avance : rouvrir un projet
+  // déjà importé ne réapplique jamais les correctifs d'import.
+  // Absent = projet créé dans l'éditeur ou importé avant ADR-0045.
+  importMeta?: SceneImportMeta;
 }
 
 // ---------- VRCWorld = Scene Descriptor + spawn ----------
@@ -2392,7 +2403,7 @@ au mieux depuis les fichiers Unity.
 export function parseSceneJson(text: string): SceneData {
   const raw: unknown = JSON.parse(text);
   if (!raw || typeof raw !== "object") throw new Error("JSON de scène invalide.");
-  const obj = raw as { name?: unknown; objects?: unknown; scripts?: unknown; customShaders?: unknown };
+  const obj = raw as { name?: unknown; objects?: unknown; scripts?: unknown; customShaders?: unknown; importMeta?: unknown };
   if (!Array.isArray(obj.objects)) throw new Error("JSON de scène invalide : champ objects manquant.");
   const objects = (obj.objects as GameObjectData[]).map((o) => {
     const kind = ALL_KINDS.includes(o.kind as Kind) ? (o.kind as Kind) : "empty";
@@ -2459,6 +2470,10 @@ export function parseSceneJson(text: string): SceneData {
     // Champ optionnel : absent quand vide (round-trip exact des
     // anciens projets, aucun tableau vide matérialisé).
     ...(customShaders.length ? { customShaders } : {}),
+    // Tampon d'import (ADR-0045) relu défensivement, absent si
+    // illisible ou projet non importé.
+    ...(normalizeSceneImportMeta(obj.importMeta)
+      ? { importMeta: normalizeSceneImportMeta(obj.importMeta) } : {}),
   };
 }
 

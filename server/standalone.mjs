@@ -526,6 +526,20 @@ const actions = {
 function frontBuilt() {
   return fs.existsSync(path.join(DIST_DIR, 'index.html'));
 }
+// Bundle front réellement servi (ADR-0045) : asset JS référencé par
+// index.html + version du service worker généré, exposés dans /health
+// pour vérifier en production quel build tourne, sans deviner.
+function frontBundleInfo() {
+  try {
+    const indexHtml = fs.readFileSync(path.join(DIST_DIR, 'index.html'), 'utf8');
+    const bundle = /\.\/assets\/([^"]+\.js)"/.exec(indexHtml)?.[1] ?? null;
+    const sw = buildServiceWorker(DIST_DIR);
+    const swVersion = sw ? /const SW_VERSION = "([^"]+)"/.exec(sw)?.[1] ?? null : null;
+    return { bundle, swVersion };
+  } catch {
+    return { bundle: null, swVersion: null };
+  }
+}
 function tryBuildFront() {
   if (frontBuilt()) return true;
   if (!fs.existsSync(path.join(rootDir, 'node_modules'))) return false;
@@ -613,6 +627,7 @@ const server = http.createServer((req, res) => {
     res.writeHead(200, { 'content-type': 'application/json' });
     return res.end(JSON.stringify({
       ok: true, service: 'unity-vrc-webxr-standalone', front: frontBuilt(),
+      frontBundle: frontBundleInfo(),
       database: dbStatus, ...(dbStatus === 'ok' ? {} : { databaseError: dbError }),
       docs: docsAvailable(DOCS_DIR),
       agents: {

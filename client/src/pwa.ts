@@ -431,19 +431,29 @@ export function usePwa(opts: {
           log(`Service worker PWA non enregistré (démarrage hors-ligne indisponible, éditeur inchangé) : ${err instanceof Error ? err.message : String(err)}`, "warning");
         }
       });
+    // Vérification forcée et fréquente (ADR-0045, « ça a rien
+    // changé ») : au démarrage (ci-dessus), au retour au premier plan,
+    // au retour en ligne, au focus fenêtre, puis toutes les 5 minutes.
+    // sw.js est servi en no-cache : registration.update() voit donc
+    // tout nouveau déploiement sans attendre le cycle navigateur.
     const periodic = window.setInterval(() => {
       void registrationRef.current?.update().catch(() => undefined);
-    }, 60 * 60_000);
+    }, 5 * 60_000);
+    const checkNow = () => {
+      void registrationRef.current?.update().catch(() => undefined);
+    };
     const onVisible = () => {
-      if (document.visibilityState === "visible") {
-        void registrationRef.current?.update().catch(() => undefined);
-      }
+      if (document.visibilityState === "visible") checkNow();
     };
     document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("focus", checkNow);
+    window.addEventListener("online", checkNow);
     return () => {
       cancelled = true;
       window.clearInterval(periodic);
       document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("focus", checkNow);
+      window.removeEventListener("online", checkNow);
       navigator.serviceWorker.removeEventListener("controllerchange", onControllerChange);
     };
   }, [standalone, log]);
@@ -461,15 +471,27 @@ export function usePwa(opts: {
   }, []);
 
   const applyUpdate = useCallback(() => {
-    const waiting = registrationRef.current?.waiting;
-    if (!waiting) {
-      window.location.reload();
-      return;
-    }
-    applyingUpdateRef.current = true;
-    waiting.postMessage({ type: "SKIP_WAITING" });
-    // Filet : si controllerchange ne vient pas (SW déjà actif), recharge.
-    window.setTimeout(() => window.location.reload(), 1500);
+    // Bandeau « Nouvelle version, recharger » (ADR-0045) : purge de
+    // TOUS les caches de l'origine avant activation/rechargement, pour
+    // qu'aucun ancien bundle ne survive dans un cache orphelin. Le
+    // nouveau service worker reprécachera l'interface à l'activation.
+    void (async () => {
+      try {
+        if ("caches" in window) {
+          const keys = await window.caches.keys();
+          await Promise.all(keys.map((key) => window.caches.delete(key)));
+        }
+      } catch { /* purge refusée : l'activation purge aussi les anciennes versions */ }
+      const waiting = registrationRef.current?.waiting;
+      if (!waiting) {
+        window.location.reload();
+        return;
+      }
+      applyingUpdateRef.current = true;
+      waiting.postMessage({ type: "SKIP_WAITING" });
+      // Filet : si controllerchange ne vient pas (SW déjà actif), recharge.
+      window.setTimeout(() => window.location.reload(), 1500);
+    })();
   }, []);
 
   const checkForUpdate = useCallback(async (): Promise<boolean> => {

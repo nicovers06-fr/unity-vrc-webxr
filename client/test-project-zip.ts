@@ -113,8 +113,12 @@ async function makeZip(files: { path: string; content: string | Uint8Array }[], 
   const bytes = new Uint8Array(await zipFiles(files).arrayBuffer());
   const imported = await importProjectZip(bytes, { fileName: "MaMap-VRChat.zip" });
   check("round-trip : exact", imported.exactRoundTrip);
-  check("round-trip : scène identique (objets, scripts attachés)",
-    JSON.stringify(imported.scene) === JSON.stringify(scene));
+  check("round-trip : scène identique (objets, scripts attachés, hors tampon d'import ADR-0045)",
+    JSON.stringify({ ...imported.scene, importMeta: undefined }) === JSON.stringify(scene));
+  check("round-trip : tampon d'importeur posé (version + fichier + scène)",
+    (imported.scene.importMeta?.importerVersion ?? 0) >= 45
+    && imported.scene.importMeta?.fileName === "MaMap-VRChat.zip"
+    && Boolean(imported.scene.importMeta?.scenePath));
   check("round-trip : Blueprint ID et prefabs identiques",
     imported.blueprintId === blueprintId
     && JSON.stringify(imported.prefabs) === JSON.stringify(prefabs));

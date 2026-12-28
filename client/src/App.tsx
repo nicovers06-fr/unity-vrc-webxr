@@ -100,6 +100,14 @@ import {
   shouldShowCustomTitlebar, shouldShowFrameCustomHint, titlebarInsets, usePwa,
   writeFrameCustomHintDismissed,
 } from "./pwa";
+import {
+  APP_VERSION, APP_VERSION_LABEL, IMPORTER_VERSION, outdatedImportMessage,
+  readOutdatedImportDismissed, sceneImportStatus, writeOutdatedImportDismissed,
+} from "./importMeta";
+import {
+  loadStoredSourceZip, loadStoredSourceZipMeta, saveStoredSourceZip,
+  storedZipMatchesProject, type StoredSourceZipMeta,
+} from "./sourceZipStore";
 
 /** Taille lisible (o/Kio/Mio/Gio) pour la progression des gros imports. */
 function formatBytes(bytes: number): string {
@@ -537,6 +545,20 @@ export function App() {
   } | null>(null);
   const [importingProject, setImportingProject] = useState(false);
   const [importProjectError, setImportProjectError] = useState("");
+  // Réimport après amélioration de l'importeur (ADR-0045) : zip source
+  // du dernier import conservé en IndexedDB (métadonnées seules ici, le
+  // Blob n'est relu qu'au clic), fermeture du bandeau mémorisée par
+  // projet + version d'importeur.
+  const [storedSourceZip, setStoredSourceZip] = useState<StoredSourceZipMeta | null>(null);
+  const [reimportDismissedFor, setReimportDismissedFor] = useState("");
+  const [reimportingStoredZip, setReimportingStoredZip] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    void loadStoredSourceZipMeta()
+      .then((meta) => { if (!cancelled) setStoredSourceZip(meta); })
+      .catch(() => undefined);
+    return () => { cancelled = true; };
+  }, []);
   // Dropzone géante de la vue Scene : overlay pendant un drag de
   // fichier externe (compteur dragenter/dragleave, les enfants de la
   // vue émettent aussi ces événements).
@@ -1560,7 +1582,7 @@ export function App() {
     editorRef.current = editor;
     const ro = new ResizeObserver(() => editor.resize());
     ro.observe(containerRef.current);
-    log("Éditeur prêt. Scène chargée : " + sceneRef.current.name + " (" + sceneRef.current.objects.length + " GameObjects).");
+    log(`${APP_VERSION_LABEL}. Éditeur prêt. Scène chargée : ` + sceneRef.current.name + " (" + sceneRef.current.objects.length + " GameObjects).");
     return () => { ro.disconnect(); editor.dispose(); editorRef.current = null; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -2836,8 +2858,27 @@ export function App() {
   const applyImportedProject = useCallback(async (
     result: ImportedProject,
     fileName: string,
+    source?: Blob,
   ): Promise<ImportedProject> => {
     const code = roomCodeRef.current;
+    // Zip source conservé localement (ADR-0045) : réimport en un clic
+    // quand l'importeur avancera. Échec (quota…) non bloquant, dit en
+    // Console avec le détail brut ; le bandeau demandera alors le
+    // fichier à la main.
+    let sourceZipNote = "";
+    if (source) {
+      try {
+        const meta = await saveStoredSourceZip(source, {
+          fileName, scenePath: result.scenePath,
+          projectName: result.projectName, importerVersion: IMPORTER_VERSION,
+        });
+        setStoredSourceZip(meta);
+        sourceZipNote = ` Zip source « ${fileName} » (${formatBytes(source.size)}) conservé dans ce navigateur : si l'importeur s'améliore, le bandeau proposera le réimport en un clic.`;
+      } catch (err) {
+        sourceZipNote = ` Zip source non conservé dans ce navigateur (${err instanceof Error ? err.message : String(err)}) : pour profiter d'un futur importeur amélioré, il faudra redéposer le zip à la main.`;
+        log(sourceZipNote.trim(), "warning");
+      }
+    }
     // Géométries/textures/sources importées -> IndexedDB de ce navigateur
     // (ADR-0038) : rouvrir sans le zip, réexport fidèle. Un échec de
     // stockage ne bloque pas l'ouverture (placeholders bounds affichés).
@@ -2864,11 +2905,11 @@ export function App() {
       logRoom:
         `Projet « ${result.projectName} » ouvert depuis ${fileName} dans la room ${code} : ${result.summary} `
         + `Seul le projet de cette room est remplacé, diffusé aux autres créateurs et sauvegardé côté serveur. `
-        + `Ton enregistrement solo local${soloProjectRef.current ? ` « ${soloProjectRef.current.scene.name} »` : ""} n'a pas été touché et sera restauré à la sortie.${warningsText}`,
+        + `Ton enregistrement solo local${soloProjectRef.current ? ` « ${soloProjectRef.current.scene.name} »` : ""} n'a pas été touché et sera restauré à la sortie.${sourceZipNote}${warningsText}`,
       noticeSolo: `Projet ouvert et enregistré localement : ${result.projectName}`,
       logSolo:
         `Projet « ${result.projectName} » ouvert depuis ${fileName} et enregistré comme projet solo local dans ce navigateur (${SOLO_LOCAL_STORAGE_LABEL}) : ${result.summary} `
-        + `Aucun envoi au serveur, aucune room touchée.${warningsText}`,
+        + `Aucun envoi au serveur, aucune room touchée.${sourceZipNote}${warningsText}`,
     });
     return result;
   }, [replaceProjectInContext]);
@@ -2928,7 +2969,7 @@ export function App() {
           totalFiles: progress.totalFiles,
         }),
       });
-      return await applyImportedProject(result, fileName);
+      return await applyImportedProject(result, fileName, source);
     } finally {
       endMapLoad(token);
     }
@@ -2939,7 +2980,7 @@ export function App() {
     setImportingProject(true);
     setImportProjectError("");
     try {
-      await applyImportedProject(pendingImport.result, pendingImport.fileName);
+      await applyImportedProject(pendingImport.result, pendingImport.fileName, pendingImport.source);
       setPendingImport(null);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -2949,6 +2990,48 @@ export function App() {
       setImportingProject(false);
     }
   }, [pendingImport, importingProject, applyImportedProject, log]);
+
+  // Réimport en un clic depuis le zip source conservé (ADR-0045,
+  // bandeau « l'import a été amélioré » + outil WebMCP
+  // import_project_zip reimportStored) : même importeur courant, même
+  // scène choisie à l'origine, remplace le projet du contexte courant
+  // (solo local ou room) comme une confirmation d'import. Téléphone
+  // spectateur : refusé comme toute édition.
+  const reimportStoredZip = useCallback(async (): Promise<ImportedProject> => {
+    if (phoneRef.current) throw new Error(PHONE_SPECTATOR_MESSAGE);
+    const stored = await loadStoredSourceZip();
+    if (!stored) {
+      throw new Error("Aucun zip source conservé dans ce navigateur : réimporte ton zip à la main (File > Open Project…, Ctrl+O, ou glisser-déposer sur la vue Scene).");
+    }
+    setReimportingStoredZip(true);
+    const token = beginMapLoad(`Réimport de « ${stored.meta.fileName} »`, {
+      fileSize: stored.blob.size,
+      phase: "lecture",
+      message: `Réimport avec l'importeur v${IMPORTER_VERSION}…`,
+      note: "Le projet courant sera remplacé par le résultat du nouvel importeur.",
+    });
+    try {
+      const result = await importProjectZip(stored.blob, {
+        fileName: stored.meta.fileName,
+        scenePath: stored.meta.scenePath || undefined,
+        onProgress: (progress) => updateMapLoad(token, {
+          phase: progress.phase === "repertoire" ? "lecture" : progress.phase,
+          message: progress.message,
+          file: progress.file,
+          doneBytes: progress.doneBytes,
+          totalBytes: progress.totalBytes,
+          doneFiles: progress.doneFiles,
+          totalFiles: progress.totalFiles,
+        }),
+      });
+      const applied = await applyImportedProject(result, stored.meta.fileName, stored.blob);
+      log(`Réimport terminé avec l'importeur v${IMPORTER_VERSION} : ${result.summary}`);
+      return applied;
+    } finally {
+      endMapLoad(token);
+      setReimportingStoredZip(false);
+    }
+  }, [applyImportedProject, beginMapLoad, updateMapLoad, endMapLoad, log]);
 
   // Choix d'une autre scène du même zip : réimport depuis le même
   // File/Blob, relu par tranches, toujours sans toucher au projet courant.
@@ -3377,6 +3460,23 @@ export function App() {
     }
   }, [standalone, roomCode, scene.name, isOwner, applyVsCodeSession]);
 
+  // Projet importé par un importeur plus ancien (ADR-0045) : log
+  // Console une fois par projet/version, en plus du bandeau — rouvrir
+  // le projet ne réapplique pas les correctifs d'import, seul le
+  // réimport du zip le fait.
+  const outdatedImportLogRef = useRef("");
+  useEffect(() => {
+    const status = sceneImportStatus(scene);
+    if (status.kind !== "outdated") return;
+    const key = `${scene.name}:${status.importerVersion}:${IMPORTER_VERSION}`;
+    if (outdatedImportLogRef.current === key) return;
+    outdatedImportLogRef.current = key;
+    const hasStored = storedZipMatchesProject(storedSourceZip, {
+      name: scene.name, importFileName: scene.importMeta?.fileName,
+    });
+    log(outdatedImportMessage(scene.name, status, hasStored), "warning");
+  }, [scene, storedSourceZip, log]);
+
   // ---- PWA installable + frame custom (pwa.ts, ADR-0026) ----
   // Installation et service worker : production auto-hébergée
   // (standalone) uniquement. Dans l'espace Muse hébergé, le menu Help
@@ -3520,6 +3620,7 @@ export function App() {
     createObject, deleteObject, duplicateObject, updateObject, mutate, setScene,
     moveObjectInHierarchy, groupObjects,
     setSelectedId, undo, redo, saveLocal, buildVRChat, importSceneText, importProjectZipBase64,
+    reimportStoredZip, storedSourceZip,
     togglePlay, togglePause, stepOnce, setTool, setSnapOn, setSnapInc,
     triggerInteract,
     playInteractables: () => [...(simRef.current?.interactables().values() ?? [])],
@@ -3741,6 +3842,23 @@ export function App() {
           resizeAppliedCount: a.editor()?.resizeAppliedCount ?? 0,
         },
         isOwner: a.isOwner, standalone: a.standalone,
+        // Versions visibles (ADR-0045) : éditeur + importeur zip, et
+        // état d'import du projet courant (tampon, réimport proposé,
+        // zip source conservé pour réimport en un clic).
+        appVersion: APP_VERSION, importerVersion: IMPORTER_VERSION,
+        import: (() => {
+          const status = sceneImportStatus(a.scene);
+          return {
+            status: status.kind,
+            projectImporterVersion: status.kind === "outdated" ? status.importerVersion : status.kind === "current" ? status.meta.importerVersion : null,
+            meta: a.scene.importMeta ?? null,
+            reimportProposed: status.kind === "outdated",
+            storedSourceZip: a.storedSourceZip,
+            storedZipMatchesProject: storedZipMatchesProject(a.storedSourceZip, {
+              name: a.scene.name, importFileName: a.scene.importMeta?.fileName,
+            }),
+          };
+        })(),
         undoDepth: a.undoDepth, redoDepth: a.redoDepth,
         prefabCount: a.prefabs.length,
         sdkPrefabCount: SDK_PREFABS.length,
@@ -4660,20 +4778,24 @@ export function App() {
       },
       {
         name: "import_project_zip",
-        description: "Ouvre un projet VRChat/Unity depuis un zip en base64 (File > Open Project…) et l'importe comme projet courant du contexte solo ou room : décompression côté client en flux, sans aucune limite de poids imposée (seuls les fichiers reconnus sont extraits, les assets binaires ne sont jamais chargés, progression affichée), Assets/Scenes/*.unity YAML (scenePath pour choisir si plusieurs scènes, sinon la première en le signalant), scripts .cs Udon#/*.ts retrouvés attachés, matériaux, prefabs, ProjectSettings (nom, Blueprint ID). Notre propre export zip se rouvre en round-trip exact (scène, scripts attachés, Blueprint ID, prefabs). En room, seul le projet de la room est remplacé, diffusé aux autres créateurs et sauvegardé dans la room ; le solo mis de côté n'est pas touché. Zip invalide/sans scène/.unity binaire : refus en français, projet courant intact. DESTRUCTIF pour le projet du contexte courant.",
+        description: "Ouvre un projet VRChat/Unity depuis un zip en base64 (File > Open Project…) et l'importe comme projet courant du contexte solo ou room : décompression côté client en flux, sans aucune limite de poids imposée (seuls les fichiers reconnus sont extraits, les assets binaires ne sont jamais chargés, progression affichée), Assets/Scenes/*.unity YAML (scenePath pour choisir si plusieurs scènes, sinon la première en le signalant), scripts .cs Udon#/*.ts retrouvés attachés, matériaux, prefabs, ProjectSettings (nom, Blueprint ID). Notre propre export zip se rouvre en round-trip exact (scène, scripts attachés, Blueprint ID, prefabs). En room, seul le projet de la room est remplacé, diffusé aux autres créateurs et sauvegardé dans la room ; le solo mis de côté n'est pas touché. Zip invalide/sans scène/.unity binaire : refus en français, projet courant intact. Chaque import est estampillé avec la version d'importeur (get_editor_state.import) et le zip source est conservé localement quand possible : reimportStored=true (sans zipBase64) réimporte ce zip conservé avec l'importeur courant, comme le bouton du bandeau « l'import a été amélioré » — rouvrir un projet déjà importé ne réapplique jamais les correctifs d'import. DESTRUCTIF pour le projet du contexte courant.",
         inputSchema: schema({
           zipBase64: { type: "string", description: "Contenu du fichier .zip encodé en base64." },
           fileName: { type: "string", description: "Nom du fichier zip d'origine (défaut projet.zip, sert aux messages)." },
           scenePath: { type: "string", description: "Chemin de la scène à ouvrir dans le zip (ex. Assets/Scenes/Main.unity) si plusieurs scènes ; omis = première scène, signalée dans warnings." },
-        }, ["zipBase64"]),
+          reimportStored: { type: "boolean", description: "true = réimporter le zip source conservé localement avec l'importeur courant (bandeau de réimport), sans zipBase64." },
+        }),
         annotations: { consequential: true },
         execute: async (args) => {
-          const zipBase64 = reqString(args, "zipBase64");
+          const reimportStored = asBool(args, "reimportStored") === true;
+          const zipBase64 = reimportStored ? "" : reqString(args, "zipBase64");
           const fileName = asString(args, "fileName")?.trim() || "projet.zip";
           const scenePath = asString(args, "scenePath")?.trim() || undefined;
           let result: ImportedProject;
           try {
-            result = await A().importProjectZipBase64(zipBase64, fileName, scenePath);
+            result = reimportStored
+              ? await A().reimportStoredZip()
+              : await A().importProjectZipBase64(zipBase64, fileName, scenePath);
           } catch (err) {
             const detail = err instanceof ProjectZipError && err.detail ? ` Détail brut : ${err.detail}` : "";
             fail(`Ouverture de projet refusée : ${err instanceof Error ? err.message : String(err)}${detail}`);
@@ -4689,6 +4811,8 @@ export function App() {
             prefabCount: result.prefabs.length,
             blueprintId: result.blueprintId,
             exactRoundTrip: result.exactRoundTrip,
+            importerVersion: IMPORTER_VERSION,
+            importMeta: result.scene.importMeta ?? null,
             warnings: result.warnings,
             summary: result.summary,
             context: A().roomCode ? "room" : "solo",
@@ -5322,7 +5446,7 @@ export function App() {
       },
       {
         name: "application_pwa",
-        description: "PWA installable et frame custom, comme le menu Help : action=status (défaut) renvoie l'état (installée, displayMode, overlaySupported/overlayVisible, frameCustom = active | available | unsupported | browser, installation proposable en un clic, mise à jour en attente, service worker enregistré) — frameCustom=available signifie app installée mais frame système pas encore cachée (overlay pas activé) : pas de custom topbar tant qu'on ne cache pas la frame, le message donne l'étape chevron ▾ > « Masquer la barre de titre » (Chromium ouvre la fenêtre installée avec la barre de titre normale tant que l'utilisateur n'a pas fait ce choix, ensuite mémorisé par app) ; frameCustom=active = frame cachée, custom topbar affichée ; action=frame_hint réaffiche le bandeau d'aide d'activation dans l'éditeur (même fonction que Help > Frame custom…) et renvoie l'aide ; action=frame_preview bascule l'aperçu explicite de la vraie barre de titre custom en haut de la fenêtre en onglet navigateur (zone boutons système simulée, étiqueté Aperçu, même fonction que Help > Aperçu de la frame custom ; dans l'app installée sans frame cachée, explique l'étape chevron sans afficher de topbar) ; action=install déclenche l'invite d'installation du navigateur quand elle est disponible (production auto-hébergée uniquement — dans l'espace Muse hébergé, explique d'installer depuis la production et l'ouvre ; déjà installée ou navigateur sans invite : message clair, aucun faux succès) ; action=check_update vérifie une nouvelle version du service worker ; action=apply_update active la version en attente et recharge la page (consequential : à n'appeler qu'avec l'accord de l'utilisateur, comme le bandeau de mise à jour).",
+        description: "PWA installable et frame custom, comme le menu Help : action=status (défaut) renvoie l'état (installée, displayMode, overlaySupported/overlayVisible, frameCustom = active | available | unsupported | browser, installation proposable en un clic, mise à jour en attente, service worker enregistré) — frameCustom=available signifie app installée mais frame système pas encore cachée (overlay pas activé) : pas de custom topbar tant qu'on ne cache pas la frame, le message donne l'étape chevron ▾ > « Masquer la barre de titre » (Chromium ouvre la fenêtre installée avec la barre de titre normale tant que l'utilisateur n'a pas fait ce choix, ensuite mémorisé par app) ; frameCustom=active = frame cachée, custom topbar affichée ; action=frame_hint réaffiche le bandeau d'aide d'activation dans l'éditeur (même fonction que Help > Frame custom…) et renvoie l'aide ; action=frame_preview bascule l'aperçu explicite de la vraie barre de titre custom en haut de la fenêtre en onglet navigateur (zone boutons système simulée, étiqueté Aperçu, même fonction que Help > Aperçu de la frame custom ; dans l'app installée sans frame cachée, explique l'étape chevron sans afficher de topbar) ; action=install déclenche l'invite d'installation du navigateur quand elle est disponible (production auto-hébergée uniquement — dans l'espace Muse hébergé, explique d'installer depuis la production et l'ouvre ; déjà installée ou navigateur sans invite : message clair, aucun faux succès) ; action=check_update vérifie une nouvelle version du service worker ; action=apply_update purge tous les caches, active la version en attente et recharge la page (consequential : à n'appeler qu'avec l'accord de l'utilisateur, comme le bandeau de mise à jour).",
         inputSchema: schema({
           action: { type: "string", enum: ["status", "frame_hint", "frame_preview", "install", "check_update", "apply_update"], description: "Action PWA (défaut : status, lecture seule)." },
         }),
@@ -5332,6 +5456,7 @@ export function App() {
           const a = A();
           if (action === "status") {
             return toolOk({
+              appVersion: APP_VERSION, importerVersion: IMPORTER_VERSION,
               pwa: { ...a.pwaState, standalone: a.standalone },
               ...(a.pwaState.frameCustom === "available" ? { frameCustomHint: FRAME_CUSTOM_HINT_TEXT } : {}),
             });
@@ -5606,6 +5731,7 @@ export function App() {
           }]),
       { label: "Installer l'application (PWA) — guide pas à pas", action: () => { openDocumentation("pwa-installation"); } },
       { sep: true, label: "" },
+      { label: `À propos — ${APP_VERSION_LABEL}`, action: () => setHelpOpen(true) },
       { label: "Raccourcis Unity", action: () => setHelpOpen(true) },
       { label: "Outils WebMCP", action: () => setHelpOpen(true) },
       { label: "Agents & orchestrateurs", action: () => setHelpOpen(true) },
@@ -6930,6 +7056,19 @@ export function App() {
   const mapLoadPercent = mapLoad && mapLoad.totalBytes > 0
     ? Math.min(100, Math.floor(mapLoad.doneBytes / mapLoad.totalBytes * 100))
     : null;
+  // Bandeau réimport (ADR-0045) : projet importé par un importeur plus
+  // ancien (ou avant l'estampillage), fermeture mémorisée par projet +
+  // version courante. Zip conservé correspondant = réimport en un
+  // clic ; sinon bouton qui ouvre le sélecteur de zip. Téléphone
+  // spectateur : bandeau visible, réimport sur tablette/PC.
+  const importStatus = sceneImportStatus(scene);
+  const hasStoredZipForScene = storedZipMatchesProject(storedSourceZip, {
+    name: scene.name, importFileName: scene.importMeta?.fileName,
+  });
+  const showReimportBanner = importStatus.kind === "outdated"
+    && playState === "edit"
+    && reimportDismissedFor !== scene.name
+    && !readOutdatedImportDismissed(window.localStorage, scene.name);
   const mapLoadPhaseLabel = mapLoad ? {
     lecture: "Lecture",
     extraction: "Extraction",
@@ -7082,7 +7221,7 @@ export function App() {
               Éditeur de map Unity WebXR VRChat
             </span>
             <span className="hidden sm:block text-[10.5px] text-[var(--dim)] truncate">
-              Map VRChat — maps compatibles VRChat, en solo ou en room
+              Map VRChat — maps compatibles VRChat, en solo ou en room · v{APP_VERSION}
             </span>
           </span>
           <span className="flex-1 min-w-0" aria-hidden="true" />
@@ -7326,14 +7465,14 @@ export function App() {
           rechargement proposé, jamais imposé en pleine édition. */}
       {pwa.state.updateAvailable && !pwaUpdateDismissed && (
         <div className="flex items-center gap-2 px-3 py-1.5 bg-[#17351f] text-emerald-200 text-xs flex-none" role="status">
-          <span className="flex-1">Nouvelle version de l'application disponible.</span>
+          <span className="flex-1">Nouvelle version de l'application disponible (tu es en v{APP_VERSION}). Recharger purgera les caches pour ne pas garder l'ancien bundle.</span>
           <button
             type="button"
             className="btn !py-1 !px-2.5 flex-none"
-            aria-label="Mettre à jour l'application et recharger"
+            aria-label="Nouvelle version : purger les caches et recharger"
             onClick={() => pwa.applyUpdate()}
           >
-            Mettre à jour et recharger
+            Nouvelle version, recharger
           </button>
           <button
             type="button"
@@ -7342,6 +7481,59 @@ export function App() {
             onClick={() => setPwaUpdateDismissed(true)}
           >
             Plus tard
+          </button>
+        </div>
+      )}
+
+      {/* Import amélioré depuis l'import de ce projet (ADR-0045) :
+          les correctifs d'importeur ne s'appliquent qu'en réimportant
+          le zip, rouvrir le projet solo/room ne change rien. */}
+      {showReimportBanner && importStatus.kind === "outdated" && (
+        <div
+          className="flex flex-wrap items-center gap-2 px-3 py-1.5 bg-[#3d2f16] text-amber-100 text-xs flex-none"
+          role="alert"
+          data-reimport-banner=""
+        >
+          <span className="flex-1 min-w-[220px]">
+            {outdatedImportMessage(scene.name, importStatus, hasStoredZipForScene)}
+            {isPhone && " Sur téléphone spectateur, fais le réimport depuis une tablette ou un PC."}
+          </span>
+          {!isPhone && (hasStoredZipForScene ? (
+            <button
+              type="button"
+              className="btn btn-accent !py-1 !px-2.5 flex-none"
+              aria-label="Réimporter le zip conservé avec le nouvel importeur"
+              disabled={reimportingStoredZip}
+              onClick={() => {
+                void reimportStoredZip().catch((err: unknown) => {
+                  const msg = err instanceof Error ? err.message : String(err);
+                  setNotice(msg);
+                  log(`Réimport du zip conservé refusé : ${msg} Projet courant intact.`, "error");
+                });
+              }}
+            >
+              {reimportingStoredZip ? "Réimport en cours…" : "Réimporter le zip conservé (1 clic)"}
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="btn btn-accent !py-1 !px-2.5 flex-none"
+              aria-label="Réimporter mon zip avec le nouvel importeur"
+              onClick={() => projectZipInputRef.current?.click()}
+            >
+              Réimporter mon zip…
+            </button>
+          ))}
+          <button
+            type="button"
+            className="flex-none underline"
+            aria-label="Ignorer le réimport pour ce projet"
+            onClick={() => {
+              writeOutdatedImportDismissed(window.localStorage, scene.name);
+              setReimportDismissedFor(scene.name);
+            }}
+          >
+            Ignorer
           </button>
         </div>
       )}
@@ -7497,6 +7689,7 @@ export function App() {
         </span>
         <span className="hidden sm:inline">{selected ? `Sélection : ${selected.name} (${kindLabel(selected.kind)})` : "Aucune sélection"}</span>
         <span className="hidden md:inline">{scene.objects.length} GameObjects</span>
+        <span className="mono hidden sm:inline" title={APP_VERSION_LABEL}>v{APP_VERSION} · importeur v{IMPORTER_VERSION}</span>
         <span className="hidden xl:inline" title="Version de référence du projet (supportée par VRChat / Creator Companion)">{UNITY_REFERENCE_LABEL}</span>
         <span className="hidden lg:inline">
           {roomCode
@@ -8022,6 +8215,7 @@ export function App() {
               <h2 className="font-semibold">Help — mode téléphone</h2>
               <button type="button" aria-label="Fermer" className="tool-btn !w-9 !h-9" onClick={() => setHelpOpen(false)}><X size={18} /></button>
             </div>
+            <p className="text-[var(--dim)] mt-2 mono text-[12px]">À propos : {APP_VERSION_LABEL} · projet « {scene.name} »{scene.importMeta ? ` importé avec l'importeur v${scene.importMeta.importerVersion} depuis ${scene.importMeta.fileName}` : ""}</p>
             <ul className="list-disc pl-5 text-[var(--dim)] space-y-1.5 mt-3">
               <li><strong className="text-[var(--text)]">Édition = spectateur</strong> : vue 3D seule, aucun panneau, aucune modification possible. Tu vois l'édition des autres créateurs de la room en direct (avatars, vocal si actif).</li>
               <li><strong className="text-[var(--text)]">Play tactile</strong> : touche un objet interactif pour déclencher sa fonction, glisse pour regarder, joystick pour marcher, bouton Saut.</li>
@@ -8046,6 +8240,7 @@ export function App() {
               <h2 className="font-semibold">Raccourcis &amp; limites</h2>
               <button type="button" aria-label="Fermer" onClick={() => setHelpOpen(false)}><X size={16} /></button>
             </div>
+            <p className="text-[var(--dim)] mt-2 mono text-[12px]">À propos : {APP_VERSION_LABEL} · projet « {scene.name} »{scene.importMeta ? ` importé avec l'importeur v${scene.importMeta.importerVersion} depuis ${scene.importMeta.fileName} (${scene.importMeta.scenePath})` : " (pas de tampon d'import : créé ici ou importé avant l'estampillage)"}. Quand l'importeur s'améliore, un bandeau propose le réimport du zip — rouvrir le projet ne réapplique pas les correctifs d'import.</p>
             <p className="text-[var(--dim)] mt-2">
               Guide complet pas à pas (démarrage, objets VRChat, scripts, multi, VR, export, WebMCP, dépannage) :
               menu <strong className="text-[var(--text)]">Help &gt; Documentation</strong>, ou directement{" "}

@@ -52,6 +52,7 @@ compteurs).
 | `client/src/webmcp.ts` | Enregistrement WebMCP (`document.modelContext`) |
 | `client/src/layout.ts`, `LayoutSeparator.tsx`, `phoneMode.ts` | Docking/panneaux **locaux**, mode téléphone spectateur |
 | `client/src/pwa.ts`, `server/pwa-sw.mjs`, `client/public-assets/manifest.webmanifest` | PWA installable (standalone uniquement) + frame custom Window Controls Overlay, service worker d'interface sans cache API/secrets (ADR-0026, spec 10) |
+| `client/src/importMeta.ts`, `sourceZipStore.ts` | Versions éditeur/importeur (source unique, ADR-0045), tampon d'import sur la scène, état d'import/bandeau de réimport, zip source du dernier import conservé en IndexedDB locale pour réimport en un clic |
 | `client/src/localSoloProject.ts` | Projet solo **100 % local** (ADR-0037) : IndexedDB navigateur (scène/prefabs/Blueprint ID + marqueur de migration), aucun envoi serveur en solo ; migration unique de l'ancien solo serveur puis purge |
 | `server/src/actions.ts` + `schema.ts` | Actions de l'espace hébergé (SQLite, Drizzle) : rooms, signaux, configuration relais/TURN propriétaire, migration/purge ancien solo — **aucune sauvegarde du solo** |
 | `server/standalone.mjs` | Serveur auto-hébergé Node, **un seul port** : front, `POST /actions`, `WS /relay`, `/docs`, `/vscode`, `/ai/*`, `/health`, `/llms.txt`, `/agent-manifest.json` |
@@ -322,6 +323,27 @@ ci-dessus font foi.
     `MaterialSettings.unresolved` -> filaire orange nommé dans
     l'aperçu, jamais un blanc silencieux ; étiquette du nom aussi
     sur les placeholders de mesh.
+
+27. **Version d'importeur + réimport + MAJ forcée** (ADR-0045) :
+    tout correctif changeant le résultat d'un import zip incrémente
+    `IMPORTER_VERSION` (`importMeta.ts`) dans le même changement ;
+    chaque scène importée porte `importMeta` (version/fichier/scène),
+    un projet importé par une version plus ancienne — ou avant
+    l'estampillage, détecté via meshes/matériaux importés — affiche le
+    bandeau « L'import a été amélioré, réimporte ton zip » (rouvrir ne
+    réapplique jamais les correctifs) avec réimport en un clic depuis
+    le zip source conservé en IndexedDB locale quand il correspond au
+    projet, sinon sélecteur de fichier ; fermeture mémorisée par
+    projet+version ; téléphone spectateur = bandeau visible, réimport
+    tablette/PC. Version éditeur/importeur visible (statut, Help/À
+    propos, Console, résumé d'import, WebMCP `get_editor_state.import`
+    + `import_project_zip reimportStored`, compteur 71 inchangé).
+    Service worker : vérification au démarrage/visible/focus/online +
+    5 min, bandeau « Nouvelle version, recharger » purgeant tous les
+    caches (jamais IndexedDB/localStorage), navigation revalidée
+    `no-cache`, précache limité aux assets référencés par index.html
+    (anciens bundles accumulés en prod = installation SW gonflée/en
+    échec), `/health` expose `frontBundle` (bundle + version SW).
 
 ## Workflow de changement
 
