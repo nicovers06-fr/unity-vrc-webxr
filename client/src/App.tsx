@@ -3635,6 +3635,11 @@ export function App() {
       parentId: o.parentId, siblingIndex: siblingIndex(sceneOverride ?? A().scene, o.id),
       active: o.active, rendererEnabled: o.rendererEnabled !== false,
       lodLevel: o.lodLevel ?? null, lodPreviewHidden: o.lodPreviewHidden === true,
+      // RectTransform / SpriteRenderer importés (ADR-0042) : pos est
+      // la position du pivot recalculée façon Unity, rect porte
+      // ancres/anchoredPosition/sizeDelta/pivot d'origine.
+      rect: o.rect ?? null,
+      spriteSize: o.spriteSize ?? null,
       scriptFields: o.scriptFields ?? {},
       pos: o.pos, rot: o.rot, scale: o.scale,
       shader: isMeshKind(o.kind) ? shaderSpec(normalizeMaterial(o.material, o.kind).shaderId).name : null,
@@ -8905,9 +8910,25 @@ function InspectorBody(props: {
         </>
       ), [{ label: "Remove Component", action: () => { props.attachScript(null); update({ vrc: { ...vrc, udonBehaviour: false } }); } }])}
 
-      {(obj.meshAsset || obj.lodLevel !== undefined) && (
+      {(obj.meshAsset || obj.lodLevel !== undefined || obj.rect || obj.spriteSize) && (
         <div className="px-3 py-2 text-[12px] border-t border-[var(--border)]">
-          <div className="font-semibold">{obj.meshAsset ? "Mesh importé" : "LODGroup"}</div>
+          <div className="font-semibold">{obj.meshAsset ? "Mesh importé" : obj.rect ? "RectTransform" : obj.spriteSize ? "SpriteRenderer" : "LODGroup"}</div>
+          {obj.rect && (
+            <div className="text-[var(--dim)] mt-1">
+              Ancres ({obj.rect.anchorMin.join(", ")}) → ({obj.rect.anchorMax.join(", ")}),
+              position ancrée ({obj.rect.anchoredPosition.join(", ")}),
+              taille ({obj.rect.sizeDelta.join(" × ")}),
+              pivot ({obj.rect.pivot.join(", ")}). La position ci-dessus est celle du
+              pivot, recalculée comme Unity ; déplacer l'objet met à jour
+              la position ancrée à l'export.
+            </div>
+          )}
+          {obj.spriteSize && (
+            <div className="text-[var(--dim)] mt-1">
+              Sprite {obj.spriteSize.join(" × ")} m (échelle locale comprise dans
+              l'échelle ci-dessus, flip en signe).
+            </div>
+          )}
           {obj.meshAsset && (
             <div className="text-[var(--dim)] break-all">
               {obj.meshAsset.name}

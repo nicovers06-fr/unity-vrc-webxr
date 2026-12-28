@@ -1,0 +1,785 @@
+// Test placement d'import (ADR-0042) :
+//
+//   bun client/test-import-placement.ts
+//
+// Retour Nicolas après l'anti-miroir (ADR-0041) : « Il y a encore
+// beaucoup d'objets mal placés ! Les bancs, les pancartes, les images
+// les petits arches de portails etc ». Catégories diagnostiquées et
+// vérifiées ici en positions MONDE chiffrées (composition des
+// transforms locaux façon Unity) :
+//  - instance de modèle FBX : override d'enfant appliqué à la racine
+//    (tout le banc déplacé), table fileID du .meta ignorée ;
+//  - instance parentée sous l'enfant d'un autre prefab (parent
+//    stripped) restée à la racine de la scène ;
+//  - RectTransform : ancres/pivot/sizeDelta ignorés, anchoredPosition
+//    brut écrit dans pos (pancartes/images décalées du Canvas) ;
+//  - SpriteRenderer/TextMesh non parsés (point gizmo invisible) ;
+//  - objets/composants retirés ou ajoutés dans une instance ignorés ;
+//  - même prefab imbriqué plusieurs fois : override appliqué au
+//    mauvais exemplaire ;
+//  - quaternion partiel reparti de l'identité ;
+//  - LODGroup sur renderer stripped ; cylindre Unity hauteur 2.
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import {
+  buildUnityExport, layoutRectTransforms, parseUnityYaml, zipFiles,
+  type GameObjectData,
+} from "./src/model";
+import { importProjectZip } from "./src/projectZip";
+import {
+  eulerDegFromQuatUnity, localMatrixUnity, multiplyMat4,
+  quatFromEulerDegUnity, transformPoint,
+} from "./src/unityTransform";
+
+let failed = false;
+const check = (name: string, cond: boolean, extra = "") => {
+  console.log(`${cond ? "OK " : "ÉCHEC"} ${name}${extra ? ` — ${extra}` : ""}`);
+  if (!cond) failed = true;
+};
+const near = (a: number, b: number, eps = 1e-4) => Math.abs(a - b) < eps;
+const worldPos = (objects: GameObjectData[], o: GameObjectData) => {
+  const byId = new Map(objects.map((x) => [x.id, x]));
+  const chain: GameObjectData[] = [];
+  let current: GameObjectData | undefined = o;
+  while (current) {
+    chain.unshift(current);
+    current = current.parentId ? byId.get(current.parentId) : undefined;
+  }
+  let m = localMatrixUnity(chain[0]?.pos ?? [0, 0, 0], chain[0]?.rot ?? [0, 0, 0], chain[0]?.scale ?? [1, 1, 1]);
+  for (const node of chain.slice(1)) {
+    m = multiplyMat4(m, localMatrixUnity(node.pos, node.rot, node.scale));
+  }
+  return transformPoint(m, [0, 0, 0]);
+};
+const meta = (guid: string, extra = "") =>
+  `fileFormatVersion: 2\nguid: ${guid}\n${extra}`;
+const zipOf = async (files: { path: string; content: string }[]) =>
+  new Uint8Array(await zipFiles(files).arrayBuffer());
+const mod = (
+  fileId: number, guid: string, propertyPath: string, value: string | number,
+) => `    - target: {fileID: ${fileId}, guid: ${guid}, type: 3}
+      propertyPath: ${propertyPath}
+      value: ${value}
+      objectReference: {fileID: 0}
+`;
+const rootMods = (
+  goId: number, trId: number, guid: string, name: string,
+  pos: [number, number, number],
+) => mod(goId, guid, "m_Name", name)
+  + mod(trId, guid, "m_LocalPosition.x", pos[0])
+  + mod(trId, guid, "m_LocalPosition.y", pos[1])
+  + mod(trId, guid, "m_LocalPosition.z", pos[2])
+  + mod(trId, guid, "m_LocalRotation.x", 0)
+  + mod(trId, guid, "m_LocalRotation.y", 0)
+  + mod(trId, guid, "m_LocalRotation.z", 0)
+  + mod(trId, guid, "m_LocalRotation.w", 1)
+  + mod(trId, guid, "m_LocalScale.x", 1)
+  + mod(trId, guid, "m_LocalScale.y", 1)
+  + mod(trId, guid, "m_LocalScale.z", 1);
+const instance = (
+  fileId: number, sourceGuid: string, parentFileId: number,
+  modifications: string, extra = "",
+) => `--- !u!1001 &${fileId}
+PrefabInstance:
+  m_Modification:
+    m_TransformParent: {fileID: ${parentFileId}}
+    m_Modifications:
+${modifications}${extra}    m_RemovedComponents: []
+  m_SourcePrefab: {fileID: 100100000, guid: ${sourceGuid}, type: 3}
+`;
+
+// ---- Banc FBX : override d'enfant + table fileID du .meta ----
+{
+  const G = { bench: "11".repeat(16) };
+  const fbx = `FBXHeaderExtension:  {
+  FBXVersion: 7400
+}
+GlobalSettings:  {
+  Properties70:  {
+    P: "UnitScaleFactor", "double", "Number", "",100
+  }
+}
+Objects:  {
+  Geometry: 1001, "Geometry::Dossier", "Mesh" {
+    Vertices: *9 {
+      a: 0,0,0, 1,0,0, 0,1,0
+    }
+    PolygonVertexIndex: *3 {
+      a: 0,1,-3
+    }
+  }
+  Model: 2001, "Model::Banc", "Null" {
+    Properties70:  {
+      P: "Lcl Translation", "Lcl Translation", "", "A",0,0,0
+    }
+  }
+  Model: 2002, "Model::Dossier", "Mesh" {
+    Properties70:  {
+      P: "Lcl Translation", "Lcl Translation", "", "A",0,0.5,0
+    }
+  }
+}
+Connections:  {
+  C: "OO",1001,2002
+  C: "OO",2002,2001
+  C: "OO",2001,0
+}
+`;
+  const scene = `%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+${instance(9001, G.bench, 0,
+    rootMods(111, 112, G.bench, "Banc placé", [10, 0, 5])
+    + mod(113, G.bench, "m_LocalPosition.x", 0)
+    + mod(113, G.bench, "m_LocalPosition.y", 1)
+    + mod(113, G.bench, "m_LocalPosition.z", -0.3)
+    + mod(114, G.bench, "m_Name", "Dossier déplacé")
+    + mod(114, G.bench, "m_IsActive", 0))}`;
+  const metaTable = `ModelImporter:
+  internalIDToNameTable:
+  - first: {fileID: 111}
+    second: Banc
+  - first: {fileID: 112}
+    second: Banc
+  - first: {fileID: 113}
+    second: Dossier
+  - first: {fileID: 114}
+    second: Dossier
+  - first: {fileID: 4300000}
+    second: Dossier
+`;
+  const imported = await importProjectZip(await zipOf([
+    { path: "Assets/Scenes/Test.unity", content: scene },
+    { path: "Assets/Models/Banc.fbx", content: fbx },
+    { path: "Assets/Models/Banc.fbx.meta", content: meta(G.bench, metaTable) },
+  ]));
+  const root = imported.scene.objects.find((o) => o.name === "Banc placé");
+  const dossier = imported.scene.objects.find((o) => o.name === "Dossier déplacé");
+  check("banc FBX : racine à sa place malgré l'override d'enfant",
+    Boolean(root) && root?.pos.join(",") === "10,0,5" && root?.active === true,
+    JSON.stringify(root && { pos: root.pos, active: root.active }));
+  check("banc FBX : dossier overridé via la table fileID (monde 10,1,4.7), inactif seul",
+    Boolean(dossier) && dossier?.active === false
+    && near(worldPos(imported.scene.objects, dossier as GameObjectData)[0], 10)
+    && near(worldPos(imported.scene.objects, dossier as GameObjectData)[1], 1)
+    && near(worldPos(imported.scene.objects, dossier as GameObjectData)[2], 4.7),
+    JSON.stringify(dossier && worldPos(imported.scene.objects, dossier)));
+
+  // Sans table .meta : l'override d'enfant est signalé, jamais
+  // appliqué à la racine.
+  const noTable = await importProjectZip(await zipOf([
+    { path: "Assets/Scenes/Test.unity", content: scene },
+    { path: "Assets/Models/Banc.fbx", content: fbx },
+    { path: "Assets/Models/Banc.fbx.meta", content: meta(G.bench) },
+  ]));
+  const root2 = noTable.scene.objects.find((o) => o.name === "Banc placé");
+  const dossier2 = noTable.scene.objects.find((o) => o.name === "Dossier");
+  check("banc FBX sans table : racine intacte, dossier à sa place FBX, override signalé",
+    root2?.pos.join(",") === "10,0,5"
+    && Boolean(dossier2)
+    && near(worldPos(noTable.scene.objects, dossier2 as GameObjectData)[1], 0.5)
+    && noTable.warnings.some((w) => /override d'enfant de modèle/.test(w)),
+    JSON.stringify({ root: root2?.pos, warnings: noTable.warnings }));
+}
+
+// ---- Pancarte parentée sous l'enfant d'un autre prefab ----
+{
+  const G = { outer: "22".repeat(16), sign: "33".repeat(16) };
+  const outer = `%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!1 &1000
+GameObject:
+  m_Name: Portail
+  m_TagString: Untagged
+  m_Layer: 0
+  m_IsActive: 1
+--- !u!4 &1001
+Transform:
+  m_GameObject: {fileID: 1000}
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 0, y: 0, z: 0}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_Children:
+  - {fileID: 2001}
+  m_Father: {fileID: 0}
+--- !u!1 &2000
+GameObject:
+  m_Name: Support
+  m_TagString: Untagged
+  m_Layer: 0
+  m_IsActive: 1
+--- !u!4 &2001
+Transform:
+  m_GameObject: {fileID: 2000}
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 2, y: 0, z: 0}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_Children: []
+  m_Father: {fileID: 1001}
+`;
+  const sign = `%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!1 &3000
+GameObject:
+  m_Name: Pancarte
+  m_TagString: Untagged
+  m_Layer: 0
+  m_IsActive: 1
+--- !u!4 &3001
+Transform:
+  m_GameObject: {fileID: 3000}
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 0, y: 0, z: 0}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_Children: []
+  m_Father: {fileID: 0}
+--- !u!33 &3002
+MeshFilter:
+  m_GameObject: {fileID: 3000}
+  m_Mesh: {fileID: 10210, guid: 0000000000000000e000000000000000, type: 0}
+`;
+  const scene = `%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+${instance(9001, G.outer, 0, rootMods(1000, 1001, G.outer, "Portail", [0, 0, 0]))}--- !u!1 &7000 stripped
+GameObject:
+  m_CorrespondingSourceObject: {fileID: 2000, guid: ${G.outer}, type: 3}
+  m_PrefabInstance: {fileID: 9001}
+  m_PrefabAsset: {fileID: 0}
+--- !u!4 &7001 stripped
+Transform:
+  m_CorrespondingSourceObject: {fileID: 2001, guid: ${G.outer}, type: 3}
+  m_PrefabInstance: {fileID: 9001}
+  m_PrefabAsset: {fileID: 0}
+${instance(9002, G.sign, 7001, rootMods(3000, 3001, G.sign, "Pancarte", [0, 1.5, 0]))}`;
+  const imported = await importProjectZip(await zipOf([
+    { path: "Assets/Scenes/Test.unity", content: scene },
+    { path: "Assets/Prefabs/Portail.prefab", content: outer },
+    { path: "Assets/Prefabs/Portail.prefab.meta", content: meta(G.outer) },
+    { path: "Assets/Prefabs/Pancarte.prefab", content: sign },
+    { path: "Assets/Prefabs/Pancarte.prefab.meta", content: meta(G.sign) },
+  ]));
+  const support = imported.scene.objects.find((o) => o.name === "Support");
+  const pancarte = imported.scene.objects.find((o) => o.name === "Pancarte");
+  check("pancarte sous enfant de prefab : parent Support, monde (2,1.5,0)",
+    Boolean(pancarte) && pancarte?.parentId === support?.id
+    && near(worldPos(imported.scene.objects, pancarte as GameObjectData)[0], 2)
+    && near(worldPos(imported.scene.objects, pancarte as GameObjectData)[1], 1.5),
+    JSON.stringify(pancarte && {
+      parentId: pancarte.parentId, support: support?.id,
+      world: worldPos(imported.scene.objects, pancarte),
+    }));
+}
+
+// ---- Canvas World Space : image ancrée + pancarte UI en prefab ----
+{
+  const G = { tex: "44".repeat(16), signUi: "55".repeat(16) };
+  const signUi = `%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!1 &3000
+GameObject:
+  m_Name: PancarteUI
+  m_TagString: Untagged
+  m_Layer: 5
+  m_IsActive: 1
+--- !u!224 &3001
+RectTransform:
+  m_GameObject: {fileID: 3000}
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 0, y: 0, z: 0}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_Children: []
+  m_Father: {fileID: 0}
+  m_AnchorMin: {x: 0.5, y: 0.5}
+  m_AnchorMax: {x: 0.5, y: 0.5}
+  m_AnchoredPosition: {x: 0, y: 0}
+  m_SizeDelta: {x: 100, y: 50}
+  m_Pivot: {x: 0.5, y: 0.5}
+--- !u!114 &3002
+MonoBehaviour:
+  m_GameObject: {fileID: 3000}
+  m_Enabled: 1
+  m_Script: {fileID: 11500000, guid: fe87c0e1cc204ed48ad3b37840f39efc, type: 3}
+  m_EditorClassIdentifier: UnityEngine.UI::UnityEngine.UI.Image
+  m_Color: {r: 1, g: 1, b: 1, a: 1}
+  m_Sprite: {fileID: 21300000, guid: ${G.tex}, type: 3}
+`;
+  const scene = `%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!1 &1000
+GameObject:
+  m_Name: CanvasPancartes
+  m_TagString: Untagged
+  m_Layer: 5
+  m_IsActive: 1
+--- !u!224 &1001
+RectTransform:
+  m_GameObject: {fileID: 1000}
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 0, y: 1.6, z: 4}
+  m_LocalScale: {x: 0.01, y: 0.01, z: 0.01}
+  m_Children:
+  - {fileID: 2001}
+  m_Father: {fileID: 0}
+  m_AnchorMin: {x: 0.5, y: 0.5}
+  m_AnchorMax: {x: 0.5, y: 0.5}
+  m_AnchoredPosition: {x: 0, y: 0}
+  m_SizeDelta: {x: 800, y: 600}
+  m_Pivot: {x: 0.5, y: 0.5}
+--- !u!223 &1002
+Canvas:
+  m_GameObject: {fileID: 1000}
+  m_Enabled: 1
+  m_RenderMode: 2
+--- !u!1 &2000
+GameObject:
+  m_Name: ImageCoin
+  m_TagString: Untagged
+  m_Layer: 5
+  m_IsActive: 1
+--- !u!224 &2001
+RectTransform:
+  m_GameObject: {fileID: 2000}
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 0, y: 0, z: 0}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_Children: []
+  m_Father: {fileID: 1001}
+  m_AnchorMin: {x: 0, y: 1}
+  m_AnchorMax: {x: 0, y: 1}
+  m_AnchoredPosition: {x: 20, y: -20}
+  m_SizeDelta: {x: 200, y: 100}
+  m_Pivot: {x: 0, y: 1}
+--- !u!114 &2002
+MonoBehaviour:
+  m_GameObject: {fileID: 2000}
+  m_Enabled: 1
+  m_Script: {fileID: 11500000, guid: fe87c0e1cc204ed48ad3b37840f39efc, type: 3}
+  m_EditorClassIdentifier: UnityEngine.UI::UnityEngine.UI.Image
+  m_Color: {r: 1, g: 1, b: 1, a: 1}
+  m_Sprite: {fileID: 21300000, guid: ${G.tex}, type: 3}
+${instance(9001, G.signUi, 1001,
+    rootMods(3000, 3001, G.signUi, "PancarteUI", [0, 0, 0])
+    + mod(3001, G.signUi, "m_AnchoredPosition.x", 100)
+    + mod(3001, G.signUi, "m_SizeDelta.x", 300))}`;
+  const imported = await importProjectZip(await zipOf([
+    { path: "Assets/Scenes/Test.unity", content: scene },
+    { path: "Assets/Prefabs/PancarteUI.prefab", content: signUi },
+    { path: "Assets/Prefabs/PancarteUI.prefab.meta", content: meta(G.signUi) },
+    { path: "Assets/Textures/pancarte.png", content: "PNG-FACTICE" },
+    { path: "Assets/Textures/pancarte.png.meta", content: meta(G.tex) },
+  ]));
+  const canvas = imported.scene.objects.find((o) => o.name === "CanvasPancartes");
+  const image = imported.scene.objects.find((o) => o.name === "ImageCoin");
+  const pancarte = imported.scene.objects.find((o) => o.name === "PancarteUI");
+  const sizes = layoutRectTransforms(imported.scene.objects, false);
+  check("canvas : kind uiCanvas, rect 800×600 conservé",
+    canvas?.kind === "uiCanvas" && canvas?.rect?.sizeDelta.join(",") === "800,600",
+    JSON.stringify(canvas && { kind: canvas.kind, rect: canvas.rect }));
+  check("image ancrée haut-gauche : pivot local (-380,280), monde (-3.8,4.4,4), texture résolue",
+    image?.kind === "uiImage"
+    && near(image?.pos[0] ?? 0, -380) && near(image?.pos[1] ?? 0, 280)
+    && near(worldPos(imported.scene.objects, image as GameObjectData)[0], -3.8)
+    && near(worldPos(imported.scene.objects, image as GameObjectData)[1], 4.4)
+    && image?.material.textureId === `imported:tex:${G.tex}`
+    && sizes.get(image?.id ?? "")?.join(",") === "200,100",
+    JSON.stringify(image && {
+      pos: image.pos, world: worldPos(imported.scene.objects, image),
+      texture: image.material.textureId,
+    }));
+  check("pancarte UI en prefab : anchored/sizeDelta overridés (x=100, largeur 300)",
+    Boolean(pancarte) && near(pancarte?.pos[0] ?? 0, 100)
+    && sizes.get(pancarte?.id ?? "")?.join(",") === "300,50"
+    && pancarte?.material.textureId === `imported:tex:${G.tex}`,
+    JSON.stringify(pancarte && {
+      pos: pancarte.pos, size: sizes.get(pancarte.id),
+    }));
+  const files = buildUnityExport(imported.scene, {});
+  const unity = files.find((f) => f.path.endsWith(".unity"))?.content ?? "";
+  check("export : vrai RectTransform réécrit (224, ancres, anchored recalculée)",
+    unity.includes("--- !u!224") && unity.includes("m_AnchorMin: {x: 0, y: 1}")
+    && unity.includes("m_AnchoredPosition: {x: 20, y: -20}"),
+    unity.slice(unity.indexOf("!u!224"), unity.indexOf("!u!224") + 400));
+}
+
+// ---- SpriteRenderer + TextMesh (pancartes/images 3D) ----
+{
+  const G = { tex: "66".repeat(16) };
+  const scene = parseUnityYaml(`%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!1 &1000
+GameObject:
+  m_Name: Affiche
+  m_TagString: Untagged
+  m_Layer: 0
+  m_IsActive: 1
+--- !u!4 &1001
+Transform:
+  m_GameObject: {fileID: 1000}
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 1, y: 2, z: 3}
+  m_LocalScale: {x: 2, y: 2, z: 2}
+  m_Children: []
+  m_Father: {fileID: 0}
+--- !u!212 &1002
+SpriteRenderer:
+  m_GameObject: {fileID: 1000}
+  m_Enabled: 1
+  m_Color: {r: 1, g: 0.5, b: 0, a: 1}
+  m_Sprite: {fileID: 21300000, guid: ${G.tex}, type: 3}
+  m_Size: {x: 1.5, y: 0.5}
+  m_FlipX: 1
+  m_FlipY: 0
+--- !u!1 &2000
+GameObject:
+  m_Name: TextePancarte
+  m_TagString: Untagged
+  m_Layer: 0
+  m_IsActive: 1
+--- !u!4 &2001
+Transform:
+  m_GameObject: {fileID: 2000}
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: -1, y: 2, z: 3}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_Children: []
+  m_Father: {fileID: 0}
+--- !u!102 &2002
+TextMesh:
+  m_GameObject: {fileID: 2000}
+  m_Text: Bienvenue
+  m_FontSize: 48
+  m_Color: {r: 1, g: 1, b: 1, a: 1}
+`, "Test.unity");
+  const affiche = scene.objects.find((o) => o.name === "Affiche");
+  const texte = scene.objects.find((o) => o.name === "TextePancarte");
+  check("sprite : kind image, échelle taille×locale + flip (-3,1,2), couleur",
+    affiche?.kind === "imageFrame"
+    && affiche?.scale.join(",") === "-3,1,2"
+    && affiche?.color === "#ff8000",
+    JSON.stringify(affiche && { kind: affiche.kind, scale: affiche.scale }));
+  check("textmesh : kind textPanel, texte conservé",
+    texte?.kind === "textPanel"
+    && texte?.vrc.textMeshPro.text === "Bienvenue",
+    JSON.stringify(texte && { kind: texte.kind, vrc: texte.vrc.textMeshPro }));
+}
+
+// ---- Arche : objet retiré, composant ajouté/retiré, quat partiel ----
+{
+  const G = { arch: "77".repeat(16), tex: "88".repeat(16) };
+  const arch = `%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!1 &1000
+GameObject:
+  m_Name: Arche
+  m_TagString: Untagged
+  m_Layer: 0
+  m_IsActive: 1
+--- !u!4 &1001
+Transform:
+  m_GameObject: {fileID: 1000}
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 0, y: 0, z: 0}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_Children:
+  - {fileID: 2001}
+  - {fileID: 3001}
+  m_Father: {fileID: 0}
+--- !u!1 &2000
+GameObject:
+  m_Name: PilierGauche
+  m_TagString: Untagged
+  m_Layer: 0
+  m_IsActive: 1
+--- !u!4 &2001
+Transform:
+  m_GameObject: {fileID: 2000}
+  m_LocalRotation: {x: 0.258819, y: 0, z: 0, w: 0.9659258}
+  m_LocalPosition: {x: -1, y: 1, z: 0}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_Children: []
+  m_Father: {fileID: 1001}
+--- !u!33 &2002
+MeshFilter:
+  m_GameObject: {fileID: 2000}
+  m_Mesh: {fileID: 10206, guid: 0000000000000000e000000000000000, type: 0}
+--- !u!23 &2003
+MeshRenderer:
+  m_GameObject: {fileID: 2000}
+  m_Enabled: 1
+  m_Materials: []
+--- !u!1 &3000
+GameObject:
+  m_Name: PilierDroit
+  m_TagString: Untagged
+  m_Layer: 0
+  m_IsActive: 1
+--- !u!4 &3001
+Transform:
+  m_GameObject: {fileID: 3000}
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 1, y: 1, z: 0}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_Children: []
+  m_Father: {fileID: 1001}
+`;
+  const yawQuat = quatFromEulerDegUnity([30, 90, 0]);
+  const scene = `%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+${instance(9001, G.arch, 0,
+    rootMods(1000, 1001, G.arch, "Arche", [5, 0, 0])
+    + mod(2001, G.arch, "m_LocalRotation.y", yawQuat[1])
+    + mod(2001, G.arch, "m_LocalRotation.w", yawQuat[3]),
+    `    m_RemovedGameObjects:
+    - {fileID: 3000, guid: ${G.arch}, type: 3}
+    m_AddedComponents:
+    - targetCorrespondingSourceObject: {fileID: 2000, guid: ${G.arch}, type: 3}
+      insertIndex: -1
+      addedComponent: {fileID: 8002}
+`)}--- !u!1 &8000 stripped
+GameObject:
+  m_CorrespondingSourceObject: {fileID: 2000, guid: ${G.arch}, type: 3}
+  m_PrefabInstance: {fileID: 9001}
+  m_PrefabAsset: {fileID: 0}
+--- !u!114 &8002
+MonoBehaviour:
+  m_GameObject: {fileID: 8000}
+  m_Enabled: 1
+  m_Script: {fileID: 11500000, guid: fe87c0e1cc204ed48ad3b37840f39efc, type: 3}
+  m_EditorClassIdentifier: UnityEngine.UI::UnityEngine.UI.Image
+  m_Color: {r: 1, g: 1, b: 1, a: 1}
+  m_Sprite: {fileID: 21300000, guid: ${G.tex}, type: 3}
+`;
+  // m_RemovedComponents est dans le bloc instance ci-dessus (vide) :
+  // on le remplace par le renderer du pilier gauche.
+  const sceneWithRemoved = scene.replace(
+    "    m_RemovedComponents: []",
+    `    m_RemovedComponents:
+    - {fileID: 2003, guid: ${G.arch}, type: 3}`,
+  );
+  const imported = await importProjectZip(await zipOf([
+    { path: "Assets/Scenes/Test.unity", content: sceneWithRemoved },
+    { path: "Assets/Prefabs/Arche.prefab", content: arch },
+    { path: "Assets/Prefabs/Arche.prefab.meta", content: meta(G.arch) },
+    { path: "Assets/Textures/arche.png", content: "PNG-FACTICE" },
+    { path: "Assets/Textures/arche.png.meta", content: meta(G.tex) },
+  ]));
+  const pilier = imported.scene.objects.find((o) => o.name === "PilierGauche");
+  const expectedRot = eulerDegFromQuatUnity([
+    Math.sin(15 * Math.PI / 180), yawQuat[1], 0, yawQuat[3],
+  ]);
+  check("arche : pilier droit retiré dans l'instance absent",
+    !imported.scene.objects.some((o) => o.name === "PilierDroit"),
+    imported.scene.objects.map((o) => o.name).join(","));
+  check("arche : Image ajoutée sur le pilier (texture), renderer retiré masqué",
+    pilier?.material.textureId === `imported:tex:${G.tex}`
+    && pilier?.rendererEnabled === false,
+    JSON.stringify(pilier && {
+      texture: pilier.material.textureId,
+      rendererEnabled: pilier.rendererEnabled,
+    }));
+  check("arche : quaternion partiel garde l'axe X du template (pas identité)",
+    Boolean(pilier)
+    && near(pilier?.rot[0] ?? 0, expectedRot[0], 1e-3)
+    && Math.abs(pilier?.rot[0] ?? 0) > 1,
+    JSON.stringify({ rot: pilier?.rot, expectedRot }));
+}
+
+// ---- Même prefab imbriqué deux fois : override ambigu non appliqué ----
+{
+  const G = { inner: "99".repeat(16), outer: "aa".repeat(16) };
+  const inner = `%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!1 &1000
+GameObject:
+  m_Name: BancSimple
+  m_TagString: Untagged
+  m_Layer: 0
+  m_IsActive: 1
+--- !u!4 &1001
+Transform:
+  m_GameObject: {fileID: 1000}
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 0, y: 0, z: 0}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_Children:
+  - {fileID: 2001}
+  m_Father: {fileID: 0}
+--- !u!1 &2000
+GameObject:
+  m_Name: Assise
+  m_TagString: Untagged
+  m_Layer: 0
+  m_IsActive: 1
+--- !u!4 &2001
+Transform:
+  m_GameObject: {fileID: 2000}
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 0, y: 0.5, z: 0}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_Children: []
+  m_Father: {fileID: 1001}
+`;
+  const outer = `%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!1 &1000
+GameObject:
+  m_Name: Terrasse
+  m_TagString: Untagged
+  m_Layer: 0
+  m_IsActive: 1
+--- !u!4 &1001
+Transform:
+  m_GameObject: {fileID: 1000}
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 0, y: 0, z: 0}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_Children: []
+  m_Father: {fileID: 0}
+${instance(9001, G.inner, 1001, rootMods(1000, 1001, G.inner, "BancSimple", [-2, 0, 0]))}${instance(9002, G.inner, 1001, rootMods(1000, 1001, G.inner, "BancSimple", [2, 0, 0]))}`;
+  const scene = `%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+${instance(9001, G.outer, 0,
+    rootMods(1000, 1001, G.outer, "Terrasse", [0, 0, 0])
+    + mod(2001, G.inner, "m_LocalPosition.x", 7))}`;
+  const imported = await importProjectZip(await zipOf([
+    { path: "Assets/Scenes/Test.unity", content: scene },
+    { path: "Assets/Prefabs/BancSimple.prefab", content: inner },
+    { path: "Assets/Prefabs/BancSimple.prefab.meta", content: meta(G.inner) },
+    { path: "Assets/Prefabs/Terrasse.prefab", content: outer },
+    { path: "Assets/Prefabs/Terrasse.prefab.meta", content: meta(G.outer) },
+  ]));
+  const assises = imported.scene.objects.filter((o) => o.name === "Assise");
+  check("deux bancs imbriqués : override ambigu appliqué à aucun, signalé",
+    assises.length === 2 && assises.every((o) => o.pos[0] === 0)
+    && imported.warnings.some((w) => /cible ambiguë/.test(w)),
+    JSON.stringify({
+      assises: assises.map((o) => o.pos),
+      warnings: imported.warnings,
+    }));
+}
+
+// ---- LODGroup sur renderer stripped + cylindre Unity ----
+{
+  const G = { inner: "bb".repeat(16) };
+  const inner = `%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!1 &1000
+GameObject:
+  m_Name: RocherLOD
+  m_TagString: Untagged
+  m_Layer: 0
+  m_IsActive: 1
+--- !u!4 &1001
+Transform:
+  m_GameObject: {fileID: 1000}
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 0, y: 0, z: 0}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_Children:
+  - {fileID: 2001}
+  m_Father: {fileID: 0}
+--- !u!1 &2000
+GameObject:
+  m_Name: LODFin
+  m_TagString: Untagged
+  m_Layer: 0
+  m_IsActive: 1
+--- !u!4 &2001
+Transform:
+  m_GameObject: {fileID: 2000}
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 0, y: 0, z: 0}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_Children: []
+  m_Father: {fileID: 1001}
+--- !u!33 &2002
+MeshFilter:
+  m_GameObject: {fileID: 2000}
+  m_Mesh: {fileID: 10202, guid: 0000000000000000e000000000000000, type: 0}
+--- !u!23 &2003
+MeshRenderer:
+  m_GameObject: {fileID: 2000}
+  m_Enabled: 0
+  m_Materials: []
+`;
+  const scene = `%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+${instance(9001, G.inner, 0, rootMods(1000, 1001, G.inner, "RocherLOD", [3, 0, 0]))}--- !u!23 &8003 stripped
+MeshRenderer:
+  m_CorrespondingSourceObject: {fileID: 2003, guid: ${G.inner}, type: 3}
+  m_PrefabInstance: {fileID: 9001}
+  m_PrefabAsset: {fileID: 0}
+--- !u!1 &5000
+GameObject:
+  m_Name: GroupeLOD
+  m_TagString: Untagged
+  m_Layer: 0
+  m_IsActive: 1
+--- !u!4 &5001
+Transform:
+  m_GameObject: {fileID: 5000}
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 3, y: 0, z: 0}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_Children: []
+  m_Father: {fileID: 0}
+--- !u!205 &5002
+LODGroup:
+  m_GameObject: {fileID: 5000}
+  m_LODs:
+  - screenRelativeHeight: 0.5
+    fadeTransitionWidth: 0
+    renderers:
+    - renderer: {fileID: 8003}
+  - screenRelativeHeight: 0.1
+    fadeTransitionWidth: 0
+    renderers:
+    - renderer: {fileID: 6003}
+  m_FadeMode: 0
+--- !u!1 &6000
+GameObject:
+  m_Name: LODGrossier
+  m_TagString: Untagged
+  m_Layer: 0
+  m_IsActive: 1
+--- !u!4 &6001
+Transform:
+  m_GameObject: {fileID: 6000}
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 3, y: 0, z: 0}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_Children: []
+  m_Father: {fileID: 0}
+--- !u!33 &6002
+MeshFilter:
+  m_GameObject: {fileID: 6000}
+  m_Mesh: {fileID: 10202, guid: 0000000000000000e000000000000000, type: 0}
+--- !u!23 &6003
+MeshRenderer:
+  m_GameObject: {fileID: 6000}
+  m_Enabled: 1
+  m_Materials: []
+`;
+  const imported = await importProjectZip(await zipOf([
+    { path: "Assets/Scenes/Test.unity", content: scene },
+    { path: "Assets/Prefabs/RocherLOD.prefab", content: inner },
+    { path: "Assets/Prefabs/RocherLOD.prefab.meta", content: meta(G.inner) },
+  ]));
+  const fin = imported.scene.objects.find((o) => o.name === "LODFin");
+  const grossier = imported.scene.objects.find((o) => o.name === "LODGrossier");
+  check("LOD stripped : niveau fin affiché (renderer forcé), grossier masqué aperçu",
+    fin?.lodLevel === 0 && !fin?.lodPreviewHidden
+    && fin?.rendererEnabled !== false
+    && grossier?.lodLevel === 1 && grossier?.lodPreviewHidden === true,
+    JSON.stringify({ fin, grossier }));
+  const editor = readFileSync(join(import.meta.dir, "src/Editor3D.ts"), "utf8");
+  check("cylindre Unity hauteur 2 dans l'aperçu",
+    editor.includes("new THREE.CylinderGeometry(0.5, 0.5, 2, 28)"));
+  check("plan UI dimensionné par le rect dans l'aperçu",
+    editor.includes("mesh.scale.set(rectSize[0], rectSize[1], 1)"));
+}
+
+if (failed) {
+  console.error("test-import-placement : ÉCHECS");
+  process.exit(1);
+}
+console.log("test-import-placement : tout est vert");

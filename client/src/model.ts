@@ -702,12 +702,127 @@ export interface GameObjectData {
   // Absents hors LODGroup.
   lodLevel?: number;
   lodPreviewHidden?: boolean;
+  // RectTransform Unity (classe 224, Canvas World Space / UI, ADR-0042) :
+  // ancres, position ancrée, sizeDelta et pivot tels que sérialisés.
+  // pos reste la position locale du pivot (recalculée par
+  // layoutRectTransforms à l'import, comme Unity recalcule
+  // localPosition depuis anchoredPosition + ancres + taille du parent)
+  // et scale reste m_LocalScale : la taille du rect (sizeDelta +
+  // étirement des ancres) dimensionne le plan d'aperçu, pas l'échelle.
+  // Absent hors RectTransform.
+  rect?: RectTransformData;
+  // SpriteRenderer Unity (ADR-0042) : m_Size du sprite ; scale porte
+  // déjà taille × échelle locale (flip = signe), ce champ permet
+  // d'appliquer un override m_Size sans perdre l'échelle locale.
+  spriteSize?: [number, number];
   // Valeurs de champs publics du script attaché, relues d'un projet
   // Unity (modifications d'instance de prefab ou champs du
   // MonoBehaviour) : nom du champ -> valeur sérialisée Unity (texte).
   // Affichées/éditables dans l'Inspector Udon, reportées à l'export.
   // Absent quand vide.
   scriptFields?: Record<string, string>;
+}
+
+/** RectTransform Unity sérialisé (voir GameObjectData.rect, ADR-0042). */
+export interface RectTransformData {
+  anchorMin: [number, number];
+  anchorMax: [number, number];
+  anchoredPosition: [number, number];
+  sizeDelta: [number, number];
+  pivot: [number, number];
+}
+
+export function normalizeRect(raw: unknown): RectTransformData | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const o = raw as Partial<RectTransformData>;
+  const pair = (v: unknown, fallback: [number, number]): [number, number] =>
+    Array.isArray(v) && v.length >= 2
+      && Number.isFinite(v[0]) && Number.isFinite(v[1])
+      ? [Number(v[0]), Number(v[1])] : fallback;
+  return {
+    anchorMin: pair(o.anchorMin, [0.5, 0.5]),
+    anchorMax: pair(o.anchorMax, [0.5, 0.5]),
+    anchoredPosition: pair(o.anchoredPosition, [0, 0]),
+    sizeDelta: pair(o.sizeDelta, [100, 100]),
+    pivot: pair(o.pivot, [0.5, 0.5]),
+  };
+}
+
+/**
+ * Mise en page RectTransform façon Unity (ADR-0042) : pour chaque
+ * objet à rect, taille du rect = étirement des ancres dans le parent
+ * + sizeDelta, et position locale du pivot =
+ *   coinMinParent + anchorMin·tailleParent + anchoredPosition
+ *   - pivot·sizeDelta + pivot·tailleRect
+ * (offsetMin Unity = anchoredPosition - pivot·sizeDelta). Le parent
+ * sans rect vaut un point (taille 0) ; la racine (Canvas World Space)
+ * prend sizeDelta comme taille. Recalcule pos.x/pos.y des objets à
+ * rect (pos.z inchangé) et renvoie la taille de chaque rect par id.
+ * Sans ce calcul, une image ancrée en haut à gauche (anchor 0,1,
+ * pivot 0,1) héritait de m_LocalPosition sérialisé ou, via une
+ * modification d'instance, de anchoredPosition brut : pancartes et
+ * images décalées de toute la demi-largeur du Canvas.
+ */
+export function layoutRectTransforms(
+  objects: GameObjectData[],
+  bakePos = true,
+): Map<string, [number, number]> {
+  const byId = new Map(objects.map((o) => [o.id, o]));
+  const sizes = new Map<string, [number, number]>();
+  const visiting = new Set<string>();
+  const layout = (o: GameObjectData): [number, number] | null => {
+    if (!o.rect) return null;
+    const cached = sizes.get(o.id);
+    if (cached) return cached;
+    if (visiting.has(o.id)) return o.rect.sizeDelta;
+    visiting.add(o.id);
+    const parent = o.parentId ? byId.get(o.parentId) : undefined;
+    const parentSize = parent?.rect ? layout(parent) : null;
+    const r = o.rect;
+    let size: [number, number];
+    if (parentSize && parent?.rect) {
+      size = [
+        (r.anchorMax[0] - r.anchorMin[0]) * parentSize[0] + r.sizeDelta[0],
+        (r.anchorMax[1] - r.anchorMin[1]) * parentSize[1] + r.sizeDelta[1],
+      ];
+      const parentMin: [number, number] = [
+        -parent.rect.pivot[0] * parentSize[0],
+        -parent.rect.pivot[1] * parentSize[1],
+      ];
+      if (bakePos) o.pos = [
+        parentMin[0] + r.anchorMin[0] * parentSize[0]
+          + r.anchoredPosition[0] - r.pivot[0] * r.sizeDelta[0]
+          + r.pivot[0] * size[0],
+        parentMin[1] + r.anchorMin[1] * parentSize[1]
+          + r.anchoredPosition[1] - r.pivot[1] * r.sizeDelta[1]
+          + r.pivot[1] * size[1],
+        o.pos[2],
+      ];
+    } else if (parent) {
+      // RectTransform sous un Transform ordinaire : le parent est un
+      // point, les ancres ne s'étirent sur rien.
+      size = [
+        r.sizeDelta[0] + (r.anchorMax[0] - r.anchorMin[0]) * 0,
+        r.sizeDelta[1] + (r.anchorMax[1] - r.anchorMin[1]) * 0,
+      ];
+      if (bakePos) o.pos = [
+        r.anchoredPosition[0] - r.pivot[0] * r.sizeDelta[0]
+          + r.pivot[0] * size[0],
+        r.anchoredPosition[1] - r.pivot[1] * r.sizeDelta[1]
+          + r.pivot[1] * size[1],
+        o.pos[2],
+      ];
+    } else {
+      // Racine (Canvas) : pos sérialisée conservée, taille = sizeDelta
+      // (les ancres d'une racine World Space ne s'étirent sur rien).
+      size = [r.sizeDelta[0], r.sizeDelta[1]];
+    }
+    visiting.delete(o.id);
+    sizes.set(o.id, size);
+    return size;
+  };
+  for (const o of objects) layout(o);
+  return sizes;
 }
 
 /** Référence d'un mesh importé (voir GameObjectData.meshAsset). */
@@ -1502,6 +1617,11 @@ export function buildUnityExport(scene: SceneData, opts: UnityExportOptions = {}
     ids.set(o.id, { go: base, tr: base + 1, extra: [base + 2, base + 3, base + 4, base + 5, base + 6, base + 7] });
   });
   const childrenOf = (pid: string | null) => scene.objects.filter((o) => o.parentId === pid);
+  // Tailles de rect (ADR-0042) sans toucher aux positions éditées :
+  // l'export réécrit un vrai RectTransform dont anchoredPosition est
+  // recalculée depuis pos (déplacer une pancarte au gizmo survit).
+  const rectSizes = layoutRectTransforms(scene.objects, false);
+  const objectById = new Map(scene.objects.map((o) => [o.id, o]));
   const spawn = findSpawnObject(scene);
   const vrcWorld = scene.objects.find((o) => o.active && isVrcWorldObject(o));
   const descriptorObject = scene.objects.find((o) => o.active && hasSceneDescriptor(o));
@@ -1554,7 +1674,10 @@ NavMeshSettings:
     const components: { fileID: number }[] = [{ fileID: id.tr }];
     const compDocs: string[] = [];
 
-    if (isMeshKind(o.kind)) {
+    // Objet RectTransform importé : pas de quad MeshFilter (le vrai
+    // composant Image/Text/Canvas, placeholder documenté, dessine le
+    // rect dans Unity ; un quad à l'échelle locale serait faux).
+    if (isMeshKind(o.kind) && !o.rect) {
       const mf = nextExtra(); const mr = nextExtra();
       components.push({ fileID: mf }, { fileID: mr });
       compDocs.push(`--- !u!33 &${mf}
@@ -1586,7 +1709,7 @@ ${materialRefs}
   m_SortingLayerID: 0
   m_SortingOrder: 0`);
     }
-    if (o.collider !== "none" && isMeshKind(o.kind)) {
+    if (o.collider !== "none" && isMeshKind(o.kind) && !o.rect) {
       const cid = nextExtra();
       components.push({ fileID: cid });
       const cls = o.collider === "box" ? 65 : o.collider === "sphere" ? 135 : 136;
@@ -1806,7 +1929,49 @@ ${components.map((c) => `  - component: {fileID: ${c.fileID}}`).join("\n")}
     const [qx, qy, qz, qw] = quat(o.rot);
     const parentTr = o.parentId ? (ids.get(o.parentId)?.tr ?? 0) : 0;
     const kids = childrenOf(o.id);
-    docs.push(`--- !u!4 &${id.tr}
+    const childrenYaml = kids.length
+      ? "\n" + kids.map((k) => `  - {fileID: ${ids.get(k.id)?.tr ?? 0}}`).join("\n")
+      : " []";
+    if (o.rect) {
+      // RectTransform réécrit tel quel (ADR-0042) : ancres/pivot/
+      // sizeDelta d'origine, anchoredPosition recalculée depuis la
+      // position locale courante (inverse de layoutRectTransforms).
+      const r = o.rect;
+      const parent = o.parentId ? objectById.get(o.parentId) : undefined;
+      const parentSize = parent?.rect ? rectSizes.get(parent.id) : undefined;
+      const size = rectSizes.get(o.id) ?? r.sizeDelta;
+      const anchored: [number, number] = parent?.rect && parentSize
+        ? [
+          o.pos[0] + parent.rect.pivot[0] * parentSize[0]
+            - r.anchorMin[0] * parentSize[0]
+            + r.pivot[0] * r.sizeDelta[0] - r.pivot[0] * size[0],
+          o.pos[1] + parent.rect.pivot[1] * parentSize[1]
+            - r.anchorMin[1] * parentSize[1]
+            + r.pivot[1] * r.sizeDelta[1] - r.pivot[1] * size[1],
+        ]
+        : parent
+          ? [o.pos[0], o.pos[1]]
+          : r.anchoredPosition;
+      docs.push(`--- !u!224 &${id.tr}
+RectTransform:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: ${id.go}}
+  m_LocalRotation: {x: ${f(qx)}, y: ${f(qy)}, z: ${f(qz)}, w: ${f(qw)}}
+  m_LocalPosition: {x: ${f(o.pos[0])}, y: ${f(o.pos[1])}, z: ${f(o.pos[2])}}
+  m_LocalScale: {x: ${f(o.scale[0])}, y: ${f(o.scale[1])}, z: ${f(o.scale[2])}}
+  m_ConstrainProportionsScale: 0
+  m_Children:${childrenYaml}
+  m_Father: {fileID: ${parentTr}}
+  m_AnchorMin: {x: ${f(r.anchorMin[0])}, y: ${f(r.anchorMin[1])}}
+  m_AnchorMax: {x: ${f(r.anchorMax[0])}, y: ${f(r.anchorMax[1])}}
+  m_AnchoredPosition: {x: ${f(anchored[0])}, y: ${f(anchored[1])}}
+  m_SizeDelta: {x: ${f(r.sizeDelta[0])}, y: ${f(r.sizeDelta[1])}}
+  m_Pivot: {x: ${f(r.pivot[0])}, y: ${f(r.pivot[1])}}`);
+    } else {
+      docs.push(`--- !u!4 &${id.tr}
 Transform:
   m_ObjectHideFlags: 0
   m_CorrespondingSourceObject: {fileID: 0}
@@ -1818,8 +1983,9 @@ Transform:
   m_LocalPosition: {x: ${f(o.pos[0])}, y: ${f(o.pos[1])}, z: ${f(o.pos[2])}}
   m_LocalScale: {x: ${f(o.scale[0])}, y: ${f(o.scale[1])}, z: ${f(o.scale[2])}}
   m_ConstrainProportionsScale: 0
-  m_Children:${kids.length ? "\n" + kids.map((k) => `  - {fileID: ${ids.get(k.id)?.tr ?? 0}}`).join("\n") : " []"}
+  m_Children:${childrenYaml}
   m_Father: {fileID: ${parentTr}}`);
+    }
     docs.push(...compDocs);
   }
 
@@ -2229,6 +2395,10 @@ export function parseSceneJson(text: string): SceneData {
       lodLevel: typeof o.lodLevel === "number" && Number.isFinite(o.lodLevel)
         && o.lodLevel >= 0 ? Math.floor(o.lodLevel) : undefined,
       lodPreviewHidden: o.lodPreviewHidden === true ? true : undefined,
+      rect: normalizeRect(o.rect),
+      spriteSize: Array.isArray(o.spriteSize) && o.spriteSize.length >= 2
+        && Number.isFinite(o.spriteSize[0]) && Number.isFinite(o.spriteSize[1])
+        ? [Number(o.spriteSize[0]), Number(o.spriteSize[1])] : undefined,
       scriptFields: o.scriptFields && typeof o.scriptFields === "object"
         && !Array.isArray(o.scriptFields)
         && Object.keys(o.scriptFields).length
@@ -2299,12 +2469,80 @@ export interface UnityPrefabModification {
   objectReference?: { fileId: number; guid: string };
 }
 
+/**
+ * Cibles racine d'une instance quand le mapping fileID exact est
+ * inconnu (modèle FBX sans table du .meta, placeholder source absente,
+ * ADR-0042). Unity écrit toujours le transform complet de la racine
+ * (position + rotation) et son m_Name ; les overrides d'enfant sont
+ * partiels ou portent un autre fileID. Appliquer toutes les
+ * modifications m_LocalPosition/m_Name/m_IsActive à la racine — comme
+ * avant — déplaçait/renommait/masquait tout le banc dès qu'un enfant
+ * (dossier, pancarte, arche) avait un override dans la scène.
+ * Renvoie les clés « guid:fileID » des cibles racine transform et
+ * GameObject (null si indéterminable : rien n'est appliqué à la
+ * racine plutôt que d'y appliquer l'override d'un enfant).
+ */
+export function prefabRootModificationTargets(
+  modifications: UnityPrefabModification[],
+): { transformKey: string | null; gameObjectKey: string | null } {
+  const keyOf = (m: UnityPrefabModification) => `${m.targetGuid}:${m.targetFileId}`;
+  const transformGroups = new Map<string, Set<string>>();
+  const gameObjectGroups = new Map<string, Set<string>>();
+  for (const mod of modifications) {
+    const rootField = mod.propertyPath.split(".")[0] ?? "";
+    if (/^(m_LocalPosition|m_LocalRotation|m_LocalScale|m_LocalEulerAnglesHint|m_AnchoredPosition)$/.test(rootField)) {
+      const set = transformGroups.get(keyOf(mod)) ?? new Set<string>();
+      set.add(mod.propertyPath);
+      transformGroups.set(keyOf(mod), set);
+    } else if (/^(m_Name|m_IsActive|m_TagString|m_Layer)$/.test(rootField)) {
+      const set = gameObjectGroups.get(keyOf(mod)) ?? new Set<string>();
+      set.add(rootField);
+      gameObjectGroups.set(keyOf(mod), set);
+    }
+  }
+  // Transform racine : groupe complet position xyz + rotation
+  // (quaternion xyzw ou hint xyz) ; le premier dans l'ordre du fichier
+  // si un enfant est lui aussi complètement overridé.
+  let transformKey: string | null = null;
+  for (const [key, paths] of transformGroups) {
+    const hasPos = ["x", "y", "z"].every((a) => paths.has(`m_LocalPosition.${a}`));
+    const hasRot = ["x", "y", "z", "w"].every((a) => paths.has(`m_LocalRotation.${a}`))
+      || ["x", "y", "z"].every((a) => paths.has(`m_LocalEulerAnglesHint.${a}`));
+    if (hasPos && hasRot) { transformKey = key; break; }
+  }
+  if (!transformKey && transformGroups.size === 1) {
+    transformKey = [...transformGroups.keys()][0] ?? null;
+  }
+  // GameObject racine : premier groupe portant m_Name dans l'ordre du
+  // fichier (Unity écrit le nom d'instance de la racine ; un enfant
+  // renommé/inactivé forme un groupe ultérieur, souvent plus fourni —
+  // le préférer renommait la racine avec le nom de l'enfant).
+  let gameObjectKey: string | null = null;
+  const named = [...gameObjectGroups.entries()]
+    .filter(([, fields]) => fields.has("m_Name"));
+  if (named.length) gameObjectKey = named[0]?.[0] ?? null;
+  else if (gameObjectGroups.size === 1) {
+    gameObjectKey = [...gameObjectGroups.keys()][0] ?? null;
+  }
+  return { transformKey, gameObjectKey };
+}
+
 /** Instance de prefab lue dans un YAML (scène ou prefab imbriqué). */
 export interface UnityPrefabInstanceInfo {
   fileId: number;
   sourceGuid: string;
   transformParentFileId: number;
   modifications: UnityPrefabModification[];
+  // Objets/composants retirés dans l'instance (m_RemovedGameObjects /
+  // m_RemovedComponents, ADR-0042) : sans eux, un banc retiré dans la
+  // scène réapparaissait à sa place de prefab.
+  removedGameObjects: { fileId: number; guid: string }[];
+  removedComponents: { fileId: number; guid: string }[];
+  // Composants ajoutés sur un enfant du prefab (m_AddedComponents) :
+  // cible source + fileID du document ajouté dans ce fichier.
+  addedComponents: {
+    targetFileId: number; targetGuid: string; addedFileId: number;
+  }[];
   /** Objet placeholder créé en attendant le dépliage (projectZip). */
   placeholderObjectId: string;
 }
@@ -2335,6 +2573,20 @@ export interface UnityYamlDetailed {
   // d'appliquer les modifications d'instance de prefab au bon champ
   // (m_Enabled d'un renderer ≠ m_Enabled d'un script).
   componentInfoByFileId: Map<number, { cls: number; className: string }>;
+  // Sprite (SpriteRenderer 212, Image/RawImage UI) par objet : texture
+  // à résoudre dans le zip (projectZip), comme les meshes par GUID.
+  spriteRefByObjectId: Map<string, { fileId: number; guid: string }>;
+  // Composants ajoutés sur un enfant de prefab : documents dont
+  // m_GameObject est un GameObject « stripped » de ce fichier. Le
+  // dépliage (projectZip) les rattache à l'objet cloné correspondant
+  // (image/texte/mesh ajouté sur une arche ou un banc de prefab).
+  addedComponentDocs: {
+    fileId: number; cls: number; className: string; body: string;
+    strippedGoFileId: number;
+  }[];
+  // Niveaux LOD dont le renderer est un document stripped (enfant de
+  // prefab imbriqué) : résolus après dépliage par projectZip.
+  lodByStrippedFileId: Map<number, { level: number; previewHidden: boolean }>;
 }
 
 // Classes réelles du SDK/Unity (m_EditorClassIdentifier) -> composants de
@@ -2498,6 +2750,18 @@ export function parseUnityYamlDetailed(
   const componentToGo = new Map<number, number>();
   const componentInfoByFileId: UnityYamlDetailed["componentInfoByFileId"] = new Map();
   const rendererEnabledByGo = new Map<number, boolean>();
+  // RectTransform (224) par GameObject, SpriteRenderer (212) et
+  // TextMesh (102) : pancartes/images/UI d'un projet réel (ADR-0042).
+  const rectByGo = new Map<number, RectTransformData>();
+  const spriteByGo = new Map<number, {
+    fileId: number; guid: string; size: [number, number];
+    flipX: boolean; flipY: boolean; color?: string;
+  }>();
+  const textMeshByGo = new Map<number, { text: string; fontSize: number; color?: string }>();
+  const addedComponentDocs: UnityYamlDetailed["addedComponentDocs"] = [];
+  const strippedGoFileIds = new Set(
+    parsed.filter((d) => d.stripped && d.cls === 1).map((d) => d.fileId),
+  );
   // LODGroup (classe 205) : groupes bruts (niveaux -> fileID des
   // renderers), résolus après la boucle quand componentToGo est
   // complet — un LODGroup peut précéder ses renderers dans le fichier.
@@ -2570,8 +2834,53 @@ export function parseUnityYamlDetailed(
     if (d.cls === 4 || d.cls === 224) { // Transform / RectTransform
       transforms.set(d.fileId, d);
       if (goRef) trByGo.set(goRef, d);
+      if (d.cls === 224 && goRef) {
+        const pair = (name: string, fallback: [number, number]): [number, number] => {
+          const m = new RegExp(`${name}: \\{x: ([-\\d.eE]+), y: ([-\\d.eE]+)`).exec(d.body);
+          return m ? [Number(m[1]), Number(m[2])] : fallback;
+        };
+        rectByGo.set(goRef, {
+          anchorMin: pair("m_AnchorMin", [0.5, 0.5]),
+          anchorMax: pair("m_AnchorMax", [0.5, 0.5]),
+          anchoredPosition: pair("m_AnchoredPosition", [0, 0]),
+          sizeDelta: pair("m_SizeDelta", [100, 100]),
+          pivot: pair("m_Pivot", [0.5, 0.5]),
+        });
+      }
     }
     if (!goRef) continue;
+    // Composant ajouté sur un enfant de prefab : son m_GameObject est
+    // le GameObject stripped de l'enfant. Il ne s'attache à aucun objet
+    // de ce fichier ; projectZip le rattache au clone déplié.
+    if (strippedGoFileIds.has(goRef) && d.cls !== 4 && d.cls !== 224) {
+      addedComponentDocs.push({
+        fileId: d.fileId, cls: d.cls,
+        className: d.cls === 114 ? monoClassName(d.body) : "",
+        body: d.body, strippedGoFileId: goRef,
+      });
+      continue;
+    }
+    if (d.cls === 212) { // SpriteRenderer
+      const spriteRef = /m_Sprite: \{fileID: (-?\d+)(?:, guid: ([0-9a-fA-F]{32}))?/.exec(d.body);
+      const sizeM = /m_Size: \{x: ([-\d.eE]+), y: ([-\d.eE]+)\}/.exec(d.body);
+      if (field(d.body, "m_Enabled") === "0") rendererEnabledByGo.set(goRef, false);
+      spriteByGo.set(goRef, {
+        fileId: Number(spriteRef?.[1] ?? 0),
+        guid: (spriteRef?.[2] ?? "").toLowerCase(),
+        size: sizeM ? [Number(sizeM[1]), Number(sizeM[2])] : [1, 1],
+        flipX: field(d.body, "m_FlipX") === "1",
+        flipY: field(d.body, "m_FlipY") === "1",
+        color: rgbToHex(d.body, "m_Color"),
+      });
+    }
+    if (d.cls === 102) { // TextMesh
+      const rawText = field(d.body, "m_Text") ?? "";
+      textMeshByGo.set(goRef, {
+        text: rawText.replace(/^"|"$/g, "").replace(/\\n/g, "\n"),
+        fontSize: num(d.body, "m_FontSize") ?? 0,
+        color: rgbToHex(d.body, "m_Color"),
+      });
+    }
     if (d.cls === 33 || d.cls === 137) { // MeshFilter / SkinnedMeshRenderer
       const meshRef = /m_Mesh: \{fileID: (-?\d+)(?:, guid: ([0-9a-fA-F]{32}))?/.exec(d.body);
       const meshId = Number(meshRef?.[1] ?? 0);
@@ -2664,18 +2973,35 @@ export function parseUnityYamlDetailed(
   // ou, si seul le LOD courant était activé dans le YAML, le modèle
   // semble absent dès qu'on s'éloigne.
   const lodByGo = new Map<number, { level: number; previewHidden: boolean }>();
+  // Renderers LOD stripped (enfants de prefab imbriqué, ADR-0042) :
+  // le niveau est résolu après dépliage, sinon tous les LOD d'un
+  // modèle en prefab se superposaient (ou le fin restait masqué).
+  const lodByStrippedFileId = new Map<number, { level: number; previewHidden: boolean }>();
+  const strippedFileIds = new Set(
+    parsed.filter((d) => d.stripped).map((d) => d.fileId),
+  );
   for (const levels of lodGroupsRaw) {
     const present = levels
       .map((renderers, level) => ({ level, renderers }))
-      .filter(({ renderers }) => renderers.some((id) => componentToGo.has(id)));
+      .filter(({ renderers }) => renderers.some(
+        (id) => componentToGo.has(id) || strippedFileIds.has(id),
+      ));
     const shownLevel = present[0]?.level;
     for (const { level, renderers } of present) {
       for (const rendererId of renderers) {
         const go = componentToGo.get(rendererId);
-        if (!go) continue;
-        const prev = lodByGo.get(go);
-        if (!prev || level < prev.level) {
-          lodByGo.set(go, { level, previewHidden: level !== shownLevel });
+        if (go) {
+          const prev = lodByGo.get(go);
+          if (!prev || level < prev.level) {
+            lodByGo.set(go, { level, previewHidden: level !== shownLevel });
+          }
+        } else if (strippedFileIds.has(rendererId)) {
+          const prev = lodByStrippedFileId.get(rendererId);
+          if (!prev || level < prev.level) {
+            lodByStrippedFileId.set(rendererId, {
+              level, previewHidden: level !== shownLevel,
+            });
+          }
         }
       }
     }
@@ -2687,6 +3013,7 @@ export function parseUnityYamlDetailed(
   for (const [go, tr] of trByGo) goByTransform.set(tr.fileId, go);
 
   const fatherFileIdByObjectId = new Map<string, number>();
+  const spriteRefByObjectId = new Map<string, { fileId: number; guid: string }>();
   const unrecognized = new Map<string, number>();
   const scene: SceneData = {
     name: fileName.replace(/\.(unity|prefab)$/i, "") || "ImportedScene",
@@ -2803,6 +3130,17 @@ export function parseUnityYamlDetailed(
         unrecognized.set(label, (unrecognized.get(label) ?? 0) + 1);
         continue;
       }
+      if (className === "Image" || className === "RawImage") {
+        const spriteRef = /m_(?:Sprite|Texture): \{fileID: (-?\d+)(?:, guid: ([0-9a-fA-F]{32}))?/.exec(mono.body);
+        if (spriteRef?.[2]) {
+          spriteRefByObjectId.set(o.id, {
+            fileId: Number(spriteRef[1] ?? 0),
+            guid: spriteRef[2].toLowerCase(),
+          });
+        }
+        const imageColor = rgbToHex(mono.body, "m_Color");
+        if (imageColor) o.color = imageColor;
+      }
       const monoEnabled = field(mono.body, "m_Enabled") !== "0";
       vrc = setVrcComponentEnabled(vrc, key, monoEnabled);
       if (!monoEnabled && (key === "uiImage" || key === "uiText" || key === "textMeshPro")) {
@@ -2875,6 +3213,21 @@ export function parseUnityYamlDetailed(
       else if (vrc.mirror && (kind === "quad" || kind === "plane")) o.kind = "mirror";
       else if (vrc.portalMarker && kind === "empty") o.kind = "portal";
       else if (vrc.avatarPedestal && kind === "empty") o.kind = "pedestal";
+      // UI / pancartes (ADR-0042) : sans kind mesh, une Image, un
+      // texte TMP ou un Canvas importés n'étaient qu'un point gizmo
+      // invisible à la place de la pancarte. Le plan d'aperçu prend
+      // la taille du RectTransform (Editor3D), pas l'échelle locale.
+      else if (kind === "empty" && vrc.canvas) o.kind = "uiCanvas";
+      else if (kind === "empty" && vrc.uiImage.enabled) o.kind = "uiImage";
+      else if (kind === "empty" && (vrc.uiText.enabled || vrc.textMeshPro.enabled)) o.kind = "uiText";
+      else if (kind === "empty" && vrc.uiButton.enabled) o.kind = "uiButton";
+      else if (kind === "empty" && vrc.uiToggle.enabled) o.kind = "uiToggle";
+      else if (kind === "empty" && vrc.uiSlider.enabled) o.kind = "uiSlider";
+      else if (kind === "empty" && vrc.uiInputField.enabled) o.kind = "uiInputField";
+      else if (kind === "empty" && vrc.uiDropdown.enabled) o.kind = "uiDropdown";
+      else if (kind === "empty" && vrc.scrollRect.enabled) o.kind = "uiScrollView";
+      else if (kind === "empty" && spriteByGo.has(fileId)) o.kind = "imageFrame";
+      else if (kind === "empty" && textMeshByGo.has(fileId)) o.kind = "textPanel";
     }
     const meshRef = meshRefByGo.get(fileId);
     const terrainRef = terrainRefByGo.get(fileId);
@@ -2904,6 +3257,39 @@ export function parseUnityYamlDetailed(
       if (father) fatherFileIdByObjectId.set(o.id, father);
       const parentGo = father ? goByTransform.get(father) : undefined;
       o.parentId = parentGo ? (idByGo.get(parentGo) ?? null) : null;
+    }
+    const rect = rectByGo.get(fileId);
+    if (rect) o.rect = rect;
+    const sprite = spriteByGo.get(fileId);
+    if (sprite) {
+      // SpriteRenderer : taille monde = m_Size × échelle locale,
+      // flip = échelle négative, comme Unity. Le plan d'aperçu fait
+      // 1×1 : l'échelle porte donc la taille du sprite.
+      if (sprite.guid) {
+        spriteRefByObjectId.set(o.id, { fileId: sprite.fileId, guid: sprite.guid });
+      }
+      if (sprite.color) o.color = sprite.color;
+      o.scale = [
+        o.scale[0] * Math.abs(sprite.size[0]) * (sprite.flipX ? -1 : 1),
+        o.scale[1] * Math.abs(sprite.size[1]) * (sprite.flipY ? -1 : 1),
+        o.scale[2],
+      ];
+      o.spriteSize = [Math.abs(sprite.size[0]), Math.abs(sprite.size[1])];
+      o.collider = "none";
+    }
+    const textMesh = textMeshByGo.get(fileId);
+    if (textMesh) {
+      const vrcText = normalizeVrc(o.vrc);
+      o.vrc = {
+        ...vrcText,
+        textMeshPro: {
+          ...vrcText.textMeshPro, enabled: true,
+          text: textMesh.text,
+          ...(textMesh.fontSize > 0 ? { fontSize: textMesh.fontSize } : {}),
+        },
+      };
+      if (textMesh.color) o.color = textMesh.color;
+      o.collider = "none";
     }
     scene.objects.push(o);
   }
@@ -2944,8 +3330,38 @@ export function parseUnityYamlDetailed(
           : undefined,
       });
     }
+    // Objets/composants retirés ou ajoutés dans l'instance (ADR-0042).
+    const removedRefs = (fieldName: string) => {
+      const block = new RegExp(
+        `${fieldName}:\\s*\\n((?:\\s*- \\{[^}]+\\}\\s*\\n?)+)`,
+      ).exec(doc.body)?.[1] ?? "";
+      return [...block.matchAll(/- \{fileID: (-?\d+)(?:, guid: ([0-9a-fA-F]{32}))?/g)]
+        .map((m) => ({
+          fileId: Number(m[1] ?? 0),
+          guid: (m[2] ?? "").toLowerCase(),
+        }));
+    };
+    const removedGameObjects = removedRefs("m_RemovedGameObjects");
+    const removedComponents = removedRefs("m_RemovedComponents");
+    const addedComponents = [...doc.body.matchAll(
+      /- targetCorrespondingSourceObject: \{fileID: (-?\d+)(?:, guid: ([0-9a-fA-F]{32}))?[^}]*\}\s*\n\s*insertIndex: -?\d+\s*\n\s*addedComponent: \{fileID: (-?\d+)\}/g,
+    )].map((m) => ({
+      targetFileId: Number(m[1] ?? 0),
+      targetGuid: (m[2] ?? "").toLowerCase(),
+      addedFileId: Number(m[3] ?? 0),
+    }));
     const sourceName = opts.sourceNameByGuid?.get(sourceGuid) ?? "";
-    const nameMod = modifications.find((mod) => mod.propertyPath === "m_Name")?.value;
+    // Placeholder : seuls les mods de la RACINE (transform complet +
+    // m_Name racine) le placent/nomment — un override d'enfant ne doit
+    // pas déplacer tout le prefab (ADR-0042).
+    const rootTargets = prefabRootModificationTargets(modifications);
+    const isRootMod = (mod: UnityPrefabModification): boolean => {
+      const key = `${mod.targetGuid}:${mod.targetFileId}`;
+      return key === rootTargets.transformKey || key === rootTargets.gameObjectKey;
+    };
+    const nameMod = modifications.find(
+      (mod) => mod.propertyPath === "m_Name" && isRootMod(mod),
+    )?.value;
     const displayName = nameMod
       || sourceName.replace(/\.(prefab|fbx|obj|gltf|glb)$/i, "")
       || "Prefab (source absente)";
@@ -2962,6 +3378,7 @@ export function parseUnityYamlDetailed(
     const quat = [0, 0, 0, 1];
     let hasQuat = false;
     for (const mod of modifications) {
+      if (!isRootMod(mod)) continue;
       const value = Number(mod.value);
       if (!Number.isFinite(value)) {
         if (mod.propertyPath === "m_IsActive") placeholder.active = mod.value !== "0";
@@ -2998,9 +3415,16 @@ export function parseUnityYamlDetailed(
     scene.objects.push(placeholder);
     prefabInstances.push({
       fileId: doc.fileId, sourceGuid, transformParentFileId,
-      modifications, placeholderObjectId: placeholder.id,
+      modifications, removedGameObjects, removedComponents,
+      addedComponents, placeholderObjectId: placeholder.id,
     });
   }
+  // Mise en page RectTransform (ADR-0042) : pos du pivot recalculée
+  // depuis ancres/anchoredPosition/pivot et taille du parent, comme
+  // Unity — le m_LocalPosition sérialisé d'un enfant UI peut être
+  // périmé (layout group, canvas redimensionné) et anchoredPosition
+  // brut décalait les pancartes de la demi-largeur du Canvas.
+  layoutRectTransforms(scene.objects);
   // VRCWorld importé (prefab déplié, placeholder descriptor, GUID SDK
   // inconnu…) : descriptor + spawn inhérents, enfant Spawn Point repéré.
   normalizeVrcWorldObjects(scene.objects);
@@ -3059,6 +3483,9 @@ export function parseUnityYamlDetailed(
     terrainRefByObjectId,
     materialGuidsByObjectId,
     componentInfoByFileId,
+    spriteRefByObjectId,
+    addedComponentDocs,
+    lodByStrippedFileId,
   };
 }
 

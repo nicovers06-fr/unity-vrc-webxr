@@ -8,7 +8,7 @@ import * as THREE from "three";
 import { TransformControls } from "three/addons/controls/TransformControls.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import {
-  isLightKind, isMeshKind, objectMaterialSlots,
+  isLightKind, isMeshKind, layoutRectTransforms, objectMaterialSlots,
   type GameObjectData, type SceneData, type Vec3,
 } from "./model";
 import {
@@ -363,7 +363,11 @@ function geometryFor(kind: GameObjectData["kind"]): THREE.BufferGeometry {
   switch (kind) {
     case "sphere": case "audioZone": return new THREE.SphereGeometry(0.5, 32, 20);
     case "capsule": case "pickupProp": return new THREE.CapsuleGeometry(0.5, 1, 8, 20);
-    case "cylinder": case "teleportPad": case "teleportDestination":
+    case "cylinder":
+      // Cylindre builtin Unity : rayon 0,5, hauteur 2 — à hauteur 1
+      // les piliers/arches importés étaient écrasés de moitié.
+      return new THREE.CylinderGeometry(0.5, 0.5, 2, 28);
+    case "teleportPad": case "teleportDestination":
       return new THREE.CylinderGeometry(0.5, 0.5, 1, 28);
     case "plane": case "floor": case "ceiling": return new THREE.PlaneGeometry(10, 10);
     case "quad": case "mirror": case "video": case "textPanel":
@@ -439,7 +443,7 @@ function panelTextOf(o: GameObjectData): string {
   return "";
 }
 
-function textSprite(text: string): THREE.Sprite {
+function textSprite(text: string, width = 0.92, height = 0.23): THREE.Sprite {
   const canvas = document.createElement("canvas");
   canvas.width = 1024; canvas.height = 256;
   const ctx = canvas.getContext("2d");
@@ -455,7 +459,7 @@ function textSprite(text: string): THREE.Sprite {
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false }));
-  sprite.scale.set(0.92, 0.23, 1);
+  sprite.scale.set(width, height, 1);
   // Devant le panneau, côté spectateur : -Z Unity = +Z Three.js.
   sprite.position.z = 0.06;
   sprite.renderOrder = 5;
@@ -1286,6 +1290,10 @@ export class Editor3D {
         current = current.parentId ? byId.get(current.parentId) : undefined;
       }
     }
+    // Tailles de RectTransform (ADR-0042) : le plan UI prend la
+    // taille du rect (ancres + sizeDelta), l'échelle locale reste
+    // celle d'Unity (souvent 0,01 sur un Canvas World Space).
+    const rectSizes = layoutRectTransforms(sceneData.objects, false);
     for (const o of sceneData.objects) {
       seen.add(o.id);
       let group = this.objects.get(o.id);
@@ -1295,12 +1303,16 @@ export class Editor3D {
         ? `${o.meshAsset.assetId}|${o.meshAsset.assetId && cachedImportedMesh(o.meshAsset.assetId) ? "geo" : "bounds"}|${o.meshAsset.boundsMin.join(",")}|${o.meshAsset.boundsMax.join(",")}`
         : "";
       const textureKey = this.textureKeyOf(o);
+      const rectSize = o.rect ? rectSizes.get(o.id) : undefined;
+      const rectKey = rectSize ? `${rectSize[0]}x${rectSize[1]}` : "";
       if (!group || group.userData.kind !== o.kind || group.userData.panelText !== panelText
         || group.userData.previewFamily !== previewFamily
         || group.userData.textureId !== textureKey
-        || group.userData.meshAssetKey !== meshAssetKey) {
+        || group.userData.meshAssetKey !== meshAssetKey
+        || group.userData.rectKey !== rectKey) {
         if (group) { group.parent?.remove(group); }
-        group = this.buildObject(o);
+        group = this.buildObject(o, rectSize);
+        group.userData.rectKey = rectKey;
         this.objects.set(o.id, group);
       }
       // parent
@@ -1593,7 +1605,10 @@ export class Editor3D {
     });
   }
 
-  private buildObject(o: GameObjectData): THREE.Group {
+  private buildObject(
+    o: GameObjectData,
+    rectSize?: [number, number],
+  ): THREE.Group {
     const group = new THREE.Group();
     group.userData.goId = o.id;
     group.userData.kind = o.kind;
@@ -1678,18 +1693,30 @@ export class Editor3D {
       mesh.castShadow = o.kind !== "plane" && o.kind !== "floor" && o.kind !== "ceiling";
       mesh.receiveShadow = true;
       if (o.kind === "plane" || o.kind === "floor" || o.kind === "ceiling") mesh.rotation.x = -Math.PI / 2;
+      // RectTransform importé : plan 1×1 dimensionné par le rect
+      // (unités Canvas), pas par l'échelle locale (ADR-0042).
+      if (rectSize) mesh.scale.set(rectSize[0], rectSize[1], 1);
       // Émission/transparence par défaut des kinds (écrans, pads, zones)
       // vivent dans MaterialSettings (defaultMaterial) et sont appliquées
       // par updateObjectVisual, réglables dans l'Inspector.
       if (["respawnZone", "audioZone", "placementZoneBox"].includes(o.kind)) mesh.castShadow = false;
       const label = panelTextOf(o);
-      if (label) group.add(textSprite(label));
+      if (label) {
+        group.add(rectSize
+          ? textSprite(
+            label,
+            Math.abs(rectSize[0]) * 0.92,
+            Math.min(Math.abs(rectSize[1]) * 0.8, Math.abs(rectSize[0]) * 0.23),
+          )
+          : textSprite(label));
+      }
       if (o.kind === "uiToggle") {
         const box = new THREE.Mesh(
           new THREE.BoxGeometry(0.14, 0.5, 0.05),
           new THREE.MeshBasicMaterial({ color: o.vrc?.uiToggle?.isOn ? "#4ade80" : "#64748b" }),
         );
-        box.position.set(-0.4, 0, 0.04);
+        box.position.set(-0.4 * (rectSize?.[0] ?? 1), 0, 0.04);
+        if (rectSize) box.scale.set(rectSize[0], rectSize[1], 1);
         group.add(box);
       }
       if (o.kind === "uiSlider") {
@@ -1701,11 +1728,15 @@ export class Editor3D {
           new THREE.MeshBasicMaterial({ color: "#94a3b8" }),
         );
         track.position.set(0, 0, 0.03);
+        if (rectSize) track.scale.set(rectSize[0], rectSize[1], 1);
         const handle = new THREE.Mesh(
           new THREE.SphereGeometry(0.09, 16, 12),
           new THREE.MeshBasicMaterial({ color: "#facc15" }),
         );
-        handle.position.set(-0.45 + ratio * 0.9, 0, 0.06);
+        handle.position.set(
+          (-0.45 + ratio * 0.9) * (rectSize?.[0] ?? 1), 0, 0.06,
+        );
+        if (rectSize) handle.scale.set(rectSize[1], rectSize[1], 1);
         group.add(track, handle);
       }
       mesh.name = "mesh";

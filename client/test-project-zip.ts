@@ -1500,10 +1500,12 @@ Material:
     JSON.stringify(bouton && [bouton.pos, bouton.vrc.uiButton]));
   const modsWarning = imported.warnings.find((w) => w.includes("Modifications d'instance"));
   const appliedCount = Number(/(\d+) appliquée/.exec(modsWarning ?? "")?.[1] ?? 0);
+  // ADR-0042 : m_SizeDelta est désormais appliqué au RectTransform
+  // (plus dans le reste catégorisé), AnchoredPosition recalculée.
   check("mods prefab : bilan chiffré, reste catégorisé avec exemples",
-    appliedCount >= 14
-    && Boolean(modsWarning?.includes("mise en page UI"))
-    && Boolean(modsWarning?.includes("m_SizeDelta"))
+    appliedCount >= 15
+    && bouton?.rect?.sizeDelta[0] === 200
+    && !modsWarning?.includes("m_SizeDelta")
     && Boolean(modsWarning?.includes("cible introuvable"))
     && Boolean(modsWarning?.includes("sans effet dans l'aperçu")),
     modsWarning ?? imported.warnings.join(" | "));

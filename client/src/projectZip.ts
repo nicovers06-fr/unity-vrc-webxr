@@ -42,8 +42,9 @@
 import {
   UNITY_CLASS_TO_COMPONENT, UNITY_FIELD_ALIASES, VRC_COMPONENT_CATALOG,
   applyFloorSkinIfLegacyDefault, cleanProjectName, makeObject, newId, normalizeVrc,
-  collectImportedSourceGuids, normalizeVrcWorldObjects, parseSceneJson,
-  parseUnityYaml, parseUnityYamlDetailed, setVrcComponentEnabled,
+  collectImportedSourceGuids, layoutRectTransforms, normalizeVrcWorldObjects,
+  parseSceneJson, parseUnityYaml, parseUnityYamlDetailed,
+  prefabRootModificationTargets, setVrcComponentEnabled,
   type GameObjectData, type ProjectPrefab, type SceneData,
   type UnityPrefabInstanceInfo, type UnityYamlDetailed,
 } from "./model";
@@ -55,7 +56,7 @@ import {
   scaleImportedModel, unityMeshAssetBounds,
   type ImportedModel,
 } from "./importedAssets";
-import { eulerDegFromQuatUnity } from "./unityTransform";
+import { eulerDegFromQuatUnity, quatFromEulerDegUnity } from "./unityTransform";
 import {
   meshRecord, type StoredImportedAsset,
 } from "./importedAssetStore";
@@ -1443,6 +1444,30 @@ async function importProjectZipInner(
 
   const modelCache = new Map<string, Promise<ImportedModel | null>>();
   const modelErrorByGuid = new Map<string, string>();
+  // Table fileID -> nom du .meta ModelImporter (internalIDToNameTable /
+  // fileIDToRecycleName, ADR-0042) : c'est elle qui relie les
+  // modifications d'instance (ciblées par fileID généré par Unity) au
+  // nœud FBX/OBJ/glTF visé — racine, dossier de banc, arche — et le
+  // fileID d'un MeshFilter à sa géométrie exacte. Sans elle, tout
+  // override d'enfant de modèle retombait sur la racine synthétique.
+  const modelFileIdNamesByGuid = new Map<string, Map<number, string>>();
+  const parseModelFileIdNames = (metaText: string): Map<number, string> => {
+    const names = new Map<number, string>();
+    for (const m of metaText.matchAll(
+      /- first: \{fileID: (-?\d+)\}\s*\n\s*second: (.+)/g,
+    )) {
+      const name = (m[2] ?? "").trim().replace(/^"|"$/g, "");
+      if (name) names.set(Number(m[1] ?? 0), name);
+    }
+    const recycle = /fileIDToRecycleName:\s*\n((?:\s+-?\d+: .+\n?)+)/.exec(metaText)?.[1] ?? "";
+    for (const m of recycle.matchAll(/^\s+(-?\d+): (.+)$/gm)) {
+      const name = (m[2] ?? "").trim().replace(/^"|"$/g, "");
+      if (name && !names.has(Number(m[1] ?? 0))) {
+        names.set(Number(m[1] ?? 0), name);
+      }
+    }
+    return names;
+  };
   const loadModel = (guid: string): Promise<ImportedModel | null> => {
     const cached = modelCache.get(guid);
     if (cached) return cached;
@@ -1508,6 +1533,8 @@ async function importProjectZipInner(
         const metaEntry = byPath.get(`${path}.meta`);
         if (metaEntry) {
           const metaText = await readText(metaEntry);
+          const fileIdNames = parseModelFileIdNames(metaText);
+          if (fileIdNames.size) modelFileIdNamesByGuid.set(guid, fileIdNames);
           const globalScale = Number(
             /^\s*globalScale:\s*([-\d.eE]+)/m.exec(metaText)?.[1] ?? 1,
           );
@@ -1751,7 +1778,17 @@ async function importProjectZipInner(
       unresolved(modelErrorByGuid.get(ref.guid) ?? "modèle illisible");
       return;
     }
-    const pick = pickGeometry(model, pickName ?? o.name);
+    // Géométrie exacte par fileID du .meta (ADR-0042) : le nom de
+    // l'objet dans la scène (renommé « Banc (1) ») ne désigne pas le
+    // mesh ; sans table, repli historique par nom puis par taille.
+    const geometryNameByFileId = modelFileIdNamesByGuid.get(ref.guid)
+      ?.get(ref.fileId);
+    const exactIndex = geometryNameByFileId
+      ? model.geometries.findIndex((g) => g.name === geometryNameByFileId)
+      : -1;
+    const pick = exactIndex >= 0
+      ? { index: exactIndex, matchedByName: true }
+      : pickGeometry(model, pickName ?? o.name);
     const picked = model.geometries[pick.index];
     if (!picked) { unresolved("modèle sans géométrie"); return; }
     if (picked.geometry.triangleCount === 0) {
@@ -1810,6 +1847,14 @@ async function importProjectZipInner(
     // (m_Enabled d'un MeshRenderer ≠ m_Enabled d'un script).
     componentInfoByKey: Map<string, { cls: number; className: string }>;
     rootObjectId: string;
+    // Template de modèle 3D (FBX/OBJ/glTF) : racine synthétique +
+    // nœuds ; les cibles racine sont identifiées par groupe de mods
+    // (ADR-0042), les enfants par la table fileID du .meta.
+    isModel?: boolean;
+    // Clés guid:fileID présentes dans plusieurs instances du même
+    // prefab imbriqué : cible indécidable, jamais appliquée au hasard
+    // sur le mauvais banc/arche (ADR-0042).
+    ambiguousGuidFileIds?: Set<string>;
   }
   const templateCache = new Map<string, Promise<PrefabTemplate | null>>();
   const templateErrorByGuid = new Map<string, string>();
@@ -1831,15 +1876,20 @@ async function importProjectZipInner(
     componentInfoByKey: Map<string, { cls: number; className: string }>,
     rootObjectId: string,
     instance: UnityPrefabInstanceInfo,
+    templateFlags: { isModel?: boolean; ambiguousGuidFileIds?: Set<string> } = {},
   ): Promise<void> => {
     const byId = new Map(clones.map((o) => [o.id, o]));
     const quatByObject = new Map<string, [number, number, number, number]>();
     const eulerHintByObject = new Map<string, [number, number, number]>();
     const rootish = /^(m_Name|m_IsActive|m_TagString|m_Layer|m_LocalPosition\.|m_LocalRotation\.|m_LocalScale\.|m_LocalEulerAnglesHint\.|m_AnchoredPosition\.)/;
-    // Instance de modèle (FBX/OBJ/glTF) : les fileID cibles sont ceux
-    // générés par le ModelImporter Unity, inconnus ici. Le transform de
-    // racine part sur la racine synthétique ; un mod matériau/mesh part
-    // sur l'unique objet à mesh quand il n'y en a qu'un.
+    // Instance de modèle (FBX/OBJ/glTF, ADR-0042) : les fileID cibles
+    // sont ceux du ModelImporter, reliés aux nœuds par la table du
+    // .meta quand elle existe. La racine est identifiée par son
+    // groupe de mods complet (transform + m_Name) et part toujours
+    // sur la racine synthétique ; un override d'enfant sans table est
+    // signalé, jamais appliqué à la racine (il déplaçait tout le
+    // modèle à la position locale de l'enfant).
+    const rootTargets = prefabRootModificationTargets(instance.modifications);
     const meshClones = clones.filter((o) => o.meshAsset?.assetId);
     const ignore = (category: string, example: string): void => {
       noteReason(ignoredModCategories, category, example);
@@ -1850,7 +1900,7 @@ async function importProjectZipInner(
     const categorize = (propertyPath: string): string => {
       const rootField = propertyPath.split(".")[0] ?? propertyPath;
       if (/^(m_SizeDelta|m_AnchorMin|m_AnchorMax|m_Pivot|m_Padding|m_ChildAlignment|m_ChildForceExpandWidth|m_ChildForceExpandHeight|m_ChildControlWidth|m_ChildControlHeight|m_ChildScaleWidth|m_ChildScaleHeight|m_StartCorner|m_StartAxis|m_CellSize|m_Constraint|m_ConstraintCount|m_MinWidth|m_MinHeight|m_PreferredWidth|m_PreferredHeight|m_FlexibleWidth|m_FlexibleHeight|m_LayoutPriority|m_IgnoreLayout)$/.test(rootField)) {
-        return "mise en page UI (RectTransform/Layout, non modélisée)";
+        return "mise en page UI LayoutGroup (recalculée par Unity, positions sérialisées conservées)";
       }
       if (/^(m_Navigation|m_Transition|m_Colors|m_SpriteState|m_AnimationTriggers|m_TargetGraphic|m_OnClick|m_OnValueChanged|m_OnEndEdit|m_OnSelect|m_OnDeselect)$/.test(rootField)) {
         return "navigation/événements UI (branchements Unity)";
@@ -1909,12 +1959,19 @@ async function importProjectZipInner(
       // (fileID ModelImporter inconnus, template sans fileID) : dans
       // un prefab déplié, une cible inconnue reste « cible
       // introuvable », elle n'écrase pas la racine.
-      const isModelInstance = fileIdToObjectId.size === 0;
-      const targetId = (mod.targetGuid
-        ? guidFileIdToObjectId.get(`${mod.targetGuid}:${mod.targetFileId}`)
-        : undefined)
-        ?? fileIdToObjectId.get(mod.targetFileId)
-        ?? (isModelInstance && rootish.test(mod.propertyPath) ? rootObjectId : undefined)
+      const modKey = `${mod.targetGuid}:${mod.targetFileId}`;
+      const isModelInstance = templateFlags.isModel === true
+        || fileIdToObjectId.size === 0;
+      const isRootTarget = isModelInstance
+        && (modKey === rootTargets.transformKey
+          || modKey === rootTargets.gameObjectKey);
+      const ambiguous = templateFlags.ambiguousGuidFileIds?.has(modKey) === true;
+      const targetId = (isRootTarget ? rootObjectId : undefined)
+        ?? (ambiguous ? undefined
+          : mod.targetGuid
+            ? guidFileIdToObjectId.get(modKey)
+            : undefined)
+        ?? (ambiguous ? undefined : fileIdToObjectId.get(mod.targetFileId))
         ?? (isModelInstance
           && (/^m_Materials\.Array\.data\[\d+\]$/.test(mod.propertyPath)
           || mod.propertyPath === "m_Mesh" || mod.propertyPath === "m_Enabled")
@@ -1923,7 +1980,11 @@ async function importProjectZipInner(
       const target = targetId ? byId.get(targetId) : undefined;
       if (!target) {
         ignore(
-          "cible introuvable dans le prefab déplié (fileID d'un prefab imbriqué absent ou d'un modèle)",
+          ambiguous
+            ? "cible ambiguë (même prefab imbriqué instancié plusieurs fois : override non appliqué plutôt que sur le mauvais objet)"
+            : isModelInstance && rootish.test(mod.propertyPath)
+              ? "override d'enfant de modèle sans table fileID dans le .meta (non appliqué à la racine, qui reste à sa place)"
+              : "cible introuvable dans le prefab déplié (fileID d'un prefab imbriqué absent ou d'un modèle)",
           mod.propertyPath.split(".")[0] ?? mod.propertyPath,
         );
         continue;
@@ -1950,13 +2011,47 @@ async function importProjectZipInner(
         apply();
       } else if (mod.propertyPath.startsWith("m_LocalPosition.") && axis >= 0 && Number.isFinite(value)) {
         target.pos[axis as 0 | 1 | 2] = value; apply();
-      } else if (mod.propertyPath.startsWith("m_AnchoredPosition.") && axis >= 0 && axis < 2 && Number.isFinite(value)) {
-        // RectTransform : la position ancrée pilote x/y local de l'UI.
-        target.pos[axis as 0 | 1] = value; apply();
+      } else if (/^m_(AnchoredPosition|SizeDelta|AnchorMin|AnchorMax|Pivot)\.[xy]$/.test(mod.propertyPath)
+        && axis >= 0 && axis < 2 && Number.isFinite(value)) {
+        // RectTransform (ADR-0042) : le mod porte sur le rect, la
+        // position du pivot est recalculée par layoutRectTransforms
+        // après dépliage (ancres + taille du parent). Écrire
+        // anchoredPosition brut dans pos décalait les pancartes.
+        target.rect = target.rect ?? {
+          anchorMin: [0.5, 0.5], anchorMax: [0.5, 0.5],
+          anchoredPosition: [target.pos[0], target.pos[1]],
+          sizeDelta: [100, 100], pivot: [0.5, 0.5],
+        };
+        const rectField = mod.propertyPath.startsWith("m_AnchoredPosition")
+          ? "anchoredPosition"
+          : mod.propertyPath.startsWith("m_SizeDelta") ? "sizeDelta"
+          : mod.propertyPath.startsWith("m_AnchorMin") ? "anchorMin"
+          : mod.propertyPath.startsWith("m_AnchorMax") ? "anchorMax"
+          : "pivot";
+        target.rect[rectField][axis as 0 | 1] = value;
+        apply();
+      } else if (/^m_Size\.[xy]$/.test(mod.propertyPath)
+        && axis >= 0 && axis < 2 && Number.isFinite(value)) {
+        // SpriteRenderer m_Size : scale porte taille × échelle locale,
+        // on remplace le facteur taille en gardant l'échelle locale.
+        const oldSize = target.spriteSize?.[axis as 0 | 1] ?? 0;
+        if (oldSize > 0) {
+          target.scale[axis as 0 | 1] *= Math.abs(value) / oldSize;
+        } else {
+          target.scale[axis as 0 | 1] = Math.abs(value)
+            * (target.scale[axis as 0 | 1] < 0 ? -1 : 1);
+        }
+        target.spriteSize = target.spriteSize ?? [1, 1];
+        target.spriteSize[axis as 0 | 1] = Math.abs(value);
+        apply();
       } else if (mod.propertyPath.startsWith("m_LocalScale.") && axis >= 0 && Number.isFinite(value)) {
         target.scale[axis as 0 | 1 | 2] = value; apply();
       } else if (mod.propertyPath.startsWith("m_LocalRotation.") && Number.isFinite(value)) {
-        const quat = quatByObject.get(target.id) ?? [0, 0, 0, 1];
+        // Quaternion partiel (seules les composantes changées sont
+        // sérialisées) : partir de la rotation du template, pas de
+        // l'identité, sinon les axes non modifiés retombent à 0.
+        const quat = quatByObject.get(target.id)
+          ?? [...quatFromEulerDegUnity(target.rot)] as [number, number, number, number];
         const a = mod.propertyPath.endsWith(".w") ? 3 : axis;
         if (a >= 0) quat[a as 0 | 1 | 2 | 3] = value;
         quatByObject.set(target.id, quat);
@@ -2185,11 +2280,19 @@ async function importProjectZipInner(
     stripped: Map<number, string>;
     guidFileIdToObjectId: Map<string, string>;
     componentInfoByKey: Map<string, { cls: number; className: string }>;
+    ambiguousGuidFileIds: Set<string>;
   }> => {
     const objects = detailed.scene.objects;
     const strippedResolved = new Map<number, string>();
     const guidFileIdToObjectId = new Map<string, string>();
+    const ambiguousGuidFileIds = new Set<string>();
     const componentInfoByKey = new Map<string, { cls: number; className: string }>();
+    // Racines dépliées dont le parent est un transform stripped
+    // (instance parentée sous l'enfant d'un autre prefab, ADR-0042) :
+    // reparentées après la boucle, quand tous les stripped sont
+    // résolus — sinon la racine restait à la racine de la scène avec
+    // sa position locale relative à l'enfant de prefab.
+    const expandedRoots: { cloneRootId: string; transformParentFileId: number }[] = [];
     for (const instance of detailed.prefabInstances) {
       const placeholderIndex = objects.findIndex(
         (o) => o.id === instance.placeholderObjectId,
@@ -2237,8 +2340,22 @@ async function importProjectZipInner(
         const clonedId = idMap.get(objectId);
         if (clonedId) {
           cloneGuidFileIdMap.set(key, clonedId);
-          guidFileIdToObjectId.set(key, clonedId);
+          // Même prefab imbriqué instancié plusieurs fois : la clé
+          // guid:fileID désigne plusieurs objets. On la retire et on
+          // la marque ambiguë plutôt que d'appliquer l'override de
+          // l'un sur l'autre (deux bancs/arches déplacés d'un coup).
+          const existing = guidFileIdToObjectId.get(key);
+          if (existing && existing !== clonedId) {
+            guidFileIdToObjectId.delete(key);
+            ambiguousGuidFileIds.add(key);
+          } else if (!ambiguousGuidFileIds.has(key)) {
+            guidFileIdToObjectId.set(key, clonedId);
+          }
         }
+      }
+      for (const key of template.ambiguousGuidFileIds ?? []) {
+        ambiguousGuidFileIds.add(key);
+        guidFileIdToObjectId.delete(key);
       }
       for (const [key, info] of template.componentInfoByKey) {
         componentInfoByKey.set(key, info);
@@ -2246,7 +2363,76 @@ async function importProjectZipInner(
       await applyModifications(
         clones, cloneFileIdMap, cloneGuidFileIdMap,
         template.componentInfoByKey, cloneRootId, instance,
+        {
+          isModel: template.isModel,
+          ambiguousGuidFileIds: template.ambiguousGuidFileIds,
+        },
       );
+      // Objets retirés dans l'instance (m_RemovedGameObjects) : le
+      // clone et ses descendants disparaissent, comme dans Unity.
+      const removedIds = new Set<string>();
+      for (const ref of instance.removedGameObjects) {
+        const removedId = (ref.guid
+          ? cloneGuidFileIdMap.get(`${ref.guid}:${ref.fileId}`)
+          : undefined) ?? cloneFileIdMap.get(ref.fileId);
+        if (removedId) removedIds.add(removedId);
+      }
+      if (removedIds.size) {
+        let grew = true;
+        while (grew) {
+          grew = false;
+          for (const clone of clones) {
+            if (clone.parentId && removedIds.has(clone.parentId)
+              && !removedIds.has(clone.id)) {
+              removedIds.add(clone.id);
+              grew = true;
+            }
+          }
+        }
+        for (let i = clones.length - 1; i >= 0; i--) {
+          if (removedIds.has(clones[i]?.id ?? "")) clones.splice(i, 1);
+        }
+      }
+      // Composants retirés (m_RemovedComponents) : rendu/collider/
+      // composant du catalogue éteint sur l'objet visé.
+      for (const ref of instance.removedComponents) {
+        const targetId = (ref.guid
+          ? cloneGuidFileIdMap.get(`${ref.guid}:${ref.fileId}`)
+          : undefined) ?? cloneFileIdMap.get(ref.fileId);
+        const target = clones.find((o) => o.id === targetId);
+        if (!target) continue;
+        const info = template.componentInfoByKey.get(
+          ref.guid ? `${ref.guid}:${ref.fileId}` : String(ref.fileId),
+        ) ?? template.componentInfoByKey.get(String(ref.fileId));
+        const cls = info?.cls ?? 0;
+        if (cls === 23 || cls === 137 || cls === 212) {
+          target.rendererEnabled = false;
+        } else if (cls === 33) {
+          delete target.meshAsset;
+          if (target.kind === "cube") target.kind = "empty";
+          target.rendererEnabled = false;
+        } else if ([65, 135, 136].includes(cls)) {
+          target.collider = "none";
+        } else if (cls === 54) {
+          target.rigidbody = { ...target.rigidbody, enabled: false };
+        } else if (cls === 108) {
+          target.light = { ...target.light, intensity: 0 };
+        } else if (cls === 223) {
+          target.vrc = setVrcComponentEnabled(target.vrc, "canvas", false);
+        } else if (info?.className) {
+          const classKey = UNITY_CLASS_TO_COMPONENT[info.className];
+          if (classKey) {
+            target.vrc = setVrcComponentEnabled(target.vrc, classKey, false);
+            if (classKey === "uiImage" || classKey === "uiText"
+              || classKey === "textMeshPro") {
+              target.rendererEnabled = false;
+            }
+          }
+        }
+      }
+      expandedRoots.push({
+        cloneRootId, transformParentFileId: instance.transformParentFileId,
+      });
       // Enfants ajoutés dans la scène sous le placeholder : rattachés
       // à la racine dépliée.
       for (const o of objects) {
@@ -2273,6 +2459,124 @@ async function importProjectZipInner(
         o.parentId = strippedResolved.get(father) ?? o.parentId;
       }
     }
+    // Instances parentées sous l'enfant d'un autre prefab : la racine
+    // dépliée prend le parent stripped résolu (ADR-0042).
+    for (const { cloneRootId, transformParentFileId } of expandedRoots) {
+      const parentId = strippedResolved.get(transformParentFileId);
+      const root = objects.find((o) => o.id === cloneRootId);
+      if (root && parentId && parentId !== cloneRootId) {
+        root.parentId = parentId;
+      }
+    }
+    // Niveaux LOD sur renderers stripped (enfants de prefab).
+    for (const [strippedFileId, lod] of detailed.lodByStrippedFileId) {
+      const objectId = strippedResolved.get(strippedFileId);
+      const target = objects.find((o) => o.id === objectId);
+      if (!target) continue;
+      target.lodLevel = lod.level;
+      if (lod.previewHidden) target.lodPreviewHidden = true;
+      else delete target.rendererEnabled;
+    }
+    // Composants ajoutés sur un enfant de prefab (ADR-0042) : image,
+    // texte, mesh, collider… posés dans la scène sur un banc/arche de
+    // prefab. Sans eux, la pancarte ajoutée n'existait pas ici.
+    for (const doc of detailed.addedComponentDocs) {
+      const targetId = strippedResolved.get(doc.strippedGoFileId);
+      const target = objects.find((o) => o.id === targetId);
+      if (!target) continue;
+      const body = doc.body;
+      const enabled = !/^\s*m_Enabled:\s*0\s*$/m.test(body);
+      if (doc.cls === 33) {
+        const meshRef = /m_Mesh: \{fileID: (-?\d+)(?:, guid: ([0-9a-fA-F]{32}))?/.exec(body);
+        if (meshRef?.[2]) {
+          target.kind = "cube";
+          target.meshAsset = {
+            assetId: "", name: target.name, sourcePath: "",
+            sourceGuid: meshRef[2].toLowerCase(),
+            sourceFileId: Number(meshRef[1] ?? 0),
+            boundsMin: [-0.5, -0.5, -0.5], boundsMax: [0.5, 0.5, 0.5],
+            triangleCount: 0, unresolved: "mesh ajouté sur un enfant de prefab",
+          };
+          await resolveMeshObject(target, {
+            fileId: Number(meshRef[1] ?? 0),
+            guid: meshRef[2].toLowerCase(),
+          }, false);
+        }
+      } else if (doc.cls === 23 || doc.cls === 137) {
+        const guids = [...body.matchAll(/- \{fileID: \d+, guid: ([0-9a-fA-F]{32})/g)]
+          .map((m) => (m[1] ?? "").toLowerCase());
+        guids.forEach((guid, i) => applyMaterialSlot(target, i, guid));
+        target.rendererEnabled = enabled ? undefined : false;
+      } else if (doc.cls === 212) {
+        const spriteRef = /m_Sprite: \{fileID: (-?\d+)(?:, guid: ([0-9a-fA-F]{32}))?/.exec(body);
+        const sizeM = /m_Size: \{x: ([-\d.eE]+), y: ([-\d.eE]+)\}/.exec(body);
+        const size: [number, number] = sizeM
+          ? [Math.abs(Number(sizeM[1])), Math.abs(Number(sizeM[2]))] : [1, 1];
+        if (target.kind === "empty") target.kind = "imageFrame";
+        target.spriteSize = size;
+        target.scale = [
+          target.scale[0] * size[0]
+            * (/^\s*m_FlipX:\s*1\s*$/m.test(body) ? -1 : 1),
+          target.scale[1] * size[1]
+            * (/^\s*m_FlipY:\s*1\s*$/m.test(body) ? -1 : 1),
+          target.scale[2],
+        ];
+        target.rendererEnabled = enabled ? undefined : false;
+        if (spriteRef?.[2]
+          && await resolveTexture(spriteRef[2].toLowerCase(), `« ${target.name} »`)) {
+          target.material = {
+            ...target.material,
+            textureId: `imported:tex:${spriteRef[2].toLowerCase()}`,
+            textureName: textureNameByGuid.get(spriteRef[2].toLowerCase()) ?? "",
+          };
+        }
+      } else if (doc.cls === 102) {
+        const text = (/^\s*m_Text:\s*(.*)$/m.exec(body)?.[1] ?? "")
+          .replace(/^"|"$/g, "");
+        const vrc = normalizeVrc(target.vrc);
+        target.vrc = {
+          ...vrc,
+          textMeshPro: { ...vrc.textMeshPro, enabled: true, text },
+        };
+        if (target.kind === "empty") target.kind = "textPanel";
+      } else if ([65, 135, 136].includes(doc.cls)) {
+        target.collider = doc.cls === 65 ? "box"
+          : doc.cls === 135 ? "sphere" : "capsule";
+        target.isTrigger = /^\s*m_IsTrigger:\s*1\s*$/m.test(body);
+      } else if (doc.cls === 223) {
+        target.vrc = setVrcComponentEnabled(target.vrc, "canvas", enabled);
+        if (target.kind === "empty") target.kind = "uiCanvas";
+      } else if (doc.cls === 114 && doc.className) {
+        const classKey = UNITY_CLASS_TO_COMPONENT[doc.className];
+        if (classKey) {
+          target.vrc = setVrcComponentEnabled(target.vrc, classKey, enabled);
+          if (target.kind === "empty") {
+            if (classKey === "uiImage") target.kind = "uiImage";
+            else if (classKey === "uiText" || classKey === "textMeshPro") target.kind = "uiText";
+            else if (classKey === "uiButton") target.kind = "uiButton";
+          }
+          const text = /^\s*m_(?:text|Text):\s*(.*)$/m.exec(body)?.[1]
+            ?.replace(/^"|"$/g, "");
+          if (text && (classKey === "textMeshPro" || classKey === "uiText")) {
+            const vrc = normalizeVrc(target.vrc);
+            target.vrc = classKey === "textMeshPro"
+              ? { ...vrc, textMeshPro: { ...vrc.textMeshPro, enabled: true, text } }
+              : { ...vrc, uiText: { ...vrc.uiText, enabled: true, text } };
+          }
+          if (classKey === "uiImage") {
+            const spriteRef = /m_(?:Sprite|Texture): \{fileID: -?\d+, guid: ([0-9a-fA-F]{32})/.exec(body);
+            if (spriteRef?.[1]
+              && await resolveTexture(spriteRef[1].toLowerCase(), `« ${target.name} »`)) {
+              target.material = {
+                ...target.material,
+                textureId: `imported:tex:${spriteRef[1].toLowerCase()}`,
+                textureName: textureNameByGuid.get(spriteRef[1].toLowerCase()) ?? "",
+              };
+            }
+          }
+        }
+      }
+    }
     // Meshes / terrains référencés par GUID.
     for (const [objectId, ref] of detailed.meshRefByObjectId) {
       const o = objects.find((candidate) => candidate.id === objectId);
@@ -2286,8 +2590,28 @@ async function importProjectZipInner(
         await resolveMeshObject(o, ref, true);
       }
     }
+    // Sprites / images UI référencés par GUID : texture du zip sur le
+    // matériau (le plan d'aperçu prend la taille du rect/sprite).
+    for (const [objectId, ref] of detailed.spriteRefByObjectId) {
+      const o = objects.find((candidate) => candidate.id === objectId);
+      if (!o || !ref.guid) continue;
+      if (await resolveTexture(ref.guid, `« ${o.name} »`)) {
+        o.material = {
+          ...o.material,
+          textureId: `imported:tex:${ref.guid}`,
+          textureName: textureNameByGuid.get(ref.guid) ?? "",
+        };
+      }
+    }
+    // Layout RectTransform final (ADR-0042) : après dépliage et
+    // reparentages, le parent Canvas réel donne la taille de référence
+    // des ancres — pancartes/images à leur vraie place.
+    layoutRectTransforms(objects);
     normalizeVrcWorldObjects(objects);
-    return { stripped: strippedResolved, guidFileIdToObjectId, componentInfoByKey };
+    return {
+      stripped: strippedResolved, guidFileIdToObjectId,
+      componentInfoByKey, ambiguousGuidFileIds,
+    };
   };
 
   const expandPrefabTemplate = (
@@ -2357,6 +2681,7 @@ async function importProjectZipInner(
           objects, fileIdToObjectId, guidFileIdToObjectId,
           componentInfoByKey,
           rootObjectId: root.id,
+          ambiguousGuidFileIds: processed.ambiguousGuidFileIds,
         };
       }
       if (["fbx", "obj", "gltf", "glb"].includes(ext)) {
@@ -2431,12 +2756,32 @@ async function importProjectZipInner(
               : root.id;
           }
         });
+        // Mapping fileID -> nœud par la table du .meta (ADR-0042) :
+        // les overrides d'enfant (dossier de banc déplacé, arche
+        // tournée) visent enfin le bon nœud. Nom de géométrie -> nœud
+        // qui la porte ; nom de nœud -> premier nœud de ce nom.
+        const fileIdToObjectId = new Map<number, string>();
+        const guidFileIdToObjectId = new Map<string, string>();
+        const fileIdNames = modelFileIdNamesByGuid.get(guid);
+        if (fileIdNames) {
+          for (const [fileId, name] of fileIdNames) {
+            const nodeObject = objects.slice(1).find((o) => o.name === name)
+              ?? objects.slice(1).find(
+                (o) => o.meshAsset?.name === name,
+              );
+            if (nodeObject) {
+              fileIdToObjectId.set(fileId, nodeObject.id);
+              guidFileIdToObjectId.set(`${guid}:${fileId}`, nodeObject.id);
+            }
+          }
+        }
         return {
           objects,
-          fileIdToObjectId: new Map(),
-          guidFileIdToObjectId: new Map(),
+          fileIdToObjectId,
+          guidFileIdToObjectId,
           componentInfoByKey: new Map(),
           rootObjectId: root.id,
+          isModel: true,
         };
       }
       templateErrorByGuid.set(
