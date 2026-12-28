@@ -23,73 +23,19 @@ import {
   descendants, makeObject, sdkPrefabById,
   type GameObjectData, type SceneData, type Vec3,
 } from "./model";
+import {
+  decomposeMat4Unity, identityMat4, invertAffineMat4, localMatrixUnity,
+  multiplyMat4, type Mat4,
+} from "./unityTransform";
 
-// Matrice 4×4 row-major : [A | t] sur les 3 premières lignes.
-type Mat4 = number[];
-
-const IDENTITY: Mat4 = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
-const DEG = Math.PI / 180;
-
-// Rotation Euler XYZ en degrés, même convention que l'aperçu Three.js
-// (R = Rx · Ry · Rz) et que le quaternion exporté (model.ts).
-function localMatrix(o: GameObjectData): Mat4 {
-  const [rx, ry, rz] = o.rot.map((d) => d * DEG) as Vec3;
-  const cx = Math.cos(rx), sx = Math.sin(rx);
-  const cy = Math.cos(ry), sy = Math.sin(ry);
-  const cz = Math.cos(rz), sz = Math.sin(rz);
-  // R = Rx·Ry·Rz, colonnes ensuite multipliées par l'échelle (T·R·S).
-  const r = [
-    [cy * cz, -cy * sz, sy],
-    [cx * sz + sx * sy * cz, cx * cz - sx * sy * sz, -sx * cy],
-    [sx * sz - cx * sy * cz, sx * cz + cx * sy * sz, cx * cy],
-  ];
-  const m = [...IDENTITY];
-  for (let row = 0; row < 3; row++) {
-    for (let col = 0; col < 3; col++) {
-      m[row * 4 + col] = (r[row]?.[col] ?? 0) * (o.scale[col] ?? 1);
-    }
-    m[row * 4 + 3] = o.pos[row] ?? 0;
-  }
-  return m;
-}
-
-function multiply(a: Mat4, b: Mat4): Mat4 {
-  const out = new Array<number>(16).fill(0);
-  for (let row = 0; row < 4; row++) {
-    for (let col = 0; col < 4; col++) {
-      let sum = 0;
-      for (let k = 0; k < 4; k++) sum += (a[row * 4 + k] ?? 0) * (b[k * 4 + col] ?? 0);
-      out[row * 4 + col] = sum;
-    }
-  }
-  return out;
-}
-
-// Inverse affine [A|t] -> [A⁻¹ | -A⁻¹·t]. A singulière (échelle 0 sur un
-// axe) : repli identité, le reparentage reste possible sans NaN.
-function invertAffine(m: Mat4): Mat4 {
-  const a = m[0] ?? 1, b = m[1] ?? 0, c = m[2] ?? 0;
-  const d = m[4] ?? 0, e = m[5] ?? 1, f = m[6] ?? 0;
-  const g = m[8] ?? 0, h = m[9] ?? 0, i = m[10] ?? 1;
-  const det = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g);
-  if (!Number.isFinite(det) || Math.abs(det) < 1e-12) return [...IDENTITY];
-  const inv = [
-    (e * i - f * h) / det, (c * h - b * i) / det, (b * f - c * e) / det,
-    (f * g - d * i) / det, (a * i - c * g) / det, (c * d - a * f) / det,
-    (d * h - e * g) / det, (b * g - a * h) / det, (a * e - b * d) / det,
-  ];
-  const t = [m[3] ?? 0, m[7] ?? 0, m[11] ?? 0];
-  const out = [...IDENTITY];
-  for (let row = 0; row < 3; row++) {
-    for (let col = 0; col < 3; col++) out[row * 4 + col] = inv[row * 3 + col] ?? 0;
-    out[row * 4 + 3] = -(
-      (inv[row * 3] ?? 0) * (t[0] ?? 0)
-      + (inv[row * 3 + 1] ?? 0) * (t[1] ?? 0)
-      + (inv[row * 3 + 2] ?? 0) * (t[2] ?? 0)
-    );
-  }
-  return out;
-}
+// Matrice locale façon Unity : T·R·S, euler degrés ordre ZXY
+// (unityTransform.ts, ADR-0039) — même convention que l'aperçu
+// Three.js (rotation order "YXZ") et que le quaternion exporté.
+const localMatrix = (o: GameObjectData): Mat4 =>
+  localMatrixUnity(o.pos, o.rot, o.scale);
+const multiply = multiplyMat4;
+const invertAffine = invertAffineMat4;
+const IDENTITY: Mat4 = identityMat4();
 
 /** Matrice monde d'un objet (chaîne des parents, garde anti-boucle). */
 export function worldMatrix(scene: SceneData, id: string): Mat4 {
@@ -106,43 +52,10 @@ export function worldMatrix(scene: SceneData, id: string): Mat4 {
   return chain.reduce<Mat4>((acc, o) => multiply(acc, localMatrix(o)), [...IDENTITY]);
 }
 
-function decompose(m: Mat4): { pos: Vec3; rot: Vec3; scale: Vec3 } {
-  const pos: Vec3 = [m[3] ?? 0, m[7] ?? 0, m[11] ?? 0];
-  const col = (c: number): Vec3 => [m[c] ?? 0, m[4 + c] ?? 0, m[8 + c] ?? 0];
-  const cols = [col(0), col(1), col(2)];
-  const scale: Vec3 = cols.map(
-    (v) => Math.hypot(v[0], v[1], v[2]),
-  ) as Vec3;
-  // Déterminant négatif (échelle miroir) : le signe part sur l'axe X,
-  // comme la décomposition TRS d'Unity.
-  const det = (cols[0]?.[0] ?? 0) * ((cols[1]?.[1] ?? 0) * (cols[2]?.[2] ?? 0) - (cols[1]?.[2] ?? 0) * (cols[2]?.[1] ?? 0))
-    - (cols[1]?.[0] ?? 0) * ((cols[0]?.[1] ?? 0) * (cols[2]?.[2] ?? 0) - (cols[0]?.[2] ?? 0) * (cols[2]?.[1] ?? 0))
-    + (cols[2]?.[0] ?? 0) * ((cols[0]?.[1] ?? 0) * (cols[1]?.[2] ?? 0) - (cols[0]?.[2] ?? 0) * (cols[1]?.[1] ?? 0));
-  if (det < 0) scale[0] = -scale[0];
-  const r = cols.map((v, c) => {
-    const s = scale[c] ?? 1;
-    return (s === 0 ? [0, 0, 0] : v.map((x) => x / s)) as Vec3;
-  });
-  // R[row][col] = r[col][row]. Extraction Euler XYZ (R = Rx·Ry·Rz).
-  const r02 = Math.min(1, Math.max(-1, r[2]?.[0] ?? 0));
-  const y = Math.asin(r02);
-  let x: number;
-  let z: number;
-  if (Math.abs(Math.cos(y)) > 1e-6) {
-    x = Math.atan2(-(r[2]?.[1] ?? 0), r[2]?.[2] ?? 1);
-    z = Math.atan2(-(r[1]?.[0] ?? 0), r[0]?.[0] ?? 1);
-  } else {
-    // Gimbal lock : Z absorbé dans X.
-    x = Math.atan2(r[0]?.[1] ?? 0, r[1]?.[1] ?? 1);
-    z = 0;
-  }
-  const clean = (v: number) => (Math.abs(v) < 1e-9 ? 0 : v);
-  return {
-    pos: pos.map(clean) as Vec3,
-    rot: [x / DEG, y / DEG, z / DEG].map(clean) as Vec3,
-    scale: scale.map((v) => (v === 0 ? 0 : clean(v))) as Vec3,
-  };
-}
+const decompose = (m: Mat4): { pos: Vec3; rot: Vec3; scale: Vec3 } => {
+  const { pos, rotDeg, scale } = decomposeMat4Unity(m);
+  return { pos, rot: rotDeg, scale };
+};
 
 /**
  * Transform local que l'objet doit prendre sous newParentId pour

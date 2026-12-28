@@ -9,7 +9,9 @@
 // octets : les autres créateurs voient un placeholder à la bonne
 // échelle (bounds) tant qu'ils n'ont pas importé le même projet —
 // limite honnête, signalée en Console à l'import.
-import type { ImportedGeometry, Vec3Tuple } from "./importedAssets";
+import type {
+  ImportedGeometry, ImportedGeometryGroup, Vec3Tuple,
+} from "./importedAssets";
 
 export interface StoredImportedAsset {
   /** Id déterministe : mesh:<guid>:<nom>, tex:<guid>, src:<guid>. */
@@ -27,9 +29,19 @@ export interface StoredImportedAsset {
   boundsMin?: Vec3Tuple;
   boundsMax?: Vec3Tuple;
   triangleCount?: number;
+  /** Sous-meshes par matériau (multi-matériaux). */
+  groups?: ImportedGeometryGroup[];
   // kind=texture/source : octets d'origine + type MIME (texture).
   bytes?: ArrayBuffer;
   mime?: string;
+  // kind=texture : réglages TextureImporter du .meta d'origine
+  // (sRGB, wrap, filtre, aniso, type) pour un aperçu façon Unity.
+  srgb?: boolean;
+  wrapU?: number; // 0 Repeat, 1 Clamp (Unity TextureWrapMode)
+  wrapV?: number;
+  filterMode?: number; // 0 Point, 1 Bilinear, 2 Trilinear
+  aniso?: number;
+  textureType?: number; // 0 Default, 1 NormalMap, …
   /** .meta d'origine (source) : réinclus à l'export pour garder le GUID. */
   metaText?: string;
 }
@@ -80,7 +92,27 @@ async function withStore<T>(
 // (ou fraîchement importées) accessibles en synchrone au rendu ; le
 // chargement asynchrone déclenche un re-sync via les écouteurs.
 const meshCache = new Map<string, ImportedGeometry>();
-const textureCache = new Map<string, { bytes: Uint8Array; mime: string }>();
+export interface CachedImportedTexture {
+  bytes: Uint8Array;
+  mime: string;
+  srgb?: boolean;
+  wrapU?: number;
+  wrapV?: number;
+  filterMode?: number;
+  aniso?: number;
+  textureType?: number;
+}
+const textureCache = new Map<string, CachedImportedTexture>();
+const textureRecordToCache = (record: StoredImportedAsset): CachedImportedTexture => ({
+  bytes: new Uint8Array(record.bytes ?? new ArrayBuffer(0)),
+  mime: record.mime ?? "image/png",
+  srgb: record.srgb,
+  wrapU: record.wrapU,
+  wrapV: record.wrapV,
+  filterMode: record.filterMode,
+  aniso: record.aniso,
+  textureType: record.textureType,
+});
 const listeners = new Set<() => void>();
 const loading = new Set<string>();
 
@@ -95,7 +127,7 @@ function notifyLoaded(): void {
 export function cachedImportedMesh(assetId: string): ImportedGeometry | null {
   return meshCache.get(assetId) ?? null;
 }
-export function cachedImportedTexture(assetId: string): { bytes: Uint8Array; mime: string } | null {
+export function cachedImportedTexture(assetId: string): CachedImportedTexture | null {
   return textureCache.get(assetId) ?? null;
 }
 
@@ -109,6 +141,7 @@ function recordToGeometry(record: StoredImportedAsset): ImportedGeometry | null 
     boundsMin: record.boundsMin ?? [0, 0, 0],
     boundsMax: record.boundsMax ?? [0, 0, 0],
     triangleCount: record.triangleCount ?? 0,
+    ...(record.groups?.length ? { groups: record.groups } : {}),
   };
 }
 
@@ -119,9 +152,7 @@ export async function saveImportedAssets(records: StoredImportedAsset[]): Promis
       const geometry = recordToGeometry(record);
       if (geometry) meshCache.set(record.id, geometry);
     } else if (record.kind === "texture" && record.bytes) {
-      textureCache.set(record.id, {
-        bytes: new Uint8Array(record.bytes), mime: record.mime ?? "image/png",
-      });
+      textureCache.set(record.id, textureRecordToCache(record));
     }
   }
   if (!records.length) return;
@@ -163,9 +194,7 @@ export function ensureImportedTexture(assetId: string): void {
         "readonly", (store) => store.get(assetId),
       );
       if (record?.bytes) {
-        textureCache.set(assetId, {
-          bytes: new Uint8Array(record.bytes), mime: record.mime ?? "image/png",
-        });
+        textureCache.set(assetId, textureRecordToCache(record));
         notifyLoaded();
       }
     } catch {
@@ -220,5 +249,6 @@ export function meshRecord(
     index: copy(geometry.index) ?? undefined,
     boundsMin: geometry.boundsMin, boundsMax: geometry.boundsMax,
     triangleCount: geometry.triangleCount,
+    ...(geometry.groups?.length ? { groups: geometry.groups } : {}),
   };
 }

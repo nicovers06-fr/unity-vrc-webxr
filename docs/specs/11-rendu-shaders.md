@@ -76,9 +76,29 @@ Doc utilisateur : `docs/utilisateur/shaders.md` (`/docs/shaders`).
 
 ## Limites connues
 
-- Pas de Shader Graph, pas d'import de textures (slots/tiling
-  reportés, textures à brancher dans Unity), pas de compilation
-  ShaderLab dans le navigateur (contrôle de structure seulement).
+- Pas de Shader Graph, pas de compilation ShaderLab dans le
+  navigateur (contrôle de structure seulement) ; le shader
+  Unity/VRChat/Poiyomi réel n'est pas exécuté, aperçu approché.
+- DDS/EXR/HDR non décodés (avertissement explicite, source conservée).
 - Les GUID des shaders VRChat/Mobile dépendent du package SDK
   installé : branchement en un clic par matériau dans Unity,
   documenté dans chaque `.mat` concerné et le README du zip.
+
+## Placement et textures façon Unity (ADR-0039)
+
+- Rotations en algèbre Unity (Euler ZXY, ordre YXZ) partout : import
+  YAML/quaternion, aperçu Three.js, gizmo, reparentage, modifications
+  de prefab (`client/src/unityTransform.ts`).
+- Transforms FBX complets (Pre/PostRotation, pivots, offsets,
+  RotationOrder, géométrique), axes GlobalSettings, ModelImporter
+  `.meta` (`globalScale`/`useFileScale`), racine synthétique des
+  instances de modèle, modifications de prefabs imbriqués par GUID.
+- Matériaux `.mat` complets (albédo `_MainTex`/`_BaseMap`, normal,
+  émission, slots, tiling + offset, cutoff, mode de rendu, double
+  face) ; `.mat` source réutilisé tel quel tant que non édité.
+- Textures PNG/JPG/WebP/GIF/BMP + TGA/PSD décodés maison, réglages
+  TextureImporter (sRGB, wrap, filtre, aniso) ; matériaux embarqués
+  FBX/OBJ/glTF extraits ; multi-matériaux par sous-mesh (groupes) ;
+  couches de terrain + alphamap.
+- Tests : `bun client/test-unity-transform.ts`,
+  `bun client/test-imported-assets.ts`, `bun client/test-project-zip.ts`.

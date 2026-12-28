@@ -67,7 +67,7 @@ Exception : un Udon Behaviour **avec script attaché** référence le vrai `.cs`
 
 ## Limites de l'export
 
-- Aucun mesh externe ni Animator : seuls les assets ci-dessus existent (seule texture possible : celle du sol par défaut, générée procéduralement). Les primitives sont les meshes builtin d'Unity. Les **prefabs officiels du SDK** instanciés dans l'éditeur ne sont pas copiés non plus : chaque instance est un placeholder documenté dans la `.unity`, et le README du zip référence le prefab d'origine à glisser depuis `Packages/com.vrchat.worlds/Samples/UdonExampleScene/Prefabs` dans ton projet Unity.
+- Les modèles/textures importés d'un projet Unity sont réinclus tels quels (fichiers d'origine + `.meta`), et un matériau `.mat` importé non édité est réutilisé tel quel ; édité, un `.mat` équivalent est régénéré. Les primitives créées dans l'éditeur restent les meshes builtin d'Unity. Pas d'Animator exporté. Les **prefabs officiels du SDK** instanciés dans l'éditeur ne sont pas copiés non plus : chaque instance est un placeholder documenté dans la `.unity`, et le README du zip référence le prefab d'origine à glisser depuis `Packages/com.vrchat.worlds/Samples/UdonExampleScene/Prefabs` dans ton projet Unity.
 - Les layers sont exportés par index selon la liste de l'éditeur ; si ton projet Unity définit d'autres layers, réassigne-les.
 - Les GUID des matériaux et scripts générés sont stables pour un même contenu ; déplacer les fichiers sans leurs `.meta` casse les références.
 - Le rang de performance affiché ici est une estimation ; seul le SDK tranche au build.
