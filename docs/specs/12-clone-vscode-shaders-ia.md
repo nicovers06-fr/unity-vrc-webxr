@@ -98,8 +98,12 @@ le déplacement de fenêtre au clique enfoncé sur la topbar ! Et quand on
 desactive la custom frame, on fait disparaître la topbar comme pour
 l'app principale ».
 
-- Barre de titre maison **séparée** (`#custom-topbar` : logo, titre,
-  projet/session) au-dessus de la barre de menus inchangée.
+- Barre de titre maison **séparée** (`#custom-topbar` : titre
+  « VSCode », projet/session) au-dessus de la barre de menus. Titre de
+  fenêtre toujours « VSCode » (`<title>` + `document.title`) ; le logo
+  VS Code est l'**icône de la fenêtre** (favicon SVG data-URI), et
+  custom topbar active = **aucun logo en haut à gauche** (ni topbar,
+  ni barre de menus).
 - Visible **uniquement** frame système cachée
   (`windowControlsOverlay.visible` ou display-mode
   `window-controls-overlay`) ; frame réactivée ou onglet navigateur =
@@ -110,8 +114,10 @@ l'app principale ».
   custom topbar (et la barre de menus en mode overlay), boutons/menus
   en `no-drag` ; paddings depuis `env(titlebar-area-*)` /
   `getTitlebarAreaRect()` pour ne jamais passer sous les boutons
-  système ; faux boutons — □ ✕ maison masqués en overlay (ceux de l'OS
-  font foi) ; suivi `geometrychange` + display-mode + resize.
+  système ; suivi `geometrychange` + display-mode + resize.
+- **Boutons à droite** (règle de Nicolas) : custom topbar **inactive**
+  = pas de boutons — □ ✕ simulés à droite ; active en aperçu = boutons
+  simulés visibles ; overlay réel = boutons de l'OS, simulés masqués.
 
 ## 5. Tests
 

@@ -2,13 +2,17 @@
 //
 //   bun client/test-vscode-window.ts
 //
-// Fenêtre sans frame (pleine surface de l'onglet, aucune fausse bordure)
-// et comportement normal des 3 boutons de la barre de titre :
-// — réduit dans la barre des tâches de la page, □ bascule quasi plein
-// écran / restauré, ✕ ferme la fenêtre (repli honnête si le navigateur
-// refuse). Vérification statique du fichier unique ; le comportement
-// réel (clics, restauration, plein écran, fermeture) est testé dans un
-// navigateur headless contre le clone standalone.
+// Fenêtre sans frame (pleine surface de l'onglet, aucune fausse bordure),
+// titre de fenêtre « VSCode », logo en icône de fenêtre (favicon), et
+// règles de Nicolas : custom topbar inactive = pas de boutons à droite
+// (— □ ✕ simulés masqués), custom topbar active = pas de logo en haut
+// à gauche. Les 3 boutons (aperçu frame custom) gardent leur
+// comportement : — réduit dans la barre des tâches de la page,
+// □ bascule quasi plein écran / restauré, ✕ ferme la fenêtre (repli
+// honnête si le navigateur refuse). Vérification statique du fichier
+// unique ; le comportement réel (clics, restauration, plein écran,
+// fermeture) est testé dans un navigateur headless contre le clone
+// standalone.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -32,8 +36,12 @@ for (const id of ["win-minimize", "win-maximize", "win-close"]) {
 }
 check("boutons plus décoratifs (ni aria-hidden ni tabindex -1)",
   !has('class="win-controls" aria-hidden="true"') && !/win-controls[\s\S]{0,600}tabindex="-1"/.test(html));
-check("boutons visibles sur mobile (pas de display:none hors overlay)",
-  !/(^|\n)\.win-controls\{display:none\}/.test(html));
+check("custom topbar inactive = pas de boutons à droite",
+  /(^|\n)\.win-controls\{display:none/.test(html)
+  && has("body.frame-custom .win-controls{display:flex}"));
+check("overlay réel = boutons OS, simulés masqués (règle après l'aperçu)",
+  html.indexOf("body.frame-custom-overlay .win-controls{display:none}")
+    > html.indexOf("body.frame-custom .win-controls{display:flex}"));
 check("libellés accessibles des 3 boutons",
   has('aria-label="Réduire dans la barre des tâches"') &&
   has('aria-label="Agrandir (quasi plein écran)"') &&
@@ -127,6 +135,14 @@ check("frame réactivée = topbar disparue (geometrychange suivi)",
   && has("classList.toggle('frame-custom', show)"));
 check("faux boutons maison masqués en overlay (boutons OS)",
   has("body.frame-custom-overlay .win-controls{display:none}"));
+check("titre de fenêtre VSCode (statique + dynamique)",
+  has("<title>VSCode</title>") && has("document.title = 'VSCode';")
+  && has('<span id="custom-topbar-title">VSCode</span>'));
+check("logo en icône de fenêtre (favicon SVG du logo)",
+  /<link rel="icon" type="image\/svg\+xml" href="data:image\/svg\+xml,<svg[^"]*%2323a9f2/.test(html));
+check("custom topbar active = pas de logo en haut à gauche",
+  has("body.frame-custom #titlebar .logo{display:none}")
+  && !/<header id="custom-topbar"[\s\S]{0,400}class="logo"/.test(html));
 check("bandeau chevron + aperçu frame custom",
   has('id="frame-custom-hint"') && has("toggleFrameCustomPreview"));
 

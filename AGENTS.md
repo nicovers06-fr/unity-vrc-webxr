@@ -171,9 +171,12 @@ ci-dessus font foi.
     hydrogène jamais par défaut dans l'éditeur). Frame custom du
     clone = même règle que l'app principale : topbar maison séparée
     **draggable au clic enfoncé** (`app-region: drag`, contrôles
-    no-drag, boutons système réservés, faux boutons masqués en
-    overlay), visible uniquement frame système cachée, disparue
-    frame réactivée (aperçu explicite excepté).
+    no-drag, boutons système réservés), visible uniquement frame
+    système cachée, disparue frame réactivée (aperçu explicite
+    excepté) ; custom topbar inactive = **pas de boutons — □ ✕
+    simulés à droite**, active = **pas de logo en haut à gauche**
+    (logo en icône de fenêtre/favicon, titre de fenêtre « VSCode »,
+    boutons OS en overlay réel).
 
 ## Workflow de changement
 

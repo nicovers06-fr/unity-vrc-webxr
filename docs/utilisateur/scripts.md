@@ -38,14 +38,17 @@ Ouvert depuis l'application installée avec la frame système cachée
 (chevron ▾ > « Masquer la barre de titre »), le clone affiche sa **barre
 de titre maison** au-dessus des menus, comme l'app principale : **clique
 et maintiens sur la topbar pour déplacer la fenêtre**, les boutons
-système — □ ✕ restent ceux de ton OS. Dès que tu réactives la frame
-système, la custom topbar **disparaît** (les menus restent). En onglet
-navigateur, pas de custom topbar ; **Affichage > Aperçu de la frame
-custom** la montre à titre d'exemple.
+système — □ ✕ restent ceux de ton OS, et il n'y a **pas de logo en haut
+à gauche** : le logo VS Code est l'**icône de la fenêtre**, dont le
+titre est **« VSCode »**. Dès que tu réactives la frame système, la
+custom topbar **disparaît** (les menus restent) et les boutons simulés
+à droite aussi. En onglet navigateur, pas de custom topbar ;
+**Affichage > Aperçu de la frame custom** la montre à titre d'exemple
+(avec les boutons — □ ✕ simulés).
 
 ### Fenêtre sans frame : les boutons — □ ✕
 
-Le clone s'ouvre **sans frame** : il occupe toute la surface de l'onglet, sans fausse bordure de fenêtre autour. Sa barre de titre garde les 3 boutons habituels, fonctionnels :
+Le clone s'ouvre **sans frame** : il occupe toute la surface de l'onglet, sans fausse bordure de fenêtre autour. Tant que la custom topbar n'est pas active, **aucun bouton à droite** ; en aperçu de frame custom, les 3 boutons habituels sont fonctionnels :
 
 - **✕** ferme la fenêtre (tes modifications sont renvoyées à l'éditeur avant). Si tu as ouvert l'onglet du clone manuellement plutôt que par le bouton **Ouvrir dans VSCode**, le navigateur interdit à la page de se fermer : un message te le dit, ferme alors l'onglet toi-même (Ctrl+W).
 - **—** réduit le clone dans une **barre des tâches en bas de la page** — une page web ne peut pas se minimiser dans la barre des tâches de Windows/macOS, c'est donc simulé dans la page. Tes onglets et scripts restent intacts : clique l'icône du clone dans cette barre pour le restaurer à l'identique.
