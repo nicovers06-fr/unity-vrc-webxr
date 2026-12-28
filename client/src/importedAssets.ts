@@ -121,6 +121,10 @@ export interface ImportedModelNode {
   geometryIndex: number;
   /** Indices dans ImportedModel.materials, ordre du renderer Unity. */
   materialIndices?: number[];
+  /** Nœud caché dans le fichier (FBX Visibility 0, glTF
+   * KHR_node_visibility) : GameObject inactif comme à l'import
+   * Unity, pas un élément blanc visible (ADR-0051). Absent = visible. */
+  visible?: boolean;
 }
 
 export interface ImportedModel {
@@ -830,6 +834,9 @@ export function parseGltf(
       name?: string; mesh?: number; children?: number[];
       translation?: number[]; rotation?: number[]; scale?: number[];
       matrix?: number[];
+      extensions?: {
+        KHR_node_visibility?: { visible?: boolean };
+      };
     }[];
     scenes?: { nodes?: number[] }[];
     scene?: number;
@@ -1091,6 +1098,8 @@ export function parseGltf(
       geometryIndex: node.mesh !== undefined ? (geometryIndexByMesh[node.mesh] ?? -1) : -1,
       materialIndices: node.mesh !== undefined
         ? (materialIndicesByMesh[node.mesh] ?? []) : [],
+      ...(node.extensions?.KHR_node_visibility?.visible === false
+        ? { visible: false } : {}),
     });
     for (const child of node.children ?? []) visit(child, myIndex);
   };
@@ -1966,6 +1975,7 @@ export function parseFbx(bytes: Uint8Array, fileName = "model.fbx"): ImportedMod
     const emissive = fbxProperty70(node, "EmissiveColor") ?? [0, 0, 0];
     const emissiveFactor = fbxProperty70(node, "EmissiveFactor")?.[0] ?? 1;
     const transparency = fbxProperty70(node, "TransparencyFactor")?.[0] ?? 0;
+    const opacityProp = fbxProperty70(node, "Opacity")?.[0];
     const shininess = fbxProperty70(node, "Shininess")?.[0]
       ?? fbxProperty70(node, "ShininessExponent")?.[0] ?? 0;
     const eRgb = [
@@ -1974,7 +1984,9 @@ export function parseFbx(bytes: Uint8Array, fileName = "model.fbx"): ImportedMod
       (emissive[2] ?? 0) * emissiveFactor,
     ];
     const intensity = Math.max(...eRgb, 0);
-    const opacity = clamp01(1 - transparency);
+    const opacity = clamp01(
+      Math.min(1 - transparency, opacityProp ?? 1),
+    );
     materialIndexById.set(id, materials.length);
     materials.push({
       name,
@@ -2135,6 +2147,7 @@ export function parseFbx(bytes: Uint8Array, fileName = "model.fbx"): ImportedMod
     geometryIndices: number[]; parentId: string;
     geometric: Mat4 | null;
     materialIndices: number[];
+    visible: boolean;
   }
   const vec3Prop = (node: FbxNode, name: string, fallback: Vec3Tuple): Vec3Tuple => {
     const v = fbxProperty70(node, name);
@@ -2200,11 +2213,20 @@ export function parseFbx(bytes: Uint8Array, fileName = "model.fbx"): ImportedMod
           phiInv,
         ),
       );
+    // Visibilité du nœud (Blender/Maya : objet caché exporté) :
+    // Unity l'importe en GameObject inactif — le rendre visible
+    // blanc ici contredisait la scène Unity (ADR-0051).
+    const visibility = fbxProperty70(node, "Visibility")?.[0];
     models.set(id, {
       id, name, pos, rotDeg, scale,
       geometryIndices: [], parentId: "", geometric, materialIndices: [],
+      visible: visibility === undefined || visibility >= 0.5,
     });
   }
+  // Matériau connecté à la Geometry plutôt qu'au Model (certains
+  // exporteurs) : rattaché aux nœuds portant cette géométrie,
+  // sinon matériau par défaut blanc malgré la texture bois.
+  const materialIndicesByGeometry = new Map<number, number[]>();
   const connections = fbxChild(root, "Connections");
   if (connections) {
     for (const c of fbxChildren(connections, "C")) {
@@ -2228,6 +2250,12 @@ export function parseFbx(bytes: Uint8Array, fileName = "model.fbx"): ImportedMod
         if (parentModel && materialIndexById.has(childId)) {
           parentModel.materialIndices.push(materialIndexById.get(childId) ?? 0);
         }
+        if (materialIndexById.has(childId) && geometryIndexById.has(parentId)) {
+          const gi = geometryIndexById.get(parentId) ?? -1;
+          const list = materialIndicesByGeometry.get(gi) ?? [];
+          list.push(materialIndexById.get(childId) ?? 0);
+          materialIndicesByGeometry.set(gi, list);
+        }
       } else if (kind === "OP") {
         // Texture -> propriété du matériau (DiffuseColor, NormalMap…).
         // Média embarqué d'abord (octets dans le FBX), sinon référence
@@ -2239,13 +2267,21 @@ export function parseFbx(bytes: Uint8Array, fileName = "model.fbx"): ImportedMod
         if (materialIndex !== undefined && (ref || imageIndex !== undefined)) {
           const material = materials[materialIndex];
           if (material) {
-            if (/diffuse/i.test(property)) {
+            // Propriétés diffuse selon l'exporteur : DiffuseColor
+            // (Blender/Maya), baseColor/base_color_map (standard
+            // surface, Arnold, 3ds Max « 3dsMax|Parameters|… »),
+            // albedo… Sans elles, la texture bois du FBX n'était
+            // jamais rattachée et le matériau restait blanc.
+            if (/diffuse|base_?color|albedo/i.test(property)
+              || (property === ""
+                && material.albedoImageIndex === undefined
+                && !material.albedoTextureRef)) {
               if (imageIndex !== undefined) material.albedoImageIndex = imageIndex;
               else material.albedoTextureRef = ref;
             } else if (/normal|bump/i.test(property)) {
               if (imageIndex !== undefined) material.normalImageIndex = imageIndex;
               else material.normalTextureRef = ref;
-            } else if (/emissive/i.test(property)) {
+            } else if (/emissive|emission/i.test(property)) {
               if (imageIndex !== undefined) material.emissionImageIndex = imageIndex;
               else material.emissionTextureRef = ref;
             }
@@ -2302,7 +2338,10 @@ export function parseFbx(bytes: Uint8Array, fileName = "model.fbx"): ImportedMod
       parentIndex,
       pos: model.pos, rotDeg: model.rotDeg, scale: model.scale,
       geometryIndex: model.geometryIndices[0] ?? -1,
-      materialIndices: model.materialIndices,
+      materialIndices: model.materialIndices.length
+        ? model.materialIndices
+        : materialIndicesByGeometry.get(model.geometryIndices[0] ?? -1) ?? [],
+      ...(model.visible ? {} : { visible: false }),
     });
     // Géométries supplémentaires du même Model : nœuds enfants au
     // transform identité (le parent porte déjà le transform du Model).
@@ -2312,7 +2351,10 @@ export function parseFbx(bytes: Uint8Array, fileName = "model.fbx"): ImportedMod
         parentIndex: nodeIndexByModelId.get(model.id) ?? -1,
         pos: [0, 0, 0], rotDeg: [0, 0, 0], scale: [1, 1, 1],
         geometryIndex: extraIndex,
-        materialIndices: model.materialIndices,
+        materialIndices: model.materialIndices.length
+          ? model.materialIndices
+          : materialIndicesByGeometry.get(extraIndex) ?? [],
+        ...(model.visible ? {} : { visible: false }),
       });
     }
   }

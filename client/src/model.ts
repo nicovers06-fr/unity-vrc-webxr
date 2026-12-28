@@ -2805,6 +2805,17 @@ export function parseUnityYamlDetailed(
       .toString(16).padStart(2, "0");
     return `#${chan(m[1] ?? "1")}${chan(m[2] ?? "1")}${chan(m[3] ?? "1")}`;
   };
+  // Alpha d'une couleur Unity sérialisée (m_Color / m_fontColor) :
+  // une Image/Sprite/texte à alpha 0 est invisible dans Unity — le
+  // relire seulement en RGB le rendait blanc opaque ici (ADR-0051).
+  const colorAlpha = (body: string, name: string): number | undefined => {
+    const m = new RegExp(
+      `${name}: \\{r: [-\\d.eE]+, g: [-\\d.eE]+, b: [-\\d.eE]+, a: ([-\\d.eE]+)\\}`,
+    ).exec(body);
+    if (!m) return undefined;
+    const value = Number(m[1]);
+    return Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : undefined;
+  };
   const gameObjects = new Map<number, Doc>();
   const transforms = new Map<number, Doc>(); // fileId transform -> doc
   const trByGo = new Map<number, Doc>();
@@ -2827,9 +2838,18 @@ export function parseUnityYamlDetailed(
   const rectByGo = new Map<number, RectTransformData>();
   const spriteByGo = new Map<number, {
     fileId: number; guid: string; size: [number, number];
-    flipX: boolean; flipY: boolean; color?: string;
+    flipX: boolean; flipY: boolean; color?: string; alpha?: number;
   }>();
-  const textMeshByGo = new Map<number, { text: string; fontSize: number; color?: string }>();
+  const textMeshByGo = new Map<number, {
+    text: string; fontSize: number; color?: string; alpha?: number;
+  }>();
+  // Renderer réellement présent (MeshRenderer 23, Skinned 137,
+  // Sprite 212, Terrain 218, Billboard 222) : un MeshFilter SEUL
+  // (collider/trigger invisible dans Unity) ne rend rien (ADR-0051).
+  const hasRendererByGo = new Set<number>();
+  const meshFilterByGo = new Set<number>();
+  // CanvasGroup (225) : alpha appliqué à l'objet et ses descendants.
+  const canvasGroupAlphaByGo = new Map<number, number>();
   const addedComponentDocs: UnityYamlDetailed["addedComponentDocs"] = [];
   const strippedGoFileIds = new Set(
     parsed.filter((d) => d.stripped && d.cls === 1).map((d) => d.fileId),
@@ -2934,6 +2954,7 @@ export function parseUnityYamlDetailed(
     if (d.cls === 212) { // SpriteRenderer
       const spriteRef = /m_Sprite: \{fileID: (-?\d+)(?:, guid: ([0-9a-fA-F]{32}))?/.exec(d.body);
       const sizeM = /m_Size: \{x: ([-\d.eE]+), y: ([-\d.eE]+)\}/.exec(d.body);
+      hasRendererByGo.add(goRef);
       if (field(d.body, "m_Enabled") === "0") rendererEnabledByGo.set(goRef, false);
       spriteByGo.set(goRef, {
         fileId: Number(spriteRef?.[1] ?? 0),
@@ -2942,6 +2963,7 @@ export function parseUnityYamlDetailed(
         flipX: field(d.body, "m_FlipX") === "1",
         flipY: field(d.body, "m_FlipY") === "1",
         color: rgbToHex(d.body, "m_Color"),
+        alpha: colorAlpha(d.body, "m_Color"),
       });
     }
     if (d.cls === 102) { // TextMesh
@@ -2949,9 +2971,26 @@ export function parseUnityYamlDetailed(
         text: fieldString(d.body, "m_Text") ?? "",
         fontSize: num(d.body, "m_FontSize") ?? 0,
         color: rgbToHex(d.body, "m_Color"),
+        alpha: colorAlpha(d.body, "m_Color"),
       });
     }
+    if (d.cls === 225) { // CanvasGroup : alpha du groupe UI
+      if (field(d.body, "m_Enabled") !== "0") {
+        const alpha = num(d.body, "m_Alpha");
+        if (alpha !== undefined && alpha < 1) {
+          canvasGroupAlphaByGo.set(goRef, Math.max(0, alpha));
+        }
+      }
+    }
+    // Renderers sans mesh propre modélisé (Trail 96, Line 120,
+    // ParticleSystemRenderer 199, Billboard 222) : leur m_Enabled
+    // compte quand même si l'objet porte aussi un mesh.
+    if ([96, 120, 199, 222].includes(d.cls)) {
+      hasRendererByGo.add(goRef);
+      if (field(d.body, "m_Enabled") === "0") rendererEnabledByGo.set(goRef, false);
+    }
     if (d.cls === 33 || d.cls === 137) { // MeshFilter / SkinnedMeshRenderer
+      if (d.cls === 33) meshFilterByGo.add(goRef);
       const meshRef = /m_Mesh: \{fileID: (-?\d+)(?:, guid: ([0-9a-fA-F]{32}))?/.exec(d.body);
       const meshId = Number(meshRef?.[1] ?? 0);
       const meshGuid = (meshRef?.[2] ?? "").toLowerCase();
@@ -2961,11 +3000,14 @@ export function parseUnityYamlDetailed(
         // projectZip ; en attendant, placeholder bounds 1 m signalé.
         meshRefByGo.set(goRef, { fileId: meshId, guid: meshGuid });
         meshByGo.set(goRef, "cube");
-      } else {
+      } else if (meshId !== 0) {
         meshByGo.set(goRef, MESH_KIND[meshId] ?? "cube");
       }
+      // m_Mesh: {fileID: 0} (None) : aucun mesh dans Unity — ne pas
+      // inventer un cube blanc (ADR-0051).
     }
     if (d.cls === 218) { // Terrain : TerrainData par GUID
+      hasRendererByGo.add(goRef);
       const terrainRef = /m_TerrainData: \{fileID: (-?\d+)(?:, guid: ([0-9a-fA-F]{32}))?/.exec(d.body);
       if (terrainRef?.[2]) {
         terrainRefByGo.set(goRef, {
@@ -2975,11 +3017,18 @@ export function parseUnityYamlDetailed(
       }
     }
     if (d.cls === 23 || d.cls === 137) { // MeshRenderer : matériaux
+      hasRendererByGo.add(goRef);
       if (field(d.body, "m_Enabled") === "0") rendererEnabledByGo.set(goRef, false);
-      const guids = [...d.body.matchAll(/- \{fileID: \d+, guid: ([0-9a-fA-F]{32})/g)]
-        .map((m) => (m[1] ?? "").toLowerCase());
+      // Slots m_Materials dans l'ordre, slot vide {fileID: 0} compris :
+      // le sauter décalait les sous-meshes et le blanc par défaut
+      // remplaçait le slot None (ADR-0051). GUID "" = slot vide.
+      const materialsBlock = /m_Materials:\s*\n((?:[ \t]*- \{[^}]+\}\s*\n?)+)/
+        .exec(d.body)?.[1] ?? "";
+      const guids = [...materialsBlock.matchAll(
+        /- \{fileID: (-?\d+)(?:, guid: ([0-9a-fA-F]{32}))?/g,
+      )].map((m) => (m[2] ?? "").toLowerCase());
       if (guids.length) {
-        materialByGo.set(goRef, guids[0] ?? "");
+        materialByGo.set(goRef, guids.find((g) => g) ?? "");
         materialGuidsByGo.set(goRef, guids);
       }
     }
@@ -3117,6 +3166,14 @@ export function parseUnityYamlDetailed(
     const fov = cameraByGo.get(fileId);
     if (fov !== undefined) o.cameraFov = fov;
     if (rendererEnabledByGo.get(fileId) === false) o.rendererEnabled = false;
+    // MeshFilter sans aucun renderer (collider/trigger seul, zone
+    // invisible Unity) : le mesh existe pour la physique, rien ne
+    // se rend — pas un cube blanc dans l'aperçu (ADR-0051). Le
+    // SkinnedMeshRenderer (137) est son propre renderer.
+    if (meshFilterByGo.has(fileId) && !hasRendererByGo.has(fileId)
+      && !skinnedByGo.has(fileId)) {
+      o.rendererEnabled = false;
+    }
     const lod = lodByGo.get(fileId);
     if (lod) {
       o.lodLevel = lod.level;
@@ -3133,6 +3190,19 @@ export function parseUnityYamlDetailed(
     const rendererGuids = materialGuidsByGo.get(fileId) ?? [];
     if (rendererGuids.length) {
       const slots: MaterialSlotSettings[] = rendererGuids.map((guid) => {
+        if (!guid) {
+          // Slot m_Materials vide (None) : Unity ne rend pas ce
+          // sous-mesh en blanc — placeholder orange nommé, slot
+          // conservé à sa place pour les sous-meshes (ADR-0051).
+          return {
+            color: "#ffffff", roughness: 0.5, metalness: 0,
+            settings: normalizeMaterial(
+              {
+                unresolved: "slot matériau vide (None) dans le MeshRenderer Unity — placeholder orange dans l'aperçu, assigne un matériau dans Unity ou l'Inspector",
+              }, kind,
+            ),
+          };
+        }
         const parsed = opts.materialsByGuid?.get(guid);
         // Matériau built-in Unity (Default-Material, guid
         // f000…/e000…) : il n'est dans aucun zip, ce n'est pas un
@@ -3225,6 +3295,14 @@ export function parseUnityYamlDetailed(
         }
         const imageColor = rgbToHex(mono.body, "m_Color");
         if (imageColor) o.color = imageColor;
+        // Alpha de l'Image/RawImage : 0 = invisible dans Unity,
+        // pas un plan blanc opaque ici (ADR-0051).
+        const imageAlpha = colorAlpha(mono.body, "m_Color");
+        if (imageAlpha !== undefined && imageAlpha < 1) {
+          o.material = {
+            ...o.material, opacity: imageAlpha, renderMode: "transparent",
+          };
+        }
       }
       const monoEnabled = field(mono.body, "m_Enabled") !== "0";
       vrc = setVrcComponentEnabled(vrc, key, monoEnabled);
@@ -3307,6 +3385,12 @@ export function parseUnityYamlDetailed(
           }
           const fontColor = rgbToHex(mono.body, "m_fontColor");
           if (fontColor) target.color = fontColor;
+          const fontAlpha = colorAlpha(mono.body, "m_fontColor");
+          if (fontAlpha !== undefined && fontAlpha < 1) {
+            o.material = {
+              ...o.material, opacity: fontAlpha, renderMode: "transparent",
+            };
+          }
         }
         if (key === "uiText") {
           const anchor = num(mono.body, "m_Alignment");
@@ -3322,6 +3406,12 @@ export function parseUnityYamlDetailed(
           }
           const textColor = rgbToHex(mono.body, "m_Color");
           if (textColor) target.color = textColor;
+          const textAlpha = colorAlpha(mono.body, "m_Color");
+          if (textAlpha !== undefined && textAlpha < 1) {
+            o.material = {
+              ...o.material, opacity: textAlpha, renderMode: "transparent",
+            };
+          }
         }
         if (key === "sceneDescriptor") {
           const capacity = num(mono.body, "capacity");
@@ -3412,6 +3502,11 @@ export function parseUnityYamlDetailed(
         spriteRefByObjectId.set(o.id, { fileId: sprite.fileId, guid: sprite.guid });
       }
       if (sprite.color) o.color = sprite.color;
+      if (sprite.alpha !== undefined && sprite.alpha < 1) {
+        o.material = {
+          ...o.material, opacity: sprite.alpha, renderMode: "transparent",
+        };
+      }
       o.scale = [
         o.scale[0] * Math.abs(sprite.size[0]) * (sprite.flipX ? -1 : 1),
         o.scale[1] * Math.abs(sprite.size[1]) * (sprite.flipY ? -1 : 1),
@@ -3432,6 +3527,11 @@ export function parseUnityYamlDetailed(
         },
       };
       if (textMesh.color) o.color = textMesh.color;
+      if (textMesh.alpha !== undefined && textMesh.alpha < 1) {
+        o.material = {
+          ...o.material, opacity: textMesh.alpha, renderMode: "transparent",
+        };
+      }
       o.collider = "none";
     }
     scene.objects.push(o);
@@ -3569,6 +3669,44 @@ export function parseUnityYamlDetailed(
       modifications, removedGameObjects, removedComponents,
       addedComponents, placeholderObjectId: placeholder.id,
     });
+  }
+  // CanvasGroup alpha (ADR-0051) : multiplie l'opacité de l'objet
+  // et de ses descendants, comme Unity — un panneau UI à alpha 0
+  // (et ses enfants) ne doit pas réapparaître en blanc opaque.
+  if (canvasGroupAlphaByGo.size) {
+    const byId = new Map(scene.objects.map((o) => [o.id, o]));
+    for (const [goFileId, alpha] of canvasGroupAlphaByGo) {
+      const rootId = idByGo.get(goFileId);
+      if (!rootId) continue;
+      const queue = [rootId];
+      const seen = new Set<string>();
+      while (queue.length) {
+        const id = queue.pop() ?? "";
+        if (seen.has(id)) continue;
+        seen.add(id);
+        const target = byId.get(id);
+        if (target) {
+          target.material = {
+            ...target.material,
+            opacity: Math.max(0, Math.min(1, target.material.opacity * alpha)),
+            renderMode: "transparent",
+          };
+          if (target.materials?.length) {
+            target.materials = target.materials.map((slot) => ({
+              ...slot,
+              settings: {
+                ...slot.settings,
+                opacity: Math.max(0, Math.min(1, slot.settings.opacity * alpha)),
+                renderMode: "transparent" as const,
+              },
+            }));
+          }
+        }
+        for (const child of scene.objects) {
+          if (child.parentId === id) queue.push(child.id);
+        }
+      }
+    }
   }
   // Mise en page RectTransform (ADR-0042) : pos du pivot recalculée
   // depuis ancres/anchoredPosition/pivot et taille du parent, comme

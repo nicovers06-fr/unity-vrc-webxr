@@ -524,6 +524,77 @@ Connections:  {
 }
 
 
+// ---- ADR-0051 : nœud FBX caché + texture bois baseColor ----
+// Objet caché dans Blender (Visibility 0) : inactif comme à
+// l'import Unity, pas blanc visible. Texture connectée en
+// « baseColor » (standard surface) et matériau connecté à la
+// Geometry : la texture bois doit être rattachée, pas perdue.
+{
+  const fbx = `; FBX 7.4.0 project file
+GlobalSettings:  {
+  Version: 1000
+  Properties70:  {
+    P: "UnitScaleFactor", "double", "Number", "",100
+  }
+}
+Objects:  {
+  Geometry: 1001, "Geometry::BancBois", "Mesh" {
+    Vertices: *9 {
+      a: 0,0,0, 1,0,0, 0,1,0
+    }
+    PolygonVertexIndex: *3 {
+      a: 0,1,-3
+    }
+  }
+  Geometry: 1002, "Geometry::ZoneCachee", "Mesh" {
+    Vertices: *9 {
+      a: 0,0,0, 1,0,0, 0,1,0
+    }
+    PolygonVertexIndex: *3 {
+      a: 0,1,-3
+    }
+  }
+  Material: 3001, "Material::Bois", "" {
+    Properties70:  {
+      P: "DiffuseColor", "Color", "", "A",1,1,1
+    }
+  }
+  Texture: 4001, "Texture::bois", "" {
+    RelativeFilename: "Textures\\\\bois.png"
+  }
+  Model: 2001, "Model::BancBois", "Mesh" {
+    Properties70:  {
+      P: "Lcl Translation", "Lcl Translation", "", "A",0,0,0
+    }
+  }
+  Model: 2002, "Model::ZoneCachee", "Mesh" {
+    Properties70:  {
+      P: "Lcl Translation", "Lcl Translation", "", "A",2,0,0
+      P: "Visibility", "Visibility", "", "A",0
+    }
+  }
+}
+Connections:  {
+  C: "OO",1001,2001
+  C: "OO",1002,2002
+  C: "OO",3001,1001
+  C: "OP",4001,3001, "Maya|baseColor"
+  C: "OO",2001,0
+  C: "OO",2002,0
+}
+`;
+  const model = parseFbx(new TextEncoder().encode(fbx), "banc.fbx");
+  const banc = model.nodes.find((n) => n.name === "BancBois");
+  const zone = model.nodes.find((n) => n.name === "ZoneCachee");
+  check("FBX Visibility 0 : nœud caché (inactif Unity), pas blanc",
+    zone?.visible === false && banc?.visible === undefined,
+    JSON.stringify(model.nodes));
+  check("FBX texture baseColor + matériau sur Geometry : bois rattaché",
+    model.materials?.[0]?.albedoTextureRef === "Textures/bois.png"
+    && banc?.materialIndices?.join(",") === "0",
+    JSON.stringify({ materials: model.materials, banc }));
+}
+
 // ---- ADR-0050 : FBX vallée alpine, valeurs brutes réelles ----
 // Le modèle « Vallée (vallee.glb converti) » est un FBX (Blender,
 // axis_forward=-Z, axis_up=Y : GlobalSettings Up Y+, Front Z+,

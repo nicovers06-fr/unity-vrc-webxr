@@ -419,6 +419,23 @@ ci-dessus font foi.
     culling FrontSide comme Unity sauf matériau `doubleSided`,
     plan texte TMP/Canvas FrontSide (jamais de texte en miroir par
     l'arrière).
+33. **Invisibles + texture jamais blanc silencieux** (ADR-0051) :
+    MeshFilter sans renderer (collider/trigger seul) =
+    `rendererEnabled false`, MeshFilter None = aucun cube inventé,
+    slot `m_Materials` vide conservé nommé (pas de décalage de
+    sous-meshes) ; alpha relu partout (Image/Sprite/TextMesh/TMP/UI
+    Text `m_Color.a`/`m_fontColor.a`, CanvasGroup 225 sur objet +
+    descendants, override `m_Alpha`, texte masqué à opacité 0) ;
+    `.mat` ancien format `m_ShaderKeywords` ligne unique, file de
+    rendu >= 3000 transparent / 2450 cutout, `_Alpha`/`_Opacity`,
+    `_BaseColor` prioritaire avec `_BaseMap` ; albédo noms élargis
+    + slot ShaderGraph inconnu unique ; texture albédo non résolue
+    + couleur quasi blanche = placeholder orange nommé + raison
+    `[Textures]` (couleur franche conservée), fichier non
+    décodable jamais promis comme texture ; nœud modèle caché
+    (FBX `Visibility` 0, glTF `KHR_node_visibility`) = inactif ;
+    texture FBX `baseColor`/`albedo` (préfixes Maya/3dsMax) et
+    matériau connecté à la Geometry rattachés.
 
 ## Workflow de changement
 

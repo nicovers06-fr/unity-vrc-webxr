@@ -569,6 +569,7 @@ function textSprite(spec: PanelTextSpec, width = 0.92, height = 0.23): THREE.Spr
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false }));
+  sprite.name = "panel-text";
   sprite.scale.set(width, height, 1);
   // Devant le panneau, côté spectateur : -Z Unity = +Z Three.js.
   sprite.position.z = 0.06;
@@ -2071,7 +2072,19 @@ export class Editor3D {
         || child.name === "panel-text") {
         child.visible = o.active && o.rendererEnabled !== false
           && o.lodPreviewHidden !== true
-          && child.userData.hideBaseMesh !== true;
+          && child.userData.hideBaseMesh !== true
+          // Texte alpha 0 (m_fontColor/m_Color/CanvasGroup, ADR-0051) :
+          // invisible comme dans Unity, pas un texte blanc forcé.
+          && !(child.name === "panel-text"
+            && normalizeMaterial(o.material, o.kind).opacity <= 0);
+        if (child.name === "panel-text"
+          && (child instanceof THREE.Mesh || child instanceof THREE.Sprite)) {
+          const mat = child.material as THREE.Material & { opacity?: number };
+          if (typeof mat.opacity === "number") {
+            mat.opacity = normalizeMaterial(o.material, o.kind).opacity;
+            mat.transparent = true;
+          }
+        }
       }
     }
     group.traverse((child) => {

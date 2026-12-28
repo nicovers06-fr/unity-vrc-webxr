@@ -663,14 +663,43 @@ function parseMaterial(
   const keywords = new Set(
     [...text.matchAll(/^ {2}- (_[A-Z0-9_]+)\s*$/gm)].map((m) => m[1] ?? ""),
   );
+  // Ancien format Unity : m_ShaderKeywords: _ALPHABLEND_ON _EMISSION
+  // sur une seule ligne (matériaux créés avant m_ValidKeywords) —
+  // sans lui, un matériau transparent/invisible redevenait opaque
+  // blanc dans l'aperçu (ADR-0051).
+  for (const m of text.matchAll(/^ {2}m_ShaderKeywords:[ \t]*(.*)$/gm)) {
+    for (const kw of (m[1] ?? "").split(/\s+/)) {
+      if (/^_[A-Z0-9_]+$/.test(kw)) keywords.add(kw);
+    }
+  }
   const mode = floats.get("_Mode") ?? floats.get("_Surface");
   if (keywords.has("_ALPHATEST_ON") || mode === 1) material.renderMode = "cutout";
   else if (keywords.has("_ALPHABLEND_ON") || mode === 2) material.renderMode = "fade";
   else if (keywords.has("_ALPHAPREMULTIPLY_ON") || mode === 3) {
     material.renderMode = "transparent";
   } else if (mode === 0) material.renderMode = "opaque";
+  // File de rendu personnalisée (shaders Legacy/Transparent, VRChat
+  // Mobile…) : queue >= 3000 = transparent dans Unity même sans
+  // _Mode ni mot-clé ; 2450 = alpha-test. Sans ça, l'alpha de la
+  // texture/couleur était ignoré et l'invisible devenait blanc.
+  const renderQueue = Number(
+    /^ {2}m_CustomRenderQueue: (-?\d+)\s*$/m.exec(text)?.[1] ?? -1,
+  );
+  if (!material.renderMode && renderQueue >= 3000) {
+    material.renderMode = "transparent";
+  } else if (!material.renderMode && renderQueue >= 2450 && renderQueue < 3000) {
+    material.renderMode = "cutout";
+  }
   if (material.renderMode === "cutout" && material.cutoff === undefined) {
     material.cutoff = 0.5;
+  }
+  // Alpha porté par un float dédié (_Alpha/_Opacity, shaders
+  // custom/VRChat) plutôt que par _Color.a.
+  const alphaFloat = floats.get("_Alpha") ?? floats.get("_Opacity");
+  if (alphaFloat !== undefined && Number.isFinite(alphaFloat)) {
+    material.opacity = Math.min(
+      material.opacity ?? 1, Math.max(0, Math.min(1, alphaFloat)),
+    );
   }
 
   // Slots textures : chaque entrée m_TexEnvs avec son GUID/tiling/offset.
@@ -691,7 +720,9 @@ function parseMaterial(
   }
   const ALBEDO_PROPS = [
     "_MainTex", "_BaseMap", "_BaseColorMap", "_AlbedoMap", "_DiffuseMap",
-    "_Diffuse", "_ColorMap", "_Tex", "_MainTexture",
+    "_Diffuse", "_ColorMap", "_Tex", "_MainTexture", "_DiffuseTexture",
+    "_AlbedoTexture", "_BaseTexture", "_Texture", "_DiffuseTex",
+    "_Albedo", "_BaseTex", "_MainAlbedoMap", "_ColorTex", "_ColorTexture",
   ];
   const NORMAL_PROPS = ["_BumpMap", "_NormalMap", "_DetailNormalMap"];
   const EMISSION_PROPS = ["_EmissionMap", "_EmissiveMap", "_EmissionTex"];
@@ -700,7 +731,24 @@ function parseMaterial(
       .find((s) => s !== undefined)
     ?? props.map((prop) => texSlots.find((s) => s.property === prop))
       .find((s) => s !== undefined);
-  const albedo = pickSlot(ALBEDO_PROPS);
+  let albedo = pickSlot(ALBEDO_PROPS);
+  if (!albedo?.guid) {
+    // ShaderGraph / shader custom : référence albédo au nom libre
+    // (_Texture2D_…, _Bois…). Un slot texture GUIDé inconnu dont le
+    // nom évoque l'albédo, ou l'unique slot GUIDé du matériau, est
+    // l'albédo — sinon la texture bois restait dans les slots
+    // « extra » et l'aperçu rendait la couleur blanche (ADR-0051).
+    const knownNonAlbedo = new Set([...NORMAL_PROPS, ...EMISSION_PROPS]);
+    const unknownGuided = texSlots.filter(
+      (s) => s.guid && !knownNonAlbedo.has(s.property)
+        && !/normal|bump|emission|mask|metal|rough|smooth|occlusion|height|specular/i
+          .test(s.property),
+    );
+    albedo = unknownGuided.find(
+      (s) => /tex|map|color|albedo|diffuse|base/i.test(s.property),
+    ) ?? (unknownGuided.length === 1 ? unknownGuided[0] : undefined)
+      ?? albedo;
+  }
   const normal = pickSlot(NORMAL_PROPS);
   const emissionTex = pickSlot(EMISSION_PROPS);
   const usedProps = new Set(
@@ -758,8 +806,23 @@ function parseMaterial(
   }
   const gloss = floats.get("_Glossiness") ?? floats.get("_Smoothness");
   const metallic = floats.get("_Metallic");
+  // URP/HDRP : l'albédo est _BaseMap et sa teinte/alpha _BaseColor
+  // (_Color y est un héritage souvent blanc opaque) — relire
+  // _Color d'abord rendait l'invisible blanc et déteignait le bois.
+  const effectiveColor = albedo
+    && ["_BaseMap", "_BaseColorMap", "_BaseTexture", "_BaseTex"]
+      .includes(albedo.property)
+    && colors.get("_BaseColor")
+    ? colors.get("_BaseColor") ?? baseColor
+    : baseColor;
+  if (effectiveColor !== baseColor) {
+    material.opacity = Math.min(
+      material.opacity ?? 1,
+      Math.max(0, Math.min(1, effectiveColor[3])),
+    );
+  }
   return {
-    color: rgb(baseColor),
+    color: rgb(effectiveColor),
     roughness: gloss !== undefined ? Math.max(0, Math.min(1, 1 - gloss)) : 0.5,
     metalness: metallic !== undefined ? Math.max(0, Math.min(1, metallic)) : 0,
     material,
@@ -1247,15 +1310,33 @@ async function importProjectZipInner(
     importStats.textures++;
     return true;
   };
+  // Couleur quasi blanche : sans texture, l'aperçu serait le blanc
+  // silencieux signalé (bois devenu blanc) — placeholder orange
+  // nommé à la place. Couleur franche : elle reste affichée, la
+  // raison est dans le rapport [Textures] (ADR-0051).
+  const isWhiteish = (hex: string): boolean => {
+    const m = /^#([0-9a-f]{6})$/i.exec(hex);
+    if (!m) return false;
+    const v = parseInt(m[1] ?? "ffffff", 16);
+    return ((v >> 16) & 255) >= 242 && ((v >> 8) & 255) >= 242
+      && (v & 255) >= 242;
+  };
   // Textures des matériaux : tous les slots résolus par GUID.
   for (const material of materialsByGuid.values()) {
+    const resolvedByGuid = new Map<string, boolean>();
     for (const guid of material.textureGuids) {
-      await resolveTexture(guid, `matériau « ${material.name} »`);
+      resolvedByGuid.set(
+        guid, await resolveTexture(guid, `matériau « ${material.name} »`),
+      );
     }
     const m = material.material;
     if (material.albedoGuid && !m.textureId) {
       m.textureId = `imported:tex:${material.albedoGuid}`;
       m.textureName = textureNameByGuid.get(material.albedoGuid) ?? "";
+      if (resolvedByGuid.get(material.albedoGuid) === false
+        && isWhiteish(material.color)) {
+        m.unresolved = `texture albédo du matériau « ${material.name} » absente du zip ou non décodée (GUID …${material.albedoGuid.slice(-6)}) — placeholder orange dans l'aperçu au lieu du blanc, référence conservée pour Unity`;
+      }
     }
     if (material.normalGuid) {
       m.normalTextureId = `imported:tex:${material.normalGuid}`;
@@ -1374,9 +1455,12 @@ async function importProjectZipInner(
         .map((b) => b.toString(16).padStart(2, "0")).join("").slice(0, 32);
       if (!pathByGuid.has(guid)) pathByGuid.set(guid, entry.path);
     }
-    await resolveTexture(guid);
+    const resolved = await resolveTexture(guid);
+    // Fichier trouvé mais non décodable (EXR/HDR/DDS…) : ne pas
+    // promettre une texture à l'aperçu, il rendrait du blanc
+    // silencieux — le slot portera la raison (ADR-0051).
     return {
-      textureId: `imported:tex:${guid}`,
+      textureId: resolved ? `imported:tex:${guid}` : "",
       textureName: baseName(entry.path),
     };
   };
@@ -1397,6 +1481,12 @@ async function importProjectZipInner(
     const safeName = image.name.replace(/[^A-Za-z0-9_.-]+/g, "_") || "texture";
     const fileName = /\.[a-z0-9]+$/i.test(safeName) ? safeName : `${safeName}.${ext}`;
     const sourcePath = `Assets/Textures/${fileName}`;
+    // Aperçu décodable par le navigateur seulement : un média
+    // embarqué EXR/HDR/DDS ou TGA/PSD illisible ne doit pas être
+    // promis comme texture (blanc silencieux, ADR-0051) ; sa source
+    // reste conservée ci-dessous pour l'export Unity.
+    let previewOk = ["image/png", "image/jpeg", "image/webp",
+      "image/gif", "image/bmp"].includes(image.mime);
     if (!importedAssets.has(`tex:${guid}`)) {
       // Média embarqué TGA/PSD (FBX) : aperçu BMP décodé, source gardée.
       let previewBytes = image.bytes;
@@ -1407,24 +1497,36 @@ async function importProjectZipInner(
             ext === "tga" ? decodeTga(image.bytes) : decodePsd(image.bytes),
           );
           mime = "image/bmp";
+          previewOk = true;
         } catch (err) {
+          previewOk = false;
           noteReason(
             unresolvedTextureReasons,
             `texture embarquée .${ext} non décodée`,
             `${fileName} : ${err instanceof Error ? err.message : String(err)}`,
           );
         }
+      } else if (!previewOk) {
+        noteReason(
+          unresolvedTextureReasons,
+          "texture embarquée au format non décodé dans le navigateur (aperçu sans texture, source conservée à l'export)",
+          fileName,
+        );
       }
-      importedAssets.set(`tex:${guid}`, {
-        id: `tex:${guid}`, kind: "texture", name: fileName,
-        sourcePath, sourceGuid: guid,
-        bytes: previewBytes.buffer.slice(
-          previewBytes.byteOffset, previewBytes.byteOffset + previewBytes.byteLength,
-        ) as ArrayBuffer,
-        mime,
-        srgb: true,
-      });
-      importStats.textures++;
+      if (previewOk) {
+        importedAssets.set(`tex:${guid}`, {
+          id: `tex:${guid}`, kind: "texture", name: fileName,
+          sourcePath, sourceGuid: guid,
+          bytes: previewBytes.buffer.slice(
+            previewBytes.byteOffset, previewBytes.byteOffset + previewBytes.byteLength,
+          ) as ArrayBuffer,
+          mime,
+          srgb: true,
+        });
+        importStats.textures++;
+      }
+    } else {
+      previewOk = true;
     }
     if (!importedAssets.has(`src:${guid}`)) {
       importedAssets.set(`src:${guid}`, {
@@ -1436,7 +1538,10 @@ async function importProjectZipInner(
         metaText: `fileFormatVersion: 2\nguid: ${guid}\nTextureImporter:\n  serializedVersion: 13\n  mipmaps:\n    sRGBTexture: 1\n  textureType: 0\n  textureShape: 1\n  userData: \n  assetBundleName: \n  assetBundleVariant: \n`,
       });
     }
-    return { textureId: `imported:tex:${guid}`, textureName: fileName };
+    return {
+      textureId: previewOk ? `imported:tex:${guid}` : "",
+      textureName: fileName,
+    };
   };
 
   /**
@@ -1471,6 +1576,12 @@ async function importProjectZipInner(
       const emission = await resolveRef(
         embedded.emissionTextureRef, embedded.emissionImageIndex,
       );
+      // Texture albédo référencée par le modèle mais introuvable /
+      // non décodable, couleur blanche : placeholder orange nommé
+      // au lieu du bois devenu blanc silencieux (ADR-0051).
+      const albedoMissing = !albedo.textureId
+        && Boolean(embedded.albedoTextureRef
+          || embedded.albedoImageIndex !== undefined);
       slots.push({
         color: embedded.color,
         roughness: embedded.roughness,
@@ -1478,6 +1589,11 @@ async function importProjectZipInner(
         settings: normalizeMaterial({
           shaderId: "standard",
           opacity: embedded.opacity,
+          ...(albedoMissing && isWhiteish(embedded.color)
+            ? {
+              unresolved: `texture albédo « ${albedo.textureName || embedded.albedoTextureRef || "embarquée"} » du matériau modèle « ${embedded.name} » introuvable dans le zip ou non décodée — placeholder orange dans l'aperçu au lieu du blanc (voir rapport [Textures])`,
+            }
+            : {}),
           emissionColor: embedded.emissionColor,
           emissionIntensity: embedded.emissionIntensity
             || (emission.textureId ? 1 : 0),
@@ -2300,6 +2416,16 @@ async function importProjectZipInner(
           }
         }
         apply();
+      } else if (mod.propertyPath === "m_Alpha" && Number.isFinite(value)) {
+        // CanvasGroup alpha en override d'instance : 0 = panneau UI
+        // invisible dans Unity (descendants du template déjà posés
+        // par parseUnityYamlDetailed quand le groupe y est).
+        target.material = {
+          ...target.material,
+          opacity: Math.max(0, Math.min(1, value)),
+          renderMode: "transparent",
+        };
+        apply();
       } else if (mod.propertyPath === "m_Intensity" && Number.isFinite(value)) {
         target.light = { ...target.light, intensity: value }; apply();
       } else if (mod.propertyPath === "m_Range" && Number.isFinite(value)
@@ -2955,6 +3081,10 @@ async function importProjectZipInner(
         for (const node of model.nodes) {
           const o = makeObject(node.geometryIndex >= 0 ? "cube" : "empty", templateScene);
           o.name = node.name;
+          // Nœud caché du modèle (FBX Visibility 0 / glTF
+          // KHR_node_visibility) : inactif comme à l'import Unity,
+          // pas un élément blanc visible (ADR-0051).
+          if (node.visible === false) o.active = false;
           o.pos = [...node.pos];
           o.rot = [...node.rotDeg];
           o.scale = [...node.scale];

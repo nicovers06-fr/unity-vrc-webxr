@@ -1545,5 +1545,176 @@ Material:
 }
 
 
+// 12. Invisibles blancs + texture bois blanche (ADR-0051) : mesh
+// sans renderer, MeshFilter None, slot matériau vide, alpha
+// Image/CanvasGroup/_Color ancien format, _BaseColor URP, texture
+// albédo absente (placeholder nommé) et slot ShaderGraph.
+{
+  const G = {
+    boisMat: "c1".repeat(16), boisTex: "c2".repeat(16),
+    absentMat: "c3".repeat(16), absentTex: "c4".repeat(16),
+    alphaMat: "c5".repeat(16), baseMat: "c6".repeat(16),
+    sgMat: "c7".repeat(16), sgTex: "c8".repeat(16),
+    spriteTex: "c9".repeat(16),
+  };
+  const go = (id: number, name: string, comps: number[]) => `--- !u!1 &${id}
+GameObject:
+  m_Component:
+${comps.map((c) => `  - component: {fileID: ${c}}`).join("\n")}
+  m_Layer: 0
+  m_Name: ${name}
+  m_TagString: Untagged
+  m_IsActive: 1
+`;
+  const tr = (id: number, goId: number, father = 0, children: number[] = []) => `--- !u!4 &${id}
+Transform:
+  m_GameObject: {fileID: ${goId}}
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 0, y: 0, z: 0}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_Children: [${children.map((c) => `{fileID: ${c}}`).join(", ")}]
+  m_Father: {fileID: ${father}}
+`;
+  const cubeFilter = (id: number, goId: number) => `--- !u!33 &${id}
+MeshFilter:
+  m_GameObject: {fileID: ${goId}}
+  m_Mesh: {fileID: 10202, guid: 0000000000000000e000000000000000, type: 0}
+`;
+  const renderer = (id: number, goId: number, mats: string) => `--- !u!23 &${id}
+MeshRenderer:
+  m_GameObject: {fileID: ${goId}}
+  m_Enabled: 1
+  m_Materials:
+${mats}`;
+  const matRef = (guid: string) => `  - {fileID: 2100000, guid: ${guid}, type: 2}\n`;
+  const sceneYaml = `%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+${go(100, "ZoneInvisible", [101, 102, 103])}${tr(101, 100)}${cubeFilter(102, 100)}--- !u!64 &103
+MeshCollider:
+  m_GameObject: {fileID: 100}
+  m_IsTrigger: 1
+${go(200, "MeshNone", [201, 202, 203])}${tr(201, 200)}--- !u!33 &202
+MeshFilter:
+  m_GameObject: {fileID: 200}
+  m_Mesh: {fileID: 0}
+${renderer(203, 200, matRef(G.boisMat))}${go(300, "SlotVideBois", [301, 302, 303])}${tr(301, 300)}${cubeFilter(302, 300)}${renderer(303, 300, `  - {fileID: 0}\n${matRef(G.boisMat)}`)}${go(400, "BoisAbsent", [401, 402, 403])}${tr(401, 400)}${cubeFilter(402, 400)}${renderer(403, 400, matRef(G.absentMat))}${go(500, "InvisibleAlpha", [501, 502, 503])}${tr(501, 500)}${cubeFilter(502, 500)}${renderer(503, 500, matRef(G.alphaMat))}${go(600, "BaseColorAlpha", [601, 602, 603])}${tr(601, 600)}${cubeFilter(602, 600)}${renderer(603, 600, matRef(G.baseMat))}${go(700, "BoisShaderGraph", [701, 702, 703])}${tr(701, 700)}${cubeFilter(702, 700)}${renderer(703, 700, matRef(G.sgMat))}${go(800, "PanneauGroupe", [801, 802])}${tr(801, 800, 0, [901])}--- !u!225 &802
+CanvasGroup:
+  m_GameObject: {fileID: 800}
+  m_Enabled: 1
+  m_Alpha: 0
+${go(900, "ImageEnfant", [901, 902])}${tr(901, 900, 801)}--- !u!114 &902
+MonoBehaviour:
+  m_GameObject: {fileID: 900}
+  m_Enabled: 1
+  m_Script: {fileID: 11500000, guid: ${"d1".repeat(16)}, type: 3}
+  m_Name:
+  m_Color: {r: 1, g: 1, b: 1, a: 1}
+  m_Sprite: {fileID: 21300000, guid: ${G.spriteTex}, type: 3}
+  m_PreserveAspect: 1
+`;
+  const mat = (name: string, body: string) => `%YAML 1.1
+--- !u!21 &2100000
+Material:
+  m_Name: ${name}
+${body}`;
+  const texSlot = (prop: string, guid: string) => `    - ${prop}:
+        m_Texture: {fileID: 2800000, guid: ${guid}, type: 3}
+        m_Scale: {x: 1, y: 1}
+        m_Offset: {x: 0, y: 0}
+`;
+  const bytes = await makeZip([
+    { path: "Assets/Scenes/Main.unity", content: sceneYaml },
+    {
+      path: "Assets/Materials/Bois.mat",
+      content: mat("Bois", `  m_SavedProperties:
+    m_TexEnvs:
+${texSlot("_MainTex", G.boisTex)}    m_Colors:
+    - _Color: {r: 1, g: 1, b: 1, a: 1}
+`),
+    },
+    { path: "Assets/Materials/Bois.mat.meta", content: `fileFormatVersion: 2\nguid: ${G.boisMat}\n` },
+    { path: "Assets/Textures/bois.png", content: "PNG bois" },
+    { path: "Assets/Textures/bois.png.meta", content: `fileFormatVersion: 2\nguid: ${G.boisTex}\n` },
+    {
+      path: "Assets/Materials/BoisAbsent.mat",
+      content: mat("BoisAbsent", `  m_SavedProperties:
+    m_TexEnvs:
+${texSlot("_MainTex", G.absentTex)}    m_Colors:
+    - _Color: {r: 1, g: 1, b: 1, a: 1}
+`),
+    },
+    { path: "Assets/Materials/BoisAbsent.mat.meta", content: `fileFormatVersion: 2\nguid: ${G.absentMat}\n` },
+    {
+      path: "Assets/Materials/Invisible.mat",
+      content: mat("Invisible", `  m_CustomRenderQueue: 3000
+  m_ShaderKeywords: _ALPHABLEND_ON
+  m_SavedProperties:
+    m_Colors:
+    - _Color: {r: 1, g: 1, b: 1, a: 0}
+`),
+    },
+    { path: "Assets/Materials/Invisible.mat.meta", content: `fileFormatVersion: 2\nguid: ${G.alphaMat}\n` },
+    {
+      path: "Assets/Materials/Base.mat",
+      content: mat("Base", `  m_SavedProperties:
+    m_TexEnvs:
+${texSlot("_BaseMap", G.boisTex)}    m_Colors:
+    - _Color: {r: 1, g: 1, b: 1, a: 1}
+    - _BaseColor: {r: 0.5, g: 0.25, b: 0, a: 0}
+`),
+    },
+    { path: "Assets/Materials/Base.mat.meta", content: `fileFormatVersion: 2\nguid: ${G.baseMat}\n` },
+    {
+      path: "Assets/Materials/ShaderGraphBois.mat",
+      content: mat("ShaderGraphBois", `  m_SavedProperties:
+    m_TexEnvs:
+${texSlot("_Texture2D_9f3a", G.sgTex)}    m_Colors:
+    - _Color: {r: 1, g: 1, b: 1, a: 1}
+`),
+    },
+    { path: "Assets/Materials/ShaderGraphBois.mat.meta", content: `fileFormatVersion: 2\nguid: ${G.sgMat}\n` },
+    { path: "Assets/Textures/bois-sg.png", content: "PNG sg" },
+    { path: "Assets/Textures/bois-sg.png.meta", content: `fileFormatVersion: 2\nguid: ${G.sgTex}\n` },
+    { path: "Assets/Textures/sprite.png", content: "PNG sprite" },
+    { path: "Assets/Textures/sprite.png.meta", content: `fileFormatVersion: 2\nguid: ${G.spriteTex}\n` },
+  ]);
+  const imported = await importProjectZip(bytes);
+  const byName = (name: string) =>
+    imported.scene.objects.find((o) => o.name === name);
+  check("invisible : MeshFilter+collider sans renderer masqué (pas blanc)",
+    byName("ZoneInvisible")?.rendererEnabled === false,
+    JSON.stringify(byName("ZoneInvisible")));
+  check("invisible : MeshFilter None n'invente pas de cube",
+    byName("MeshNone")?.kind === "empty" && !byName("MeshNone")?.meshAsset,
+    JSON.stringify(byName("MeshNone")?.kind));
+  const slotVide = byName("SlotVideBois");
+  check("bois : slot matériau vide conservé nommé, slot bois texturé",
+    slotVide?.materials?.length === 2
+    && Boolean(slotVide.materials[0]?.settings.unresolved?.includes("slot matériau vide"))
+    && slotVide.materials[1]?.settings.textureId === `imported:tex:${G.boisTex}`
+    && !slotVide.materials[1]?.settings.unresolved,
+    JSON.stringify(slotVide?.materials));
+  check("bois : texture albédo absente = placeholder nommé, pas blanc",
+    Boolean(byName("BoisAbsent")?.material.unresolved?.includes("texture albédo"))
+    && imported.warnings.some((w) => w.startsWith("[Textures]") && w.includes("BoisAbsent")),
+    JSON.stringify(byName("BoisAbsent")?.material));
+  check("invisible : _Color alpha 0 + m_ShaderKeywords ancien format",
+    byName("InvisibleAlpha")?.material.opacity === 0
+    && byName("InvisibleAlpha")?.material.renderMode !== "opaque"
+    && byName("InvisibleAlpha")?.material.renderMode !== "",
+    JSON.stringify(byName("InvisibleAlpha")?.material));
+  check("invisible/bois : _BaseColor (alpha+teinte) prime avec _BaseMap",
+    byName("BaseColorAlpha")?.material.opacity === 0
+    && byName("BaseColorAlpha")?.color === "#804000"
+    && byName("BaseColorAlpha")?.material.textureId === `imported:tex:${G.boisTex}`,
+    JSON.stringify(byName("BaseColorAlpha")));
+  check("bois : slot ShaderGraph inconnu unique pris comme albédo",
+    byName("BoisShaderGraph")?.material.textureId === `imported:tex:${G.sgTex}`,
+    JSON.stringify(byName("BoisShaderGraph")?.material));
+  check("invisible : CanvasGroup alpha 0 appliqué aux enfants UI",
+    byName("ImageEnfant")?.material.opacity === 0,
+    JSON.stringify(byName("ImageEnfant")?.material));
+}
+
 console.log(failed ? "TEST ZIP PROJET : ÉCHEC" : "TEST ZIP PROJET : OK (round-trip exact, générique Unity, prefabs/meshes/terrain/textures ADR-0038, placement + textures ADR-0039, restes d'import ADR-0040, refus propres, aucune limite de poids)");
 process.exit(failed ? 1 : 0);
