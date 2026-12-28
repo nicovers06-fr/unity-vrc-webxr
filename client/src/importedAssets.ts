@@ -18,9 +18,13 @@
 //
 // Convention de coordonnées : ces formats sont droitiers ; Unity est
 // gaucher (Y haut, +Z vers l'avant). Comme l'import Unity, on convertit
-// dans le repère Unity : miroir Z pour OBJ/glTF/FBX Y-haut, conversion
-// d'axes complète pour FBX (GlobalSettings Up/Front/CoordAxis, ex.
-// Z-haut), sens des triangles inversé quand la conversion miroite.
+// dans le repère Unity : miroir Z pour OBJ/FBX Y-haut, miroir X pour
+// glTF/GLB (convention glTFast ≥ 4.x : l'avant glTF +Z reste l'avant
+// Unity +Z ; miroiter Z à la place tournait tout le modèle de 180°
+// autour de Y par rapport à Unity — bancs/pancartes de la vallée
+// alpine à l'opposé des interactions, ADR-0046), conversion d'axes
+// complète pour FBX (GlobalSettings Up/Front/CoordAxis, ex. Z-haut),
+// sens des triangles inversé quand la conversion miroite.
 // L'échelle FBX suit UnitScaleFactor (cm -> m), comme le ModelImporter
 // d'Unity avec « Use File Scale » ; projectZip applique ensuite les
 // réglages du .meta (globalScale / useFileScale) par-dessus.
@@ -969,7 +973,8 @@ export function parseGltf(
       const pos = readGltfAccessor(posAcc, views, buffers);
       const base = positions.length / 3;
       for (let i = 0; i + 2 < pos.length; i += 3) {
-        positions.push(pos[i] ?? 0, pos[i + 1] ?? 0, -(pos[i + 2] ?? 0));
+        // glTFast : miroir X (avant +Z préservé), pas miroir Z.
+        positions.push(-(pos[i] ?? 0), pos[i + 1] ?? 0, pos[i + 2] ?? 0);
       }
       const normalAcc = primitive.attributes.NORMAL !== undefined
         ? accessors[primitive.attributes.NORMAL] : undefined;
@@ -977,7 +982,7 @@ export function parseGltf(
         hasNormal = true;
         const nor = readGltfAccessor(normalAcc, views, buffers);
         for (let i = 0; i + 2 < nor.length; i += 3) {
-          normals.push(nor[i] ?? 0, nor[i + 1] ?? 0, -(nor[i + 2] ?? 0));
+          normals.push(-(nor[i] ?? 0), nor[i + 1] ?? 0, nor[i + 2] ?? 0);
         }
       } else {
         for (let i = 0; i < posAcc.count; i++) normals.push(0, 1, 0);
@@ -1028,13 +1033,19 @@ export function parseGltf(
   if (!geometries.length) fail(`glTF sans géométrie exploitable : ${fileName}`);
   const nodes: ImportedModelNode[] = [];
   const gltfNodes = gltf.nodes ?? [];
-  // Conversion repère glTF (droitier) -> Unity (gaucher) : miroir Z,
-  // appliqué en conjugaison de matrice (rotation exacte, pas d'euler
-  // approché) puis décomposition Unity.
-  const mirrorZ: Mat4 = [
-    1, 0, 0, 0,
+  // Conversion repère glTF (droitier) -> Unity (gaucher) : miroir X,
+  // comme glTFast ≥ 4.x (l'avant +Z glTF reste l'avant +Z Unity ;
+  // position (-x, y, z), quaternion (x, -y, -z, w)). Miroiter Z —
+  // l'ancien code — diffère d'un demi-tour Y : sous une racine
+  // d'instance tournée de -180° (vallée alpine), bancs, pancartes et
+  // portails tombaient à l'opposé de leurs interactions Unity
+  // (diagnostic positions monde, ADR-0046). Conjugaison de matrice
+  // (rotation exacte, pas d'euler approché) puis décomposition Unity :
+  // la hiérarchie parent/enfants reste exacte, node.matrix compris.
+  const mirrorX: Mat4 = [
+    -1, 0, 0, 0,
     0, 1, 0, 0,
-    0, 0, -1, 0,
+    0, 0, 1, 0,
     0, 0, 0, 1,
   ];
   const visit = (nodeIndex: number, parentIndex: number): void => {
@@ -1063,7 +1074,7 @@ export function parseGltf(
         ),
       );
     }
-    const unity = multiplyMat4(mirrorZ, multiplyMat4(local, mirrorZ));
+    const unity = multiplyMat4(mirrorX, multiplyMat4(local, mirrorX));
     const { pos, rotDeg, scale } = decomposeMat4Unity(unity);
     nodes.push({
       name: node.name ?? `Node${nodeIndex}`,

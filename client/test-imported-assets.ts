@@ -9,6 +9,10 @@ import {
   parseUnityRenderTextureYaml, parseUnityTextureAssetYaml,
   pickGeometry, unityMeshAssetBounds,
 } from "./src/importedAssets";
+import {
+  localMatrixUnity, multiplyMat4, quatFromEulerDegUnity, transformPoint,
+  type Vec3Tuple,
+} from "./src/unityTransform";
 
 let failed = false;
 const check = (name: string, cond: boolean, extra = "") => {
@@ -71,9 +75,12 @@ f -3 -2 -1
     scenes: [{ nodes: [0] }],
   };
   const model = parseGltf(new TextEncoder().encode(JSON.stringify(gltf)), "tri.gltf");
-  check("glTF : géométrie + nœud (Z miroité)",
+  check("glTF : géométrie + nœud (X miroité, façon glTFast)",
     model.geometries[0]?.geometry.triangleCount === 1
-    && model.nodes[0]?.pos[2] === -3);
+    && model.nodes[0]?.pos[0] === -1 && model.nodes[0]?.pos[1] === 2
+    && model.nodes[0]?.pos[2] === 3
+    && model.geometries[0]?.geometry.boundsMin[0] === -4
+    && model.geometries[0]?.geometry.boundsMax[0] === 0);
   // GLB : même JSON + chunk BIN.
   const jsonBytes = new TextEncoder().encode(JSON.stringify({
     ...gltf, buffers: [{ byteLength: buffer.length }],
@@ -574,16 +581,16 @@ Kd 0.1 0.1 0.9
     nodes: [{
       name: "Place",
       mesh: 0,
-      // Matrice column-major : translation (5, 6, 7) glTF -> Unity (5,6,-7).
+      // Matrice column-major : translation (5, 6, 7) glTF -> Unity (-5,6,7).
       matrix: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 5, 6, 7, 1],
     }],
     scenes: [{ nodes: [0] }],
   };
   const model = parseGltf(new TextEncoder().encode(JSON.stringify(gltf)), "deux.gltf");
   const geo = model.geometries[0]?.geometry;
-  check("glTF node.matrix : translation (5,6,-7) Unity",
-    model.nodes[0]?.pos[0] === 5 && model.nodes[0]?.pos[1] === 6
-    && model.nodes[0]?.pos[2] === -7,
+  check("glTF node.matrix : translation (-5,6,7) Unity (miroir X)",
+    model.nodes[0]?.pos[0] === -5 && model.nodes[0]?.pos[1] === 6
+    && model.nodes[0]?.pos[2] === 7,
     JSON.stringify(model.nodes[0]?.pos));
   check("glTF primitives : 2 groupes + matériaux PBR (alpha/double-sided)",
     geo?.groups?.length === 2
@@ -592,6 +599,119 @@ Kd 0.1 0.1 0.9
     && model.materials[1]?.doubleSided === true
     && Math.abs((model.materials[1]?.opacity ?? 0) - 0.5) < 1e-9,
     JSON.stringify(model.materials));
+}
+
+// ---- ADR-0046 : glTF miroir X (glTFast), fixture du diagnostic réel ----
+// Diagnostic positions monde de Nicolas (vallée alpine, 526 objets,
+// importeur v45) : le modèle « Vallée (vallee.glb converti) » est une
+// instance racine rot=(0,-180,0) ; sous l'ancien miroir Z, ses nœuds
+// tombaient à l'opposé des interactions Unity (rose des vents monde
+// (1.8,10) vs spawn (-1.8,-10), karaoké (12.85,-8.298) vs écran ProTV
+// (-12.86,8.34), portails loin de leurs centres d'interaction).
+// glTFast ≥ 4.x inverse X, pas Z. La fixture reconstruit les nœuds
+// glTF exacts qui produisaient les valeurs locales du diagnostic sous
+// miroir Z (translation glTF = (x, y, -z) de l'ancien local, quaternion
+// glTF = (-qx, -qy, qz, qw) de l'ancien euler), puis vérifie les
+// valeurs Unity attendues sous miroir X : local (-x, y, -z), monde
+// sous racine -180° = ancien local (x, y, z) — la rose retombe sur le
+// spawn, les portails sur leurs centres, la pancarte Navigation et
+// ses enfants texte gardent leur hiérarchie.
+{
+  const positions = new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]);
+  const indices = new Uint16Array([0, 1, 2]);
+  const buffer = new Uint8Array(positions.byteLength + indices.byteLength);
+  buffer.set(new Uint8Array(positions.buffer), 0);
+  buffer.set(new Uint8Array(indices.buffer), positions.byteLength);
+  // [nom, ancien local diagnostic, ancien euler diagnostic, échelle]
+  const diag: [string, Vec3Tuple, Vec3Tuple, number][] = [
+    ["Rose des vents incrustée", [-1.8, 0.3575, -10], [90, 0, 0], 2.35],
+    ["Banc · entrée", [-6.2227, 0.8627, -13.2668], [-36.4509, -90, -90], 1.12],
+    ["Banc · face au parvis", [3.6682, 0.8627, -9.6482], [3.6812, 90, 90.0001], 1.12],
+    ["Portail 01 · cadre ouvert", [-1.9546, 4.5136, 24.21], [30, -90, -90], 1.5336],
+    ["Portail 02 · cadre ouvert", [1.7, 4.5136, 26.32], [90, 0, 0], 1.5336],
+    ["Portail 03 · cadre ouvert", [5.3546, 4.5136, 24.21], [30, 90, 90], 1.5336],
+    ["Pancarte · Navigation", [0, -0.2279, 0], [90, 0, 0], 1],
+  ];
+  const gltfNode = (name: string, oldPos: Vec3Tuple, oldRot: Vec3Tuple, s: number, children?: number[]) => {
+    const q = quatFromEulerDegUnity(oldRot);
+    return {
+      name, mesh: 0,
+      translation: [oldPos[0], oldPos[1], -oldPos[2]],
+      rotation: [-q[0], -q[1], q[2], q[3]],
+      scale: [s, s, s],
+      ...(children ? { children } : {}),
+    };
+  };
+  const nodes = diag.map(([name, pos, rot, s], i) =>
+    gltfNode(name, pos, rot, s, i === diag.length - 1 ? [diag.length, diag.length + 1] : undefined));
+  // Enfants texte de la pancarte Navigation (ancien local diagnostic).
+  nodes.push(gltfNode("Accueil", [-10.2567, -7.282, -2.3882], [-90, 0, 0], 0.2861));
+  nodes.push(gltfNode("À propos", [-10.2542, -7.282, -1.1713], [-90, 0, 0], 0.3742));
+  const gltf = {
+    asset: { version: "2.0" },
+    buffers: [{ uri: `data:application/octet-stream;base64,${btoa(String.fromCharCode(...buffer))}`, byteLength: buffer.length }],
+    bufferViews: [
+      { buffer: 0, byteOffset: 0, byteLength: positions.byteLength },
+      { buffer: 0, byteOffset: positions.byteLength, byteLength: indices.byteLength },
+    ],
+    accessors: [
+      { bufferView: 0, componentType: 5126, count: 3, type: "VEC3" },
+      { bufferView: 1, componentType: 5123, count: 3, type: "SCALAR" },
+    ],
+    meshes: [{ name: "Piece", primitives: [{ attributes: { POSITION: 0 }, indices: 1 }] }],
+    nodes,
+    scenes: [{ nodes: diag.map((_, i) => i) }],
+  };
+  const model = parseGltf(new TextEncoder().encode(JSON.stringify(gltf)), "vallee.glb");
+  const byName = new Map(model.nodes.map((n) => [n.name, n]));
+  const root = localMatrixUnity([0, 0, 0], [0, -180, 0], [1, 1, 1]);
+  const worldOf = (name: string): Vec3Tuple => {
+    const chain: typeof model.nodes = [];
+    let cur = byName.get(name);
+    while (cur) { chain.unshift(cur); cur = model.nodes[cur.parentIndex]; }
+    let m = root;
+    for (const n of chain) m = multiplyMat4(m, localMatrixUnity(n.pos, n.rotDeg, n.scale));
+    return transformPoint(m, [0, 0, 0]);
+  };
+  const near = (a: Vec3Tuple, b: Vec3Tuple, eps = 1e-3) =>
+    a.every((v, i) => Math.abs(v - (b[i] ?? 0)) < eps);
+  // Local Unity = (-x, y, -z) de l'ancien local ; monde = ancien local.
+  for (const [name, oldPos] of diag) {
+    const n = byName.get(name);
+    check(`glTF miroir X : ${name} local + monde sous racine -180°`,
+      !!n && near(n.pos, [-oldPos[0], oldPos[1], -oldPos[2]])
+      && near(worldOf(name), oldPos),
+      `${name} local=${JSON.stringify(n?.pos)} monde=${JSON.stringify(worldOf(name))}`);
+  }
+  check("glTF miroir X : rose des vents sur le spawn (-1.8,-10)",
+    near(worldOf("Rose des vents incrustée"), [-1.8, 0.3575, -10]));
+  check("glTF miroir X : portails 01/02/03 sur leurs centres d'interaction",
+    near(worldOf("Portail 01 · cadre ouvert"), [-1.9546, 4.5136, 24.21])
+    && near(worldOf("Portail 02 · cadre ouvert"), [1.7, 4.5136, 26.32])
+    && near(worldOf("Portail 03 · cadre ouvert"), [5.3546, 4.5136, 24.21]));
+  // Pancarte Navigation : parent Rx-90 (miroir X), enfants Rx+90,
+  // monde calculé à la main : (-10.2567, 2.1603, -7.282) pour Accueil.
+  const nav = byName.get("Pancarte · Navigation");
+  const accueil = byName.get("Accueil");
+  check("glTF miroir X : pancarte Navigation parent/enfants cohérents",
+    !!nav && !!accueil
+    && accueil.parentIndex === model.nodes.indexOf(nav)
+    && near(nav.rotDeg, [-90, 0, 0], 1e-4)
+    && near(accueil.rotDeg, [90, 0, 0], 1e-4)
+    && near(accueil.pos, [10.2567, -7.282, 2.3882])
+    && near(worldOf("Accueil"), [-10.2567, 2.1603, -7.282]),
+    `nav rot=${JSON.stringify(nav?.rotDeg)} accueil local=${JSON.stringify(accueil?.pos)} monde=${JSON.stringify(worldOf("Accueil"))}`);
+  // Orientation des bancs : quaternion Unity = (-qx, qy, -qz, qw) de
+  // l'ancien euler diagnostic (conjugaison Ry180 entre miroirs).
+  for (const [name, , oldRot] of diag.slice(1, 3)) {
+    const n = byName.get(name);
+    const qOld = quatFromEulerDegUnity(oldRot);
+    const qNew = n ? quatFromEulerDegUnity(n.rotDeg) : [0, 0, 0, 0];
+    const dot = Math.abs(-qOld[0] * (qNew[0] ?? 0) + qOld[1] * (qNew[1] ?? 0)
+      - qOld[2] * (qNew[2] ?? 0) + qOld[3] * (qNew[3] ?? 0));
+    check(`glTF miroir X : orientation ${name} (quaternion, pas d'euler approché)`,
+      dot > 0.999999, `${name} rot=${JSON.stringify(n?.rotDeg)} dot=${dot}`);
+  }
 }
 
 // ---- TGA RLE + PSD brut : pixels exacts ----

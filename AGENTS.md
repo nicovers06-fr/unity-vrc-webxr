@@ -345,6 +345,16 @@ ci-dessus font foi.
     (anciens bundles accumulés en prod = installation SW gonflée/en
     échec), `/health` expose `frontBundle` (bundle + version SW).
 
+28. **glTF miroir X, jamais Z** (ADR-0046) : Unity importe le
+    glTF/GLB via glTFast ≥ 4.x, qui inverse l'axe X (avant +Z
+    préservé : position (-x,y,z), quaternion (x,-y,-z,w)) ;
+    `parseGltf` conjugue géométrie/normales/nœuds/`node.matrix` par
+    diag(-1,1,1), enroulement inversé. Miroiter Z diffère d'un
+    demi-tour Y : sous une racine d'instance -180°, bancs/pancartes/
+    portails tombaient à l'opposé des interactions (diagnostic
+    positions monde vallée : rose vs spawn, karaoké vs écran ProTV).
+    FBX/OBJ gardent leur miroir Z d'import Unity natif.
+
 ## Workflow de changement
 
 1. Lis la spec du domaine (`docs/specs/`) et les ADR liés avant de coder ;
