@@ -352,3 +352,86 @@ export function validateCustomShader(material: MaterialSettings): string[] {
   if (opens !== closes) issues.push(`Accolades déséquilibrées (${opens} ouvrantes, ${closes} fermantes).`);
   return issues;
 }
+
+// ---------- Shaders custom du PROJET (Assets/Shaders/*.shader) ----------
+// En plus du code embarqué dans chaque matériau custom (historique,
+// Inspector), un shader custom peut exister comme asset du projet,
+// créé/édité dans le clone VS Code (Assets/Shaders/<Nom>.shader) puis
+// synchronisé ici (vscodeSync.ts) : il vit dans SceneData.customShaders,
+// voyage avec le projet solo comme avec celui d'une room (meta P2P,
+// snapshot serveur), s'applique à un objet depuis l'Inspector
+// (Mesh Renderer > Shader custom du projet) et part à l'export en vrai
+// fichier .shader + .meta, même si aucun objet ne l'utilise encore.
+// Un objet qui l'utilise garde sa copie embarquée (customShaderName/Code)
+// : renommer/éditer l'asset met à jour les objets qui le référencent par
+// nom ; supprimer l'asset laisse les matériaux intacts (leur copie
+// embarquée continue d'être exportée).
+export interface CustomShaderAsset {
+  id: string;
+  /** Nom ShaderLab complet, ex. "Custom/MonShader" (Shader "…" du code). */
+  name: string;
+  /** Code ShaderLab/HLSL complet du fichier .shader. */
+  code: string;
+}
+
+/** Template ShaderLab pour un nom donné (clone VS Code, Inspector). */
+export function customShaderTemplate(name: string): string {
+  const safe = name.trim() || "Custom/MonShader";
+  return CUSTOM_SHADER_TEMPLATE.replace('Shader "Custom/MonShader"', `Shader "${safe}"`);
+}
+
+/** Feuille de fichier d'un nom ShaderLab : "Custom/MonShader" -> "MonShader". */
+export function customShaderLeaf(name: string): string {
+  const leaf = name.split("/").pop() ?? "";
+  return leaf.replace(/[^A-Za-z0-9_-]+/g, "") || "MonShader";
+}
+
+/** Nom de fichier .shader d'un asset du projet. */
+export function customShaderAssetFileName(asset: Pick<CustomShaderAsset, "name">): string {
+  return `${customShaderLeaf(asset.name)}.shader`;
+}
+
+/** Nom ShaderLab déduit d'un nom de fichier .shader créé dans le clone. */
+export function customShaderNameForFile(stem: string): string {
+  return `Custom/${customShaderLeaf(stem)}`;
+}
+
+/** Fusion défensive d'un asset relu (JSON, room, zip, session VS Code). */
+export function normalizeCustomShaderAsset(raw: unknown): CustomShaderAsset | null {
+  if (!raw || typeof raw !== "object") return null;
+  const o = raw as Partial<CustomShaderAsset>;
+  const code = typeof o.code === "string" ? o.code.slice(0, 60_000) : "";
+  const declared = /Shader\s+"([^"]+)"/.exec(code)?.[1]?.trim();
+  const name = (typeof o.name === "string" && o.name.trim() ? o.name.trim() : declared ?? "")
+    .slice(0, 80);
+  if (!name) return null;
+  return {
+    id: typeof o.id === "string" && o.id.trim() ? o.id.slice(0, 128) : `shader:${name}`,
+    name,
+    code: code.trim() ? code : customShaderTemplate(name),
+  };
+}
+
+/** Liste d'assets relue : dédupliquée par nom ShaderLab (premier gagne). */
+export function normalizeCustomShaders(raw: unknown): CustomShaderAsset[] {
+  if (!Array.isArray(raw)) return [];
+  const out: CustomShaderAsset[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    const asset = normalizeCustomShaderAsset(item);
+    if (!asset || seen.has(asset.name)) continue;
+    seen.add(asset.name);
+    out.push(asset);
+  }
+  return out;
+}
+
+/** Contrôles ShaderLab de base pour un asset du projet. */
+export function validateCustomShaderAsset(asset: CustomShaderAsset): string[] {
+  return validateCustomShader({
+    ...defaultMaterial(),
+    shaderId: "custom",
+    customShaderName: asset.name,
+    customShaderCode: asset.code,
+  });
+}

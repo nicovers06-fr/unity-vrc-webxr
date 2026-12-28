@@ -12,8 +12,9 @@
 // clé en en-tête jamais en URL, échec en plein flux sans rejeu,
 // abandon utilisateur distinct du timeout, validation des messages.
 import {
-  GEMINI_FIRST_CHUNK_TIMEOUT_MS, GEMINI_MODELS, createGeminiChat,
-  toGeminiBody, validateAiMessages,
+  GEMINI_FIRST_CHUNK_TIMEOUT_MS, GEMINI_MODELS, GEMINI_SELECTABLE_MODELS,
+  createGeminiChat, geminiCascadeFor, toGeminiBody, validateAiMessages,
+  validateAiModel,
 } from './ai-proxy.mjs';
 
 let failed = false;
@@ -539,5 +540,63 @@ check('messages invalides rejetés',
     && error.detail.includes('gateway_timeout'));
 }
 
-console.log(failed ? 'TEST PROXY IA : ÉCHEC' : 'TEST PROXY IA : OK (Interactions {model,system_instruction,input:[étapes],store:false,stream}, format SSE officiel complet, cascade helium -> flash-lite, timeout premier morceau 10 s avec abort + backup, flux sans texte = bascule/erreur avec brut, clé serveur uniquement)');
+// 18. Modèle choisi (panneau IA du clone VS Code) : liste blanche
+//     serveur, cascade choisi -> secours suivants, défaut inchangé.
+{
+  check('liste blanche sélectionnable hydrogène/hélium/flash-lite',
+    GEMINI_SELECTABLE_MODELS.join(',') === 'gemini-4-hydrogen,gemini-4-helium,gemini-3.5-flash-lite');
+  check('validateAiModel absent = défaut (null)',
+    validateAiModel(undefined) === null && validateAiModel(null) === null && validateAiModel('') === null);
+  check('validateAiModel hydrogène accepté',
+    validateAiModel('gemini-4-hydrogen') === 'gemini-4-hydrogen');
+  check('validateAiModel hors liste refusé',
+    validateAiModel('gemini-9-ultra') === false && validateAiModel(42) === false
+    && validateAiModel('local') === false);
+  check('cascade hydrogène -> hélium -> flash lite',
+    geminiCascadeFor('gemini-4-hydrogen').join(',') === 'gemini-4-hydrogen,gemini-4-helium,gemini-3.5-flash-lite');
+  check('cascade flash lite seule',
+    geminiCascadeFor('gemini-3.5-flash-lite').join(',') === 'gemini-3.5-flash-lite');
+  check('cascade défaut = hélium -> flash lite (hydrogène jamais par défaut)',
+    geminiCascadeFor(null).join(',') === GEMINI_MODELS.join(',')
+    && !GEMINI_MODELS.includes('gemini-4-hydrogen'));
+
+  // Hydrogène choisi mais muet/rejeté avant texte : secours hélium.
+  const called = [];
+  const events = [];
+  const chat = createGeminiChat({
+    apiKey: 'test-key',
+    fetchFn: async (url, init) => {
+      const model = JSON.parse(init.body).model;
+      called.push(model);
+      if (model === 'gemini-4-hydrogen') {
+        return new Response('{"error":{"message":"model not found"}}', { status: 404 });
+      }
+      return new Response(deltaEvent('Réponse hélium.'), {
+        status: 200, headers: { 'content-type': 'text/event-stream' },
+      });
+    },
+  });
+  const result = await chat(messages, (e) => events.push(e), undefined, { model: 'gemini-4-hydrogen' });
+  check('hydrogène choisi essayé d’abord, secours hélium',
+    result.ok && called.join(',') === 'gemini-4-hydrogen,gemini-4-helium'
+    && events.some((e) => e.type === 'done' && e.model === 'gemini-4-helium'),
+    called.join(','));
+
+  // Modèle hors liste blanche passé au chat : cascade par défaut, jamais appelé.
+  const called2 = [];
+  const chat2 = createGeminiChat({
+    apiKey: 'test-key',
+    fetchFn: async (url, init) => {
+      called2.push(JSON.parse(init.body).model);
+      return new Response(deltaEvent('OK.'), {
+        status: 200, headers: { 'content-type': 'text/event-stream' },
+      });
+    },
+  });
+  await chat2(messages, () => {}, undefined, { model: 'modele-arbitraire' });
+  check('modèle arbitraire jamais appelé (défaut hélium)',
+    called2.join(',') === 'gemini-4-helium', called2.join(','));
+}
+
+console.log(failed ? 'TEST PROXY IA : ÉCHEC' : 'TEST PROXY IA : OK (Interactions {model,system_instruction,input:[étapes],store:false,stream}, format SSE officiel complet, cascade helium -> flash-lite + modèle choisi liste blanche (hydrogène/hélium/flash-lite), timeout premier morceau 10 s avec abort + backup, flux sans texte = bascule/erreur avec brut, clé serveur uniquement)');
 process.exit(failed ? 1 : 0);

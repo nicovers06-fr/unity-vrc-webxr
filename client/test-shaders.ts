@@ -12,7 +12,8 @@ import {
   validateVRChat, zipFiles, type SceneData,
 } from "./src/model";
 import {
-  SHADER_CATALOG, normalizeMaterial, shaderSpec, validateCustomShader,
+  SHADER_CATALOG, customShaderTemplate, normalizeCustomShaders, normalizeMaterial,
+  shaderSpec, validateCustomShader,
 } from "./src/shaders";
 import { importProjectZip } from "./src/projectZip";
 
@@ -111,6 +112,39 @@ check("import : Unlit/Color reconnu par fileID",
 check("import : shader custom + code relus",
   byName(custom.name)?.material.shaderId === "custom"
   && (byName(custom.name)?.material.customShaderCode.includes('Shader "Custom/Glow"') ?? false));
+
+// 6. Shader custom du PROJET (créé dans le clone VS Code) : exporté même
+// inutilisé, relu en asset à l'import, JSON aller-retour.
+{
+  const projectScene: SceneData = {
+    ...defaultScene("ProjetShaders"),
+    customShaders: [{
+      id: "shader-lave", name: "Custom/Lave",
+      code: customShaderTemplate("Custom/Lave"),
+    }],
+  };
+  const projectFiles = buildUnityExport(projectScene);
+  const shaderFile = projectFiles.find((f) => f.path === "Assets/Shaders/Lave.shader");
+  check("asset projet exporté même inutilisé",
+    !!shaderFile && shaderFile.content.includes('Shader "Custom/Lave"'));
+  check("asset projet .meta exporté",
+    projectFiles.some((f) => f.path === "Assets/Shaders/Lave.shader.meta"));
+  const roundTrip = parseSceneJson(JSON.stringify(projectScene));
+  check("asset projet JSON aller-retour",
+    roundTrip.customShaders?.length === 1
+    && roundTrip.customShaders[0]?.name === "Custom/Lave");
+  const zip2 = zipFiles(projectFiles.filter(
+    (f) => !f.path.endsWith(".scene.json") && f.path !== "VRChatEditorProject.json"));
+  const imported2 = await importProjectZip(new Uint8Array(await zip2.arrayBuffer()));
+  check("asset projet relu depuis le zip Unity",
+    (imported2.scene.customShaders ?? []).some((a) => a.name === "Custom/Lave"));
+  check("normalizeCustomShaders déduplique par nom",
+    normalizeCustomShaders([
+      { id: "a", name: "Custom/X", code: customShaderTemplate("Custom/X") },
+      { id: "b", name: "Custom/X", code: customShaderTemplate("Custom/X") },
+      { name: 42 },
+    ]).length === 1);
+}
 
 if (failed) process.exit(1);
 console.log("Tous les tests shaders passent.");

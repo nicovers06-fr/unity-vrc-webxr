@@ -12,10 +12,12 @@ export const UNITY_REFERENCE_LABEL = `Unity ${UNITY_REFERENCE_VERSION} · VRChat
 
 import { compileScript, TS_TEMPLATE, type ScriptAsset } from "./udon";
 import {
-  BUILTIN_SHADER_GUID, customShaderFileName, defaultMaterial, normalizeMaterial,
-  shaderSpec, validateCustomShader, type MaterialSettings,
+  BUILTIN_SHADER_GUID, customShaderAssetFileName, customShaderFileName, defaultMaterial,
+  normalizeCustomShaders, normalizeMaterial,
+  shaderSpec, validateCustomShader, validateCustomShaderAsset,
+  type CustomShaderAsset, type MaterialSettings,
 } from "./shaders";
-export type { MaterialSettings } from "./shaders";
+export type { CustomShaderAsset, MaterialSettings } from "./shaders";
 export type { ScriptAsset, ScriptLanguage } from "./udon";
 
 export type Kind =
@@ -669,6 +671,11 @@ export interface SceneData {
   // directs exportés tels quels). Dans la scène : sauvegarde workspace et
   // synchronisation room les transportent comme les objets.
   scripts: ScriptAsset[];
+  // Shaders custom du projet (Assets/Shaders/*.shader), créés/édités
+  // dans le clone VS Code ou importés d'un zip : applicables depuis
+  // l'Inspector, exportés même si aucun objet ne les utilise encore.
+  // Optionnel : les anciens projets/rooms n'en ont pas (défaut []).
+  customShaders?: CustomShaderAsset[];
 }
 
 // ---------- VRCWorld = Scene Descriptor + spawn ----------
@@ -1621,16 +1628,25 @@ ${docs.join("\n")}
   for (const o of scene.objects) if (isMeshKind(o.kind)) mats.set(materialName(o), o);
   // Shaders custom ShaderLab : vrais fichiers Assets/Shaders/*.shader
   // (+ .meta), référencés par GUID depuis les .mat qui les utilisent.
-  const customShaders = new Map<string, MaterialSettings>();
+  // Union : assets du projet (créés dans le clone VS Code, exportés même
+  // inutilisés) + copies embarquées des matériaux custom. À nom de
+  // fichier égal, la copie du matériau gagne (c'est elle que le .mat
+  // référence, éditée en dernier dans l'Inspector ou synchronisée).
+  const customShaders = new Map<string, { name: string; code: string }>();
+  for (const asset of normalizeCustomShaders(scene.customShaders)) {
+    customShaders.set(customShaderAssetFileName(asset), { name: asset.name, code: asset.code });
+  }
   for (const o of mats.values()) {
     const m = normalizeMaterial(o.material, o.kind);
-    if (m.shaderId === "custom") customShaders.set(customShaderFileName(m), m);
+    if (m.shaderId === "custom") {
+      customShaders.set(customShaderFileName(m), { name: m.customShaderName, code: m.customShaderCode });
+    }
   }
   for (const [fileName, m] of customShaders) {
-    files.push({ path: `Assets/Shaders/${fileName}`, content: m.customShaderCode.endsWith("\n") ? m.customShaderCode : `${m.customShaderCode}\n` });
+    files.push({ path: `Assets/Shaders/${fileName}`, content: m.code.endsWith("\n") ? m.code : `${m.code}\n` });
     files.push({
       path: `Assets/Shaders/${fileName}.meta`,
-      content: `fileFormatVersion: 2\nguid: ${guidFrom(`shader:${m.customShaderName}`)}\nShaderImporter:\n  externalObjects: {}\n  defaultTextures: []\n  nonModifiableTextures: []\n  userData: \n  assetBundleName: \n  assetBundleVariant: \n`,
+      content: `fileFormatVersion: 2\nguid: ${guidFrom(`shader:${m.name}`)}\nShaderImporter:\n  externalObjects: {}\n  defaultTextures: []\n  nonModifiableTextures: []\n  userData: \n  assetBundleName: \n  assetBundleVariant: \n`,
     });
   }
   for (const [name, o] of mats) {
@@ -1745,7 +1761,7 @@ ${colors.join("\n")}
   // dans VRChatEditorProject.json ci-dessous.
   for (const prefab of opts.prefabs ?? []) {
     const root: GameObjectData = { ...structuredClone(prefab.data), parentId: null };
-    const prefabScene: SceneData = { name: prefab.name, objects: [root], scripts: scene.scripts ?? [] };
+    const prefabScene: SceneData = { name: prefab.name, objects: [root], scripts: scene.scripts ?? [], customShaders: scene.customShaders ?? [] };
     const sceneYaml = buildUnityExport(prefabScene).find((file) => file.path.endsWith(".unity"))?.content ?? "";
     // Un .prefab ne porte pas les réglages de scène (RenderSettings…).
     const yaml = sceneYaml
@@ -1851,7 +1867,7 @@ au mieux depuis les fichiers Unity.
 export function parseSceneJson(text: string): SceneData {
   const raw: unknown = JSON.parse(text);
   if (!raw || typeof raw !== "object") throw new Error("JSON de scène invalide.");
-  const obj = raw as { name?: unknown; objects?: unknown; scripts?: unknown };
+  const obj = raw as { name?: unknown; objects?: unknown; scripts?: unknown; customShaders?: unknown };
   if (!Array.isArray(obj.objects)) throw new Error("JSON de scène invalide : champ objects manquant.");
   const objects = (obj.objects as GameObjectData[]).map((o) => {
     const kind = ALL_KINDS.includes(o.kind as Kind) ? (o.kind as Kind) : "empty";
@@ -1878,10 +1894,14 @@ export function parseSceneJson(text: string): SceneData {
     : [];
   // Ancien projet / import : un VRCWorld sans descriptor actif relu du
   // JSON vaut quand même descriptor + spawn (voir normalizeVrcWorldObjects).
+  const customShaders = normalizeCustomShaders(obj.customShaders);
   return {
     name: typeof obj.name === "string" ? obj.name : "ImportedScene",
     objects: normalizeVrcWorldObjects(objects),
     scripts,
+    // Champ optionnel : absent quand vide (round-trip exact des
+    // anciens projets, aucun tableau vide matérialisé).
+    ...(customShaders.length ? { customShaders } : {}),
   };
 }
 
@@ -2376,6 +2396,11 @@ export function validateVRChat(scene: SceneData, platform: "pc" | "quest"): VrcI
     }
     if (shaderSpec(m.shaderId).group === "Skybox") {
       issues.push({ level: "warning", message: `${o.name} : shader Skybox sur un mesh ordinaire — un skybox se règle dans Window > Rendering > Lighting > Skybox Material, pas sur un objet de la scène.` });
+    }
+  }
+  for (const asset of normalizeCustomShaders(scene.customShaders)) {
+    for (const issue of validateCustomShaderAsset(asset)) {
+      issues.push({ level: "warning", message: `Shader custom du projet ${asset.name} (Assets/Shaders/${customShaderAssetFileName(asset)}) : ${issue}` });
     }
   }
   if (b.audioSources > 16) issues.push({ level: "warning", message: `${b.audioSources} sources audio : VRChat recommande de limiter les Audio Sources simultanées.` });

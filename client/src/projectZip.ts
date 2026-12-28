@@ -27,7 +27,7 @@ import {
 import type { ScriptAsset } from "./udon";
 import {
   BUILTIN_SHADER_GUID, shaderByBuiltinFileId, shaderByName,
-  type MaterialSettings,
+  type CustomShaderAsset, type MaterialSettings,
 } from "./shaders";
 
 export const MAX_PROJECT_ZIP_BYTES = 100 * 1024 * 1024;
@@ -473,10 +473,17 @@ export async function importProjectZip(
   }
 
   // --- Shaders custom (.shader + GUID des .meta) ---
+  // Chaque .shader du zip devient aussi un asset du projet
+  // (SceneData.customShaders, éditable dans le clone VS Code,
+  // applicable depuis l'Inspector), pas seulement une référence de .mat.
   const customShadersByGuid = new Map<string, { name: string; code: string }>();
+  const shaderAssets: CustomShaderAsset[] = [];
   for (const entry of entries.filter((e) => inProject(e) && /\.shader$/i.test(e.path))) {
     const code = await readText(entry);
     const name = /Shader\s+"([^"]+)"/.exec(code)?.[1] ?? stripExt(baseName(entry.path));
+    if (!shaderAssets.some((a) => a.name === name)) {
+      shaderAssets.push({ id: newId(), name, code });
+    }
     const meta = byPath.get(`${entry.path}.meta`);
     const guid = meta
       ? /^guid: ([0-9a-fA-F]{32})/m.exec(await readText(meta))?.[1]?.toLowerCase()
@@ -516,6 +523,7 @@ export async function importProjectZip(
       fail(`Scène « ${chosen.path} » refusée : ${msg} Le projet courant n'a pas été touché.`, `scène=${chosen.path}`);
     }
     scene.scripts = scripts;
+    if (shaderAssets.length) scene.customShaders = shaderAssets;
     if (!blueprintId) blueprintId = BLUEPRINT_RE.exec(sceneText)?.[0] ?? "";
   }
   if (exactScene) {
@@ -524,6 +532,14 @@ export async function importProjectZip(
     for (const script of scripts) {
       if (!known.has(script.name)) scene.scripts.push(script);
     }
+    // Shaders du zip absents du JSON (ajoutés après export) : conservés.
+    const knownShaders = new Set((scene.customShaders ?? []).map((a) => a.name));
+    const mergedShaders = [
+      ...(scene.customShaders ?? []),
+      ...shaderAssets.filter((a) => !knownShaders.has(a.name)),
+    ];
+    if (mergedShaders.length) scene.customShaders = mergedShaders;
+    else delete scene.customShaders;
   }
 
   // --- Prefabs du projet (.prefab YAML) si pas de métadonnées exactes ---

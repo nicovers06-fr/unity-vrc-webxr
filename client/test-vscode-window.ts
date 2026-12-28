@@ -32,8 +32,8 @@ for (const id of ["win-minimize", "win-maximize", "win-close"]) {
 }
 check("boutons plus décoratifs (ni aria-hidden ni tabindex -1)",
   !has('class="win-controls" aria-hidden="true"') && !/win-controls[\s\S]{0,600}tabindex="-1"/.test(html));
-check("boutons visibles sur mobile (pas de display:none)",
-  !/\.win-controls\{display:none\}/.test(html));
+check("boutons visibles sur mobile (pas de display:none hors overlay)",
+  !/(^|\n)\.win-controls\{display:none\}/.test(html));
 check("libellés accessibles des 3 boutons",
   has('aria-label="Réduire dans la barre des tâches"') &&
   has('aria-label="Agrandir (quasi plein écran)"') &&
@@ -75,6 +75,60 @@ check("scripts synchronisés avant fermeture",
 // Rien de cassé : Monaco, types Udon#, synchronisation toujours là.
 check("Monaco + udon.d.ts + sync toujours présents",
   has("UDON_TYPES_LIB") && has("syncVscodeSession") && has("registerEditorOpener"));
+
+// Shaders custom : création, langage ShaderLab, sync session.
+check("nouveau shader custom (menu/palette/contexte)",
+  has("function newCustomShaderFlow()") && has("Nouveau shader custom"));
+check("template ShaderLab aligné éditeur",
+  has("function shaderTemplateFor(path)") && has('Shader "Custom/'));
+check("langage ShaderLab enregistré (Monarch + complétion)",
+  has("registerShaderLabLanguage()") && has("setMonarchTokensProvider('shaderlab'")
+  && has("registerCompletionItemProvider('shaderlab'"));
+check("extension .shader -> shaderlab", has("shader:'shaderlab'"));
+check("sync session shaders (import/collect/renommage)",
+  has("function vscodeSessionShaders(session)")
+  && has("function collectVscodeShaders(knownFiles)")
+  && has("fresh.shaders = shaders"));
+check("renommage .shader aligne le nom ShaderLab",
+  has("function shaderCodeAfterRename(code, oldPath, newPath)"));
+
+// Panneau assistant IA : modes, modèles, défaut Ask, local conditionnel.
+check("panneau chat présent (barre latérale secondaire)",
+  has('id="chat-panel"') && has('id="chat-input"')
+  && has('id="chat-mode"') && has('id="chat-model"'));
+check("modes Ask (défaut) / Agent / Plan",
+  has("mode: 'ask'") && has("{ id: 'agent', label: 'Agent'")
+  && has("{ id: 'plan', label: 'Plan'"));
+check("modèles local + hydrogène + hélium + flash lite",
+  has("'gemini-4-hydrogen'") && has("'gemini-4-helium'")
+  && has("'gemini-3.5-flash-lite'") && has("IA locale (Chrome)"));
+check("IA locale uniquement si compatible (grisée + raison)",
+  has("chatLocalUsable()") && has("chatLocalUnavailableReason()")
+  && has("indisponible"));
+check("proxy Gemini même origine, modèle choisi envoyé",
+  has("new URL('../ai/chat'") && has("model: model"));
+check("bloc Réflexion + historique + confirmation destructif",
+  has("Réflexion en cours") && has("chatPersistCurrent()")
+  && has("chatConfirmAction("));
+check("raccourci Ctrl+Alt+I chat", has("toggleChatPanel()"));
+
+// Frame custom du clone : topbar draggable, visible frame cachée seulement.
+check("custom topbar séparée présente",
+  has('id="custom-topbar"') && has('id="custom-topbar-spacer"'));
+check("topbar visible uniquement frame système cachée",
+  has("body.frame-custom #custom-topbar{display:flex}")
+  && has("#custom-topbar{\n  display:none")
+  && has("windowControlsOverlay"));
+check("drag fenêtre au clic enfoncé (app-region) + no-drag boutons",
+  has("-webkit-app-region:drag;app-region:drag")
+  && has("-webkit-app-region:no-drag;app-region:no-drag"));
+check("frame réactivée = topbar disparue (geometrychange suivi)",
+  has("geometrychange") && has("function updateCustomFrame()")
+  && has("classList.toggle('frame-custom', show)"));
+check("faux boutons maison masqués en overlay (boutons OS)",
+  has("body.frame-custom-overlay .win-controls{display:none}"));
+check("bandeau chevron + aperçu frame custom",
+  has('id="frame-custom-hint"') && has("toggleFrameCustomPreview"));
 
 if (failed) {
   console.error("test-vscode-window : ÉCHECS ci-dessus");

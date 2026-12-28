@@ -352,7 +352,9 @@ try {
     aiStatus.geminiConfigured === false
     && JSON.stringify(aiStatus.models) === JSON.stringify(
       ['gemini-4-helium', 'gemini-3.5-flash-lite'])
-    && aiStatus.firstChunkTimeoutMs === 10_000,
+    && aiStatus.firstChunkTimeoutMs === 10_000
+    && JSON.stringify(aiStatus.selectableModels) === JSON.stringify(
+      ['gemini-4-hydrogen', 'gemini-4-helium', 'gemini-3.5-flash-lite']),
     JSON.stringify(aiStatus));
   check('IA : /health annonce le repli Gemini non configuré, même cascade et timeout',
     health.ai?.geminiConfigured === false
@@ -380,6 +382,18 @@ try {
     body: JSON.stringify({ messages: 'pas une liste' }),
   });
   check('IA : /ai/chat messages invalides = 400', aiBad.status === 400);
+  const aiBadModel = await fetch(`${BASE}/ai/chat`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      messages: [{ role: 'user', content: 'salut' }],
+      model: 'gemini-9-ultra',
+    }),
+  });
+  const aiBadModelBody = await aiBadModel.text();
+  check('IA : /ai/chat modèle hors liste blanche = 400 + liste attendue',
+    aiBadModel.status === 400 && aiBadModelBody.includes('gemini-4-hydrogen'),
+    aiBadModelBody.slice(0, 200));
   await checkRelay('MAP-TEST-0001');
   srv.kill('SIGTERM'); await wait(500);
 
@@ -459,6 +473,35 @@ try {
         && JSON.stringify(c.body.input) === JSON.stringify([
           { type: 'user_input', content: [{ type: 'text', text: 'dis bonjour' }] },
         ])),
+      JSON.stringify(upstreamCalls.map((c) => c.body.model)));
+    // Modèle choisi par le panneau IA du clone : hydrogène essayé
+    // d'abord (le faux upstream le sert), flash lite seul sans secours.
+    const aiHydrogen = await fetch(`${BASE}/ai/chat`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        messages: [{ role: 'user', content: 'dis bonjour' }],
+        model: 'gemini-4-hydrogen',
+      }),
+    });
+    const aiHydrogenText = await aiHydrogen.text();
+    check('IA modèle choisi : hydrogène appelé en premier et servi',
+      aiHydrogen.status === 200
+      && upstreamCalls[2]?.body.model === 'gemini-4-hydrogen'
+      && aiHydrogenText.includes('gemini-4-hydrogen'),
+      JSON.stringify(upstreamCalls.map((c) => c.body.model)));
+    const aiFlash = await fetch(`${BASE}/ai/chat`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        messages: [{ role: 'user', content: 'dis bonjour' }],
+        model: 'gemini-3.5-flash-lite',
+      }),
+    });
+    await aiFlash.text();
+    check('IA modèle choisi : flash lite seul, aucun secours derrière',
+      upstreamCalls.length === 4
+      && upstreamCalls[3]?.body.model === 'gemini-3.5-flash-lite',
       JSON.stringify(upstreamCalls.map((c) => c.body.model)));
     srv.kill('SIGTERM'); await wait(500);
     upstream.close();

@@ -21,6 +21,7 @@ Ces specs décrivent le comportement **réel** du code source, pas un idéal : c
 | 09 | Agentification multi-orchestrateurs (source unique, skills, spécialistes, MCP local) | [09-agentification.md](09-agentification.md) |
 | 10 | PWA installable et frame custom (Window Controls Overlay, service worker, installation standalone) | [10-pwa-frame-custom.md](10-pwa-frame-custom.md) |
 | 11 | Rendu sans clignotement (resize dans la frame rAF) et shaders Unity/VRChat (catalogue, export .mat, custom ShaderLab) | [11-rendu-shaders.md](11-rendu-shaders.md) |
+| 12 | Clone VS Code : shaders custom synchronisés, panneau assistant IA (Ask/Agent/Plan, modèles au choix), frame custom draggable | [12-clone-vscode-shaders-ia.md](12-clone-vscode-shaders-ia.md) |
 
 ## Vue d'ensemble du système
 

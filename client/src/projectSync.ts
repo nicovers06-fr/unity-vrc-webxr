@@ -9,10 +9,11 @@
 // - upsertObject : un GameObject créé ou modifié (Transform, matériau,
 //   composants VRChat, script attaché…) ;
 // - deleteObject : un GameObject supprimé ;
-// - meta : nom du projet, scripts, Blueprint ID, prefabs du projet.
+// - meta : nom du projet, scripts, shaders custom du projet,
+//   Blueprint ID, prefabs du projet.
 // Le snapshot serveur de la room (projet complet) reste le filet de
 // sécurité : arrivants tardifs, resynchronisation, persistance.
-import type { GameObjectData, SceneData } from "./model";
+import type { CustomShaderAsset, GameObjectData, SceneData } from "./model";
 import type { ScriptAsset } from "./udon";
 
 export interface ProjectPrefab { name: string; data: GameObjectData }
@@ -30,6 +31,9 @@ export type ProjectOp =
       kind: "meta";
       name: string;
       scripts: ScriptAsset[];
+      // Optionnel : un ancien client ne l'envoie pas (on garde alors les
+      // shaders locaux) ; un client actuel envoie toujours la liste.
+      customShaders?: CustomShaderAsset[];
       blueprintId: string;
       prefabs: ProjectPrefab[];
     };
@@ -54,12 +58,14 @@ export function diffProject(prev: ProjectState, next: ProjectState): ProjectOp[]
     prev.scene.name !== next.scene.name
     || prev.blueprintId !== next.blueprintId
     || !sameJson(prev.scene.scripts ?? [], next.scene.scripts ?? [])
+    || !sameJson(prev.scene.customShaders ?? [], next.scene.customShaders ?? [])
     || !sameJson(prev.prefabs, next.prefabs)
   ) {
     ops.push({
       kind: "meta",
       name: next.scene.name,
       scripts: next.scene.scripts ?? [],
+      customShaders: next.scene.customShaders ?? [],
       blueprintId: next.blueprintId,
       prefabs: next.prefabs,
     });
@@ -73,6 +79,7 @@ export function diffProject(prev: ProjectState, next: ProjectState): ProjectOp[]
 export function applyProjectOps(prev: ProjectState, ops: ProjectOp[]): ProjectState {
   let objects = prev.scene.objects;
   let { name, scripts } = { name: prev.scene.name, scripts: prev.scene.scripts ?? [] };
+  let customShaders = prev.scene.customShaders ?? [];
   let blueprintId = prev.blueprintId;
   let prefabs = prev.prefabs;
   for (const op of ops) {
@@ -86,9 +93,10 @@ export function applyProjectOps(prev: ProjectState, ops: ProjectOp[]): ProjectSt
     } else if (op.kind === "meta") {
       name = op.name;
       scripts = op.scripts;
+      if (op.customShaders) customShaders = op.customShaders;
       blueprintId = op.blueprintId;
       prefabs = op.prefabs;
     }
   }
-  return { scene: { name, objects, scripts }, blueprintId, prefabs };
+  return { scene: { name, objects, scripts, customShaders }, blueprintId, prefabs };
 }

@@ -134,6 +134,54 @@ body.window-minimized #taskbar{display:flex}
 #menu-dropdown button .kbd{margin-left:auto;font-size:11.5px;opacity:.75}
 #menu-dropdown .sep{height:1px;background:var(--border-soft);margin:5px 8px}
 
+/* ---------- Frame custom (Window Controls Overlay) ----------
+   Même règle que l'app principale (ADR-0026/0027/0028) : vraie barre
+   de titre maison SÉPARÉE au-dessus de la barre de menus, affichée
+   UNIQUEMENT quand la frame système est cachée
+   (windowControlsOverlay.visible = true). Frame réactivée (overlay
+   désactivé) ou onglet navigateur : la custom topbar disparaît, la
+   barre de menus reste. Zone de déplacement de fenêtre au clic
+   enfoncé : app-region: drag sur la topbar (et la barre de menus en
+   mode overlay), boutons/menus en no-drag ; les boutons système
+   — □ ✕ restent ceux de l'OS, composés dans la zone de titre
+   (paddings env(titlebar-area-*) pour ne jamais passer dessous),
+   les faux boutons maison de la barre de menus sont alors masqués. */
+#custom-topbar{
+  display:none;height:40px;flex:none;align-items:center;gap:8px;padding:0 10px;
+  background:var(--titlebar);color:var(--fg);user-select:none;position:relative;z-index:61;
+  -webkit-app-region:drag;app-region:drag;
+  box-shadow:inset 0 -1px 0 var(--border-soft);
+}
+body.frame-custom #custom-topbar{display:flex}
+body.frame-custom-overlay #custom-topbar{
+  position:fixed;left:0;top:env(titlebar-area-y,0px);width:100%;
+  height:max(env(titlebar-area-height,33px),40px);
+  padding-left:calc(env(titlebar-area-x,0px) + 10px);
+  padding-right:calc(100vw - env(titlebar-area-x,0px) - env(titlebar-area-width,100vw) + 10px);
+}
+#custom-topbar-spacer{display:none;flex:none;height:max(env(titlebar-area-height,33px),40px)}
+body.frame-custom-overlay #custom-topbar-spacer{display:block}
+#custom-topbar .logo{width:18px;height:18px;flex:none}
+#custom-topbar-title{font-size:12.5px;font-weight:600;color:var(--fg-bright);white-space:nowrap}
+#custom-topbar-project{
+  font-size:12px;color:var(--fg-dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;
+}
+#custom-topbar .spacer{flex:1}
+#custom-topbar button,#custom-topbar a,#custom-topbar input{
+  -webkit-app-region:no-drag;app-region:no-drag;
+}
+body.frame-custom-overlay #titlebar{-webkit-app-region:drag;app-region:drag}
+body.frame-custom-overlay #titlebar :is(button,nav,#menu-dropdown){
+  -webkit-app-region:no-drag;app-region:no-drag;
+}
+body.frame-custom-overlay .win-controls{display:none}
+#frame-custom-hint{
+  display:none;flex:none;align-items:center;gap:10px;padding:7px 12px;
+  background:var(--sel-inactive);color:var(--fg);font-size:12.5px;line-height:1.45;z-index:59;
+}
+#frame-custom-hint.show{display:flex}
+#frame-custom-hint .grow{flex:1;min-width:0}
+
 /* ---------- Main row ---------- */
 #main{flex:1;display:flex;min-height:0;position:relative}
 #activitybar{
@@ -417,6 +465,146 @@ button.sb-item:hover{background:rgba(255,255,255,.16)}
 #drop-overlay.show{display:grid}
 .hidden-input{display:none}
 
+/* ---------- Panneau assistant IA (chat, barre latérale secondaire) ----------
+   Comme le vrai VS Code (Copilot Chat) : panneau à droite de l'éditeur,
+   historique de conversation, bloc Réflexion dépliable, compositeur en
+   bas avec sélecteurs de mode (Ask/Agent/Plan) et de modèle. */
+#chat-resizer{width:4px;flex:none;cursor:col-resize;margin-right:-2px;z-index:36;display:none}
+#chat-resizer:hover{background:var(--accent)}
+#chat-resizer.show{display:block}
+#chat-panel{
+  width:340px;flex:none;background:var(--sidebar);display:none;flex-direction:column;
+  min-height:0;min-width:0;z-index:35;border-left:1px solid var(--border-soft);
+}
+#chat-panel.show{display:flex}
+.chat-head{
+  height:35px;flex:none;display:flex;align-items:center;gap:4px;padding:0 8px 0 16px;
+  font-size:11px;letter-spacing:.04em;color:var(--fg);user-select:none;
+}
+.chat-head .grow{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#chat-messages{flex:1;overflow-y:auto;overflow-x:hidden;min-height:0;padding:10px 14px 16px}
+.chat-welcome{color:var(--fg-dim);font-size:12.5px;line-height:1.6}
+.chat-welcome h2{color:var(--fg-bright);font-size:16px;font-weight:600;margin:6px 0 8px}
+.chat-welcome .chat-suggest{
+  display:block;width:100%;text-align:left;padding:7px 10px;margin:6px 0;border:1px solid var(--border-soft);
+  border-radius:6px;color:var(--fg);background:var(--hover);min-height:34px;
+}
+.chat-welcome .chat-suggest:hover{border-color:var(--accent)}
+.chat-msg{margin:0 0 14px;font-size:13px;line-height:1.55;word-wrap:break-word}
+.chat-msg .chat-who{font-size:11px;font-weight:700;letter-spacing:.03em;color:var(--fg-dim);margin-bottom:3px;display:flex;align-items:center;gap:6px}
+.chat-msg.user .chat-body{
+  background:var(--sel-inactive);border-radius:8px;padding:8px 11px;white-space:pre-wrap;
+}
+.chat-msg.assistant .chat-body{color:var(--fg)}
+.chat-msg.assistant .chat-body p{margin:0 0 8px}
+.chat-msg.assistant .chat-body pre{
+  background:var(--editor);border:1px solid var(--border-soft);border-radius:6px;
+  padding:10px;overflow-x:auto;font-size:12px;line-height:1.5;
+}
+.chat-msg.assistant .chat-body code{font-family:Consolas,"Cascadia Code",monospace;font-size:12px}
+.chat-msg.assistant .chat-body ul{margin:0 0 8px;padding-left:20px}
+.chat-msg.assistant .chat-body h1,.chat-msg.assistant .chat-body h2,
+.chat-msg.assistant .chat-body h3{color:var(--fg-bright);font-size:14px;margin:12px 0 6px}
+.chat-msg.system .chat-body{
+  background:var(--hover);border:1px solid var(--border-soft);border-radius:6px;
+  padding:8px 11px;color:var(--fg-dim);font-size:12.5px;white-space:pre-wrap;
+}
+.chat-msg .chat-detail{font-size:11.5px;color:var(--fg-dim);margin-top:6px}
+.chat-msg .chat-detail pre{white-space:pre-wrap;word-break:break-word;background:var(--editor);padding:8px;border-radius:6px;overflow-x:auto}
+.chat-reflection{
+  border:1px solid var(--border-soft);border-radius:6px;margin:0 0 14px;background:var(--hover);
+}
+.chat-reflection>button{
+  display:flex;align-items:center;gap:7px;width:100%;text-align:left;padding:7px 10px;
+  font-size:12px;color:var(--fg-dim);min-height:32px;
+}
+.chat-reflection .chev{transition:transform .12s;display:grid;place-items:center}
+.chat-reflection .chev svg{width:13px;height:13px}
+.chat-reflection.closed .chev{transform:rotate(-90deg)}
+.chat-reflection .steps{padding:2px 10px 9px 30px;display:flex;flex-direction:column;gap:5px}
+.chat-reflection.closed .steps{display:none}
+.chat-step{font-size:12px;color:var(--fg-dim);white-space:pre-wrap;word-wrap:break-word}
+.chat-step.tool{font-family:Consolas,"Cascadia Code",monospace;font-size:11.5px}
+.chat-step.assistant{color:var(--fg)}
+.chat-confirm{
+  border:1px solid var(--accent);border-radius:6px;padding:10px 12px;margin:0 0 14px;
+  background:var(--hover);font-size:12.5px;line-height:1.55;
+}
+.chat-confirm .row{display:flex;gap:8px;margin-top:9px;flex-wrap:wrap}
+.chat-spin{
+  width:13px;height:13px;flex:none;border:2px solid var(--border);border-top-color:var(--accent);
+  border-radius:50%;animation:sp 1s linear infinite;
+}
+@media (prefers-reduced-motion:reduce){.chat-spin{animation:none}}
+#chat-composer{flex:none;padding:10px 12px calc(10px + env(safe-area-inset-bottom,0px))}
+.chat-box{
+  border:1px solid var(--border);border-radius:8px;background:var(--input);
+  display:flex;flex-direction:column;
+}
+.chat-box:focus-within{border-color:var(--accent)}
+#chat-context{
+  display:none;align-items:center;gap:6px;padding:7px 10px 0;font-size:11.5px;color:var(--fg-dim);
+}
+#chat-context.show{display:flex}
+#chat-context .chip-file{
+  display:inline-flex;align-items:center;gap:5px;background:var(--sel-inactive);
+  border-radius:4px;padding:2px 7px;color:var(--fg);max-width:100%;
+}
+#chat-context .chip-file span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#chat-input{
+  background:none;border:0;outline:none;resize:none;color:var(--fg-bright);
+  padding:9px 11px 4px;font:inherit;min-height:44px;max-height:160px;width:100%;
+}
+.chat-bar{display:flex;align-items:center;gap:4px;padding:5px 6px 6px;flex-wrap:wrap}
+.chat-select{
+  display:inline-flex;align-items:center;gap:4px;padding:3px 8px;border-radius:5px;
+  font-size:12px;color:var(--fg);min-height:28px;max-width:100%;
+}
+.chat-select:hover{background:var(--hover);color:var(--fg-bright)}
+.chat-select .lbl{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chat-select svg{width:12px;height:12px;flex:none}
+.chat-bar .spacer{flex:1}
+#chat-send{
+  width:28px;height:28px;min-height:28px;display:grid;place-items:center;border-radius:6px;
+  background:var(--accent2);color:#fff;flex:none;
+}
+#chat-send:hover{background:#1177bb}
+#chat-send:disabled{opacity:.45;cursor:default}
+#chat-send svg{width:15px;height:15px}
+#chat-stop{
+  display:none;align-items:center;gap:6px;padding:4px 10px;border-radius:6px;
+  background:var(--badge);color:var(--fg-bright);font-size:12px;min-height:28px;
+}
+#chat-stop.show{display:inline-flex}
+.chat-menu{
+  position:fixed;z-index:330;min-width:250px;max-width:min(320px,calc(100vw - 16px));
+  background:var(--menu);border:1px solid var(--menu-border);border-radius:8px;
+  box-shadow:0 8px 30px rgba(0,0,0,.5);padding:5px;display:none;
+}
+.chat-menu.show{display:block}
+.chat-menu .chat-menu-head{
+  font-size:11px;font-weight:700;letter-spacing:.04em;color:var(--fg-dim);
+  padding:6px 10px 4px;text-transform:uppercase;
+}
+.chat-menu button{
+  display:flex;width:100%;align-items:flex-start;gap:9px;padding:7px 10px;border-radius:5px;
+  text-align:left;min-height:36px;
+}
+.chat-menu button:hover:not(:disabled){background:var(--accent2);color:#fff}
+.chat-menu button:disabled{opacity:.5;cursor:default}
+.chat-menu .cm-check{width:16px;flex:none;display:grid;place-items:center;margin-top:1px}
+.chat-menu .cm-check svg{width:14px;height:14px}
+.chat-menu .cm-text{flex:1;min-width:0}
+.chat-menu .cm-name{display:block;font-size:13px}
+.chat-menu .cm-desc{display:block;font-size:11.5px;opacity:.75;line-height:1.4;margin-top:1px}
+.chat-history-row{
+  display:flex;align-items:center;gap:8px;padding:7px 10px;border-radius:5px;cursor:pointer;
+  min-height:36px;text-align:left;width:100%;
+}
+.chat-history-row:hover{background:var(--hover)}
+.chat-history-row .t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12.5px}
+.chat-history-row .d{font-size:11px;color:var(--fg-dim);flex:none}
+
 /* ---------- Mobile ---------- */
 @media (max-width:760px){
   #sidebar{position:absolute;top:0;bottom:0;left:48px;width:min(300px,calc(100vw - 48px));box-shadow:6px 0 24px rgba(0,0,0,.4)}
@@ -431,6 +619,8 @@ button.sb-item:hover{background:rgba(255,255,255,.16)}
   .setting-row select,.setting-row input[type="number"]{width:100%}
   .sb-hide{display:none!important}
   #panel{height:190px}
+  #chat-panel{position:absolute;top:0;bottom:0;right:0;width:min(340px,calc(100vw - 48px));box-shadow:-6px 0 24px rgba(0,0,0,.4)}
+  #chat-resizer{display:none!important}
   .tree-row{min-height:32px}
   .tab{min-height:38px}
   #tabbar{height:38px}
@@ -439,7 +629,24 @@ button.sb-item:hover{background:rgba(255,255,255,.16)}
 </head>
 <body data-ui="dark">
 <div id="app">
-  <!-- Title bar -->
+  <!-- Frame custom : barre de titre maison séparée, visible uniquement
+       frame système cachée (windowControlsOverlay), draggable au clic
+       enfoncé ; disparaît dès que la frame est réactivée. -->
+  <div id="custom-topbar-spacer" aria-hidden="true"></div>
+  <header id="custom-topbar" aria-label="Barre de titre (frame custom)">
+    <svg class="logo" viewBox="0 0 24 24" aria-hidden="true"><path fill="#23a9f2" d="M17.2 2.1 8.6 9.4 5.9 6.9c-.5-.4-1.2-.4-1.7 0L2.6 8.3c-.4.3-.5.9-.2 1.3L5.5 12l-3.1 2.4c-.3.4-.2 1 .2 1.3l1.6 1.4c.5.4 1.2.4 1.7 0l2.7-2.5 8.6 7.3c.5.4 1.2.5 1.8.2l2.2-1.1c.5-.3.8-.8.8-1.4V4.4c0-.6-.3-1.1-.8-1.4L19 1.9c-.6-.3-1.3-.2-1.8.2Z"/><path fill="#007acc" opacity=".55" d="M17.2 2.1 8.6 9.4v5.2l8.6 7.3c.5.4 1.2.5 1.8.2l2.2-1.1c.5-.3.8-.8.8-1.4V4.4c0-.6-.3-1.1-.8-1.4L19 1.9c-.6-.3-1.3-.2-1.8.2Z"/></svg>
+    <span id="custom-topbar-title">Clone de VS Code</span>
+    <span id="custom-topbar-project"></span>
+    <span class="spacer"></span>
+  </header>
+  <div id="frame-custom-hint" role="note">
+    <span class="grow">Frame custom : clique le chevron ▾ en haut à droite de la fenêtre, puis
+      « Masquer la barre de titre » pour cacher la frame système et afficher la barre de titre
+      maison draggable à sa place — tant que la frame n’est pas cachée, la custom topbar reste masquée.</span>
+    <button class="icon-btn" id="frame-custom-hint-close" type="button"
+      title="Masquer ce bandeau" aria-label="Masquer le bandeau frame custom"></button>
+  </div>
+  <!-- Title bar (menus) -->
   <header id="titlebar">
     <svg class="logo" viewBox="0 0 24 24" aria-hidden="true"><path fill="#23a9f2" d="M17.2 2.1 8.6 9.4 5.9 6.9c-.5-.4-1.2-.4-1.7 0L2.6 8.3c-.4.3-.5.9-.2 1.3L5.5 12l-3.1 2.4c-.3.4-.2 1 .2 1.3l1.6 1.4c.5.4 1.2.4 1.7 0l2.7-2.5 8.6 7.3c.5.4 1.2.5 1.8.2l2.2-1.1c.5-.3.8-.8.8-1.4V4.4c0-.6-.3-1.1-.8-1.4L19 1.9c-.6-.3-1.3-.2-1.8.2Z"/><path fill="#007acc" opacity=".55" d="M17.2 2.1 8.6 9.4v5.2l8.6 7.3c.5.4 1.2.5 1.8.2l2.2-1.1c.5-.3.8-.8.8-1.4V4.4c0-.6-.3-1.1-.8-1.4L19 1.9c-.6-.3-1.3-.2-1.8.2Z"/></svg>
     <nav id="menus" aria-label="Menus"></nav>
@@ -502,7 +709,36 @@ button.sb-item:hover{background:rgba(255,255,255,.16)}
         </div>
       </div>
     </section>
+
+    <!-- Assistant IA (chat, barre latérale secondaire comme VS Code) -->
+    <div id="chat-resizer" title="Redimensionner"></div>
+    <aside id="chat-panel" aria-label="Assistant IA">
+      <div class="chat-head">
+        <span class="grow">CHAT</span>
+        <button class="icon-btn" id="chat-new" title="Nouvelle conversation" aria-label="Nouvelle conversation"></button>
+        <button class="icon-btn" id="chat-history" title="Historique des conversations" aria-label="Historique des conversations"></button>
+        <button class="icon-btn" id="chat-close" title="Fermer le panneau IA (Ctrl+Alt+I)" aria-label="Fermer le panneau IA"></button>
+      </div>
+      <div id="chat-messages" aria-live="polite"></div>
+      <div id="chat-composer">
+        <div class="chat-box">
+          <div id="chat-context"></div>
+          <textarea id="chat-input" rows="2" aria-label="Message pour l’assistant IA"
+            placeholder="Demande à l’assistant IA…"></textarea>
+          <div class="chat-bar">
+            <button class="chat-select" id="chat-mode" type="button" aria-haspopup="menu"
+              title="Mode de conversation"></button>
+            <button class="chat-select" id="chat-model" type="button" aria-haspopup="menu"
+              title="Modèle d’IA"></button>
+            <span class="spacer"></span>
+            <button id="chat-stop" type="button" title="Arrêter la réponse"></button>
+            <button id="chat-send" type="button" title="Envoyer (Entrée)" aria-label="Envoyer"></button>
+          </div>
+        </div>
+      </div>
+    </aside>
   </div>
+  <div class="chat-menu" id="chat-menu" role="menu"></div>
 
   <!-- Status bar -->
   <footer id="statusbar">
@@ -611,7 +847,13 @@ var ICONS = {
   home: ic('<path d="m4 11 8-7 8 7M6.5 9.5V20h11V9.5"/>'),
   book: ic('<path d="M5 4.5A1.5 1.5 0 0 1 6.5 3H19v15H6.5A1.5 1.5 0 0 0 5 19.5z"/><path d="M5 18.5V4.5M19 18v3H6.5"/>'),
   zip: ic('<path d="M13 3H7a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V8z"/><path d="M13 3v5h5M11 8h2v2h-2zM11 12h2v2h-2zM11 16h2v2h-2z"/>'),
-  replace: ic('<path d="M4 7h11M12 4l3 3-3 3M20 17H9M12 14l-3 3 3 3"/>')
+  replace: ic('<path d="M4 7h11M12 4l3 3-3 3M20 17H9M12 14l-3 3 3 3"/>'),
+  sparkles: ic('<path d="M11 4l1.4 4.1L16.5 9.5l-4.1 1.4L11 15l-1.4-4.1L5.5 9.5l4.1-1.4z"/><path d="M18.5 14.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z"/><path d="M5 16.5l.6 1.6 1.6.6-1.6.6L5 21l-.6-1.7-1.6-.6 1.6-.6z"/>'),
+  send: ic('<path d="M21 3 10.5 13.5M21 3l-6.8 18-3.7-7.5L3 9.8z"/>'),
+  stop: ic('<rect x="6" y="6" width="12" height="12" rx="1.5"/>'),
+  plus: ic('<path d="M12 5v14M5 12h14"/>'),
+  history: ic('<path d="M4 12a8 8 0 1 1 2.3 5.6M4 20v-4.4h4.4"/><path d="M12 8v4.5l3 2"/>'),
+  brain: ic('<path d="M9 4a3 3 0 0 0-3 3c-1.2.6-2 1.8-2 3.2C4 12 5 13.4 6.4 14A3.5 3.5 0 0 0 12 20z"/><path d="M15 4a3 3 0 0 1 3 3c1.2.6 2 1.8 2 3.2 0 1.8-1 3.2-2.4 3.8A3.5 3.5 0 0 1 12 20"/>')
 };
 function folderSvg(open) {
   return '<svg class="ficon" viewBox="0 0 24 24" aria-hidden="true">' +
@@ -627,7 +869,7 @@ var LANG_COLORS = {
   kotlin:'#a97bff', markdown:'#519aba', yaml:'#cb171e', xml:'#e37933', shell:'#89e051',
   sql:'#e38c00', dockerfile:'#384d54', lua:'#51a0cf', perl:'#0298c3', r:'#198ce7', scala:'#c22d40',
   haskell:'#5e5086', vue:'#41b883', dart:'#00b4ab', elixir:'#6e4a7e', graphql:'#e10098',
-  powershell:'#012456', ini:'#a8a8a8', plaintext:'#9d9d9d'
+  powershell:'#012456', ini:'#a8a8a8', plaintext:'#9d9d9d', shaderlab:'#ff7a1a', hlsl:'#8e6cc8', glsl:'#4caf7d'
 };
 function fileSvg(langId) {
   var c = LANG_COLORS[langId] || '#9d9d9d';
@@ -663,6 +905,7 @@ var EXT_LANG = {
   abap:'abap', apex:'apex', cls:'apex', trigger:'apex',
   bicep:'bicep', cypher:'cypher', sparql:'sparql', turtle:'turtle',
   glsl:'glsl', wgsl:'wgsl', hlsl:'hlsl', mips:'mips', asm:'mips',
+  shader:'shaderlab', cginc:'shaderlab', hlslinc:'shaderlab',
   q:'qsharp', qs:'qsharp', st:'st', scl:'st', ecl:'ecl',
   txt:'plaintext', log:'plaintext', text:'plaintext'
 };
@@ -683,6 +926,7 @@ var LANG_LABELS = {
   json:'JSON', markdown:'Markdown', mdx:'MDX', python:'Python', rust:'Rust', go:'Go', php:'PHP',
   java:'Java', c:'C', cpp:'C++', csharp:'C#', ruby:'Ruby', swift:'Swift', kotlin:'Kotlin',
   shell:'Shell Script', powershell:'PowerShell', bat:'Batch', sql:'SQL', yaml:'YAML', xml:'XML',
+  shaderlab:'ShaderLab (Unity)', hlsl:'HLSL', glsl:'GLSL',
   ini:'INI', plaintext:'Texte brut', dockerfile:'Dockerfile', lua:'Lua', perl:'Perl', r:'R',
   scala:'Scala', dart:'Dart', elixir:'Elixir', graphql:'GraphQL', vue:'Vue'
 };
@@ -694,8 +938,46 @@ function langLabel(id) {
   }
   return id.charAt(0).toUpperCase() + id.slice(1);
 }
+/* Template ShaderLab Unity/VRChat d'un nouveau shader custom : le nom
+   ShaderLab suit le nom de fichier (Custom/<Feuille>), comme dans
+   l'éditeur de map (client/src/shaders.ts, CUSTOM_SHADER_TEMPLATE). */
+function shaderTemplateFor(path) {
+  var stem = path.split('/').pop().replace(/\.shader$/i, '')
+    .replace(/[^A-Za-z0-9_-]+/g, '') || 'MonShader';
+  return 'Shader "Custom/' + stem + '"\n' +
+    '{\n' +
+    '    Properties\n' +
+    '    {\n' +
+    '        _Color ("Color", Color) = (1,1,1,1)\n' +
+    '        _MainTex ("Texture", 2D) = "white" {}\n' +
+    '        _EmissionColor ("Emission", Color) = (0,0,0,1)\n' +
+    '    }\n' +
+    '    SubShader\n' +
+    '    {\n' +
+    '        Tags { "RenderType"="Opaque" }\n' +
+    '        LOD 200\n' +
+    '        CGPROGRAM\n' +
+    '        #pragma surface surf Standard fullforwardshadows\n' +
+    '        #pragma target 3.0\n' +
+    '        sampler2D _MainTex;\n' +
+    '        fixed4 _Color;\n' +
+    '        fixed4 _EmissionColor;\n' +
+    '        struct Input { float2 uv_MainTex; };\n' +
+    '        void surf (Input IN, inout SurfaceOutputStandard o)\n' +
+    '        {\n' +
+    '            fixed4 c = tex2D(_MainTex, IN.uv_MainTex) * _Color;\n' +
+    '            o.Albedo = c.rgb;\n' +
+    '            o.Emission = _EmissionColor.rgb;\n' +
+    '            o.Alpha = c.a;\n' +
+    '        }\n' +
+    '        ENDCG\n' +
+    '    }\n' +
+    '    FallBack "Diffuse"\n' +
+    '}\n';
+}
 function templateFor(path) {
   var lang = langForPath(path), name = path.split('/').pop();
+  if (/\.shader$/i.test(name)) return shaderTemplateFor(path);
   if (/\.d\.(ts|mts|cts)$/i.test(name)) {
     return '// Définitions de type — ' + name + '\n\nexport interface ' +
       name.replace(/\.d\.(ts|mts|cts)$/i, '').replace(/[^A-Za-z0-9_]/g, '') +
@@ -1223,6 +1505,91 @@ document.addEventListener('webkitfullscreenchange', function () {
 });
 setInterval(function () { if (windowChrome.minimized) updateTaskbarClock(); }, 30000);
 updateWindowControls();
+
+/* ---- Frame custom du clone (même règle que l'app principale) ----
+   Custom topbar visible uniquement frame système cachée
+   (windowControlsOverlay.visible) ; frame réactivée = topbar
+   disparue. Drag fenêtre au clic enfoncé via app-region (CSS),
+   boutons/menus no-drag. Aperçu explicite possible (menu Affichage),
+   comme dans l'app principale. */
+var frameCustomPreview = false;
+var FRAME_HINT_KEY = 'vscode-clone:frame-custom-hint-dismissed';
+function frameCustomOverlay() {
+  return navigator.windowControlsOverlay || null;
+}
+function frameCustomVisible() {
+  var overlay = frameCustomOverlay();
+  return !!((overlay && overlay.visible)
+    || window.matchMedia('(display-mode: window-controls-overlay)').matches);
+}
+function frameCustomInstalled() {
+  return ['window-controls-overlay', 'standalone', 'minimal-ui'].some(function (mode) {
+    return window.matchMedia('(display-mode: ' + mode + ')').matches;
+  }) || navigator.standalone === true;
+}
+function updateCustomFrame() {
+  var overlayVisible = frameCustomVisible();
+  var show = overlayVisible || frameCustomPreview;
+  document.body.classList.toggle('frame-custom', show);
+  document.body.classList.toggle('frame-custom-overlay', overlayVisible);
+  // Paddings depuis le rect réel de la zone de titre (boutons système).
+  var topbar = $('custom-topbar');
+  var overlay = frameCustomOverlay();
+  if (overlayVisible && overlay && overlay.getTitlebarAreaRect) {
+    try {
+      var rect = overlay.getTitlebarAreaRect();
+      topbar.style.paddingLeft = (rect.x + 10) + 'px';
+      topbar.style.paddingRight = (window.innerWidth - rect.x - rect.width + 10) + 'px';
+      topbar.style.height = Math.max(rect.height, 40) + 'px';
+      $('custom-topbar-spacer').style.height = Math.max(rect.height, 40) + 'px';
+    } catch (e) { /* env(titlebar-area-*) CSS prend le relais */ }
+  } else {
+    topbar.style.paddingLeft = '';
+    topbar.style.paddingRight = '';
+    topbar.style.height = '';
+    $('custom-topbar-spacer').style.height = '';
+  }
+  // Bandeau chevron : app installée + overlay possible mais frame
+  // système encore visible (jamais en onglet, jamais overlay actif).
+  var dismissed = false;
+  try { dismissed = localStorage.getItem(FRAME_HINT_KEY) === '1'; } catch (e) { /* stockage bloqué */ }
+  $('frame-custom-hint').classList.toggle('show',
+    frameCustomInstalled() && !!overlay && !overlayVisible && !dismissed);
+  layoutEditorSoon();
+}
+function toggleFrameCustomPreview() {
+  frameCustomPreview = !frameCustomPreview;
+  updateCustomFrame();
+  toast(frameCustomPreview ? 'Aperçu de la frame custom' : 'Aperçu fermé',
+    frameCustomPreview
+      ? 'Voici la barre de titre maison du clone. En vrai, elle n’apparaît que frame système cachée (app installée, chevron ▾ > « Masquer la barre de titre ») et se déplace au clic enfoncé.'
+      : 'Tant que la frame système n’est pas cachée, la custom topbar reste masquée.',
+    ICONS.info);
+}
+$('frame-custom-hint-close').innerHTML = ICONS.close;
+$('frame-custom-hint-close').addEventListener('click', function () {
+  try { localStorage.setItem(FRAME_HINT_KEY, '1'); } catch (e) { /* session seulement */ }
+  updateCustomFrame();
+});
+$('custom-topbar').addEventListener('dblclick', function (e) {
+  if (e.target.closest('button, a, input')) return;
+  // En overlay réel, l'OS gère le double-clic sur la zone drag ;
+  // en aperçu, on bascule comme la barre de menus.
+  if (!frameCustomVisible()) toggleWindowMaximize();
+});
+(function watchCustomFrame() {
+  var overlay = frameCustomOverlay();
+  if (overlay && overlay.addEventListener) {
+    overlay.addEventListener('geometrychange', updateCustomFrame);
+  }
+  ['window-controls-overlay', 'standalone', 'minimal-ui', 'fullscreen'].forEach(function (mode) {
+    var mq = window.matchMedia('(display-mode: ' + mode + ')');
+    if (mq.addEventListener) mq.addEventListener('change', updateCustomFrame);
+  });
+  window.addEventListener('resize', updateCustomFrame);
+  updateCustomFrame();
+})();
+
 // Surface de test (assertions navigateur) : mêmes fonctions que les boutons.
 window.vscodeWindowControls = {
   minimize: minimizeWindow,
@@ -1230,7 +1597,10 @@ window.vscodeWindowControls = {
   toggleMaximize: toggleWindowMaximize,
   close: closeWindow,
   isMinimized: function () { return windowChrome.minimized; },
-  isMaximized: isWindowMaximized
+  isMaximized: isWindowMaximized,
+  frameCustomVisible: frameCustomVisible,
+  updateCustomFrame: updateCustomFrame,
+  toggleFrameCustomPreview: toggleFrameCustomPreview
 };
 
 /* ---------------- Persistance session / réglages ---------------- */
@@ -1336,6 +1706,22 @@ function deleteEntry(path) {
     if (typeof scheduleTypeScan === 'function') scheduleTypeScan(300);
   });
 }
+/* Renommage d'un .shader : si le nom ShaderLab déclaré a pour feuille
+   l'ancien nom de fichier, elle suit le nouveau (Custom/Ancien ->
+   Custom/Nouveau), comme le renommage de classe des scripts. Un nom
+   ShaderLab volontairement différent n'est pas touché. */
+function shaderCodeAfterRename(code, oldPath, newPath) {
+  var oldLeaf = baseName(oldPath).replace(/\.shader$/i, '');
+  var newLeaf = baseName(newPath).replace(/\.shader$/i, '')
+    .replace(/[^A-Za-z0-9_-]+/g, '');
+  if (!newLeaf || oldLeaf === newLeaf) return code;
+  return code.replace(/Shader\s+"([^"]+)"/, function (whole, name) {
+    var parts = name.split('/');
+    if (parts[parts.length - 1] !== oldLeaf) return whole;
+    parts[parts.length - 1] = newLeaf;
+    return 'Shader "' + parts.join('/') + '"';
+  });
+}
 function renameEntry(oldPath, newPath) {
   newPath = normalizePath(newPath);
   if (!newPath || newPath === oldPath) return Promise.resolve();
@@ -1361,6 +1747,10 @@ function renameEntry(oldPath, newPath) {
     // Contenu courant (non enregistré inclus) pour les fichiers ouverts
     var model = state.models.get(p);
     var content = model ? model.getValue() : rec.content;
+    var npForShader = newPath + p.slice(oldPath.length);
+    if (/\.shader$/i.test(p) && /\.shader$/i.test(npForShader)) {
+      content = shaderCodeAfterRename(content, p, npForShader);
+    }
     var nrec = { path: np, type: rec.type, content: content, createdAt: rec.createdAt, updatedAt: Date.now() };
     state.files.delete(p); state.files.set(np, nrec);
     newRecs.push(nrec); oldPaths.push(p);
@@ -1432,6 +1822,7 @@ function getOrCreateModel(path) {
     }
     if (typeof scheduleMirrorUpdate === 'function') scheduleMirrorUpdate(path);
     if (typeof updateCsharpDiagnostics === 'function') updateCsharpDiagnostics(path);
+    if (typeof updateShaderDiagnostics === 'function') updateShaderDiagnostics(path);
     if (typeof scheduleTypeScan === 'function' &&
         (isScriptPath(path) || /(^|\/)(tsconfig|jsconfig|package)\.json$/.test(path))) {
       scheduleTypeScan();
@@ -1636,6 +2027,13 @@ function renderActivityBar() {
     };
     bar.appendChild(b);
   });
+  var chat = document.createElement('button');
+  chat.className = 'act-btn' + (typeof chatState !== 'undefined' && chatState.open ? ' active' : '');
+  chat.title = 'Assistant IA — Chat (Ctrl+Alt+I)';
+  chat.setAttribute('aria-label', 'Assistant IA — Chat (Ctrl+Alt+I)');
+  chat.innerHTML = ICONS.sparkles;
+  chat.onclick = function () { toggleChatPanel(); };
+  bar.appendChild(chat);
   var spacer = document.createElement('div'); spacer.className = 'spacer'; bar.appendChild(spacer);
   var account = document.createElement('button');
   account.className = 'act-btn'; account.title = 'Compte — stockage local IndexedDB';
@@ -1789,6 +2187,7 @@ function renderTreeNode(container, node, depth) {
     var items = [];
     if (isFolder) {
       items.push({ label: 'Nouveau fichier', run: function () { inlineCreate('file', node.path); } });
+      items.push({ label: 'Nouveau shader custom…', run: newCustomShaderFlow });
       items.push({ label: 'Nouveau dossier', run: function () { inlineCreate('folder', node.path); } });
       items.push({ sep: true });
     } else {
@@ -1932,6 +2331,26 @@ function copyText(text) {
   if (navigator.clipboard && navigator.clipboard.writeText) {
     navigator.clipboard.writeText(text).then(function () { toast('Copié', text, ICONS.copy); });
   } else toast('Chemin', text, ICONS.copy);
+}
+/* Nouveau shader custom : fichier Assets/Shaders/<Nom>.shader avec le
+   template ShaderLab, ouvert et renommable (F2 : le nom ShaderLab suit
+   le fichier). En session éditeur de map, il repart vers le projet
+   comme shader custom du projet (Inspector + export .shader/.mat). */
+function newCustomShaderFlow() {
+  var n = 1, path = 'Assets/Shaders/MonShader.shader';
+  while (state.files.has(path)) { n += 1; path = 'Assets/Shaders/MonShader' + n + '.shader'; }
+  createEntry(path, 'file').then(function (rec) {
+    state.selected = rec.path;
+    state.collapsed.delete('Assets');
+    state.collapsed.delete('Assets/Shaders');
+    setView('explorer');
+    openFile(rec.path);
+    toast('Shader custom créé', rec.path + ' — renomme-le (F2) pour changer son nom ShaderLab'
+      + (typeof vscodeSession !== 'undefined' && vscodeSession
+        ? ' ; il est synchronisé vers l’éditeur de map (Project > Shaders).'
+        : '.'), ICONS.sparkles);
+    setTimeout(function () { inlineRename(rec.path); }, 60);
+  }).catch(function (err) { toast('Création impossible', err.message, ICONS.warning); });
 }
 function newFileFlow() {
   state.untitledCount++;
@@ -2208,6 +2627,7 @@ function menuDefs() {
   return [
     { label: 'Fichier', items: [
       { label: 'Nouveau fichier', kbd: 'Ctrl+N', run: newFileFlow },
+      { label: 'Nouveau shader custom…', run: newCustomShaderFlow },
       { label: 'Nouveau dossier', run: function () { inlineCreate('folder'); } },
       { sep: true },
       { label: 'Ouvrir un fichier…', kbd: 'Ctrl+P', run: function () { openPalette('files'); } },
@@ -2250,6 +2670,8 @@ function menuDefs() {
       { label: 'Langages & extensions', kbd: 'Ctrl+Maj+X', run: function () { setView('extensions'); } },
       { sep: true },
       { label: 'Afficher / masquer la barre latérale', kbd: 'Ctrl+B', run: function () { setSidebarVisible(!state.sidebarVisible); } },
+      { label: 'Assistant IA (chat)', kbd: 'Ctrl+Alt+I', run: function () { toggleChatPanel(); } },
+      { label: 'Aperçu de la frame custom', run: function () { toggleFrameCustomPreview(); } },
       { label: 'Terminal', kbd: 'Ctrl+`', run: function () { togglePanel('terminal'); } },
       { label: 'Problèmes', kbd: 'Ctrl+Maj+M', run: function () { showPanel('problems'); } },
       { sep: true },
@@ -2329,6 +2751,9 @@ var paletteMode = 'commands', paletteSel = 0, paletteItems = [];
 function commandList() {
   return [
     { label: 'Fichier : Nouveau fichier', run: newFileFlow },
+    { label: 'Fichier : Nouveau shader custom (Assets/Shaders)', run: newCustomShaderFlow },
+    { label: 'Assistant IA : Ouvrir / fermer le panneau chat', hint: 'Ctrl+Alt+I', run: function () { toggleChatPanel(); } },
+    { label: 'Affichage : Aperçu de la frame custom', run: function () { toggleFrameCustomPreview(); } },
     { label: 'Fichier : Enregistrer', hint: 'Ctrl+S', run: function () { if (state.active && !isSpecial(state.active)) saveFile(state.active); } },
     { label: 'Fichier : Tout enregistrer', run: saveAll },
     { label: 'Fichier : Importer des fichiers…', run: function () { $('file-picker').click(); } },
@@ -3130,6 +3555,7 @@ document.addEventListener('keydown', function (e) {
   } else if (mod && e.shiftKey && key === 'p') { done(); openPalette('commands'); }
   else if (mod && !e.shiftKey && key === 'p') { done(); openPalette('files'); }
   else if (mod && key === 'b') { done(); setSidebarVisible(!state.sidebarVisible); }
+  else if (mod && e.altKey && key === 'i') { done(); toggleChatPanel(); }
   else if (mod && key === '`') { done(); togglePanel('terminal'); }
   else if (mod && e.shiftKey && key === 'f') { done(); setView('search'); }
   else if (mod && e.shiftKey && key === 'e') { done(); setView('explorer'); }
@@ -11590,6 +12016,241 @@ function registerCsharpProviders() {
   });
 }
 
+/* ---------------- ShaderLab / HLSL (shaders custom Unity/VRChat) ----------------
+   Monaco n'a pas de langage ShaderLab : on l'enregistre ici (coloration
+   Monarch ShaderLab + HLSL/CG, complétion de base, survol, diagnostics
+   de structure conservateurs — pas un compilateur, Unity tranchera).
+   Fichiers : *.shader, *.cginc, *.hlslinc (EXT_LANG). */
+var SHADERLAB_KEYWORDS = [
+  'Shader', 'Properties', 'SubShader', 'Pass', 'Tags', 'LOD', 'FallBack',
+  'CustomEditor', 'Category', 'UsePass', 'GrabPass', 'Name', 'Cull', 'ZWrite',
+  'ZTest', 'Blend', 'BlendOp', 'ColorMask', 'Offset', 'Stencil', 'Ref',
+  'ReadMask', 'WriteMask', 'Comp', 'PassOp', 'Fail', 'ZFail', 'AlphaToMask',
+  'Lighting', 'SeparateSpecular', 'ColorMaterial', 'Fog', 'Mode', 'Density',
+  'Range', 'BindChannels', 'Material', 'Diffuse', 'Ambient', 'Specular',
+  'Shininess', 'Emission', 'SetTexture', 'Combine', 'AlphaTest', 'Greater',
+  'Less', 'GEqual', 'LEqual', 'Equal', 'NotEqual', 'Always', 'Never',
+  'On', 'Off', 'Back', 'Front', 'Queue', 'RenderType', 'RenderPipeline',
+  'IgnoreProjector', 'PreviewType', 'CanUseSpriteAtlas', 'DisableBatching',
+  'ForceNoShadowCasting', 'Transparent', 'Opaque', 'Geometry', 'AlphaTest',
+  'Background', 'Overlay', 'TransparentCutout'
+];
+var HLSL_KEYWORDS = [
+  'void', 'float', 'float2', 'float3', 'float4', 'half', 'half2', 'half3',
+  'half4', 'fixed', 'fixed2', 'fixed3', 'fixed4', 'int', 'int2', 'int3',
+  'int4', 'uint', 'bool', 'bool2', 'bool3', 'bool4', 'sampler2D', 'samplerCUBE',
+  'sampler3D', 'Texture2D', 'SamplerState', 'struct', 'inout', 'in', 'out',
+  'uniform', 'static', 'const', 'return', 'if', 'else', 'for', 'while', 'do',
+  'switch', 'case', 'break', 'continue', 'discard', 'true', 'false',
+  'float4x4', 'float3x3', 'float2x2', 'half4x4', 'matrix', 'vector'
+];
+var HLSL_BUILTINS = [
+  'tex2D', 'texCUBE', 'mul', 'normalize', 'dot', 'cross', 'length', 'distance',
+  'saturate', 'lerp', 'clamp', 'min', 'max', 'abs', 'pow', 'sqrt', 'rsqrt',
+  'sin', 'cos', 'tan', 'asin', 'acos', 'atan', 'atan2', 'exp', 'log', 'floor',
+  'ceil', 'frac', 'fmod', 'sign', 'step', 'smoothstep', 'reflect', 'refract',
+  'fwidth', 'ddx', 'ddy', 'clip', 'UNITY_MATRIX_MVP', 'UNITY_MATRIX_MV',
+  'UNITY_MATRIX_V', 'UNITY_MATRIX_P', 'UNITY_MATRIX_VP', 'unity_ObjectToWorld',
+  'unity_WorldToObject', '_Time', '_SinTime', '_CosTime', '_WorldSpaceCameraPos',
+  '_ProjectionParams', '_ScreenParams', 'UNITY_PI', 'UNITY_TWO_PI',
+  'SurfaceOutput', 'SurfaceOutputStandard', 'SurfaceOutputStandardSpecular',
+  'appdata_base', 'appdata_full', 'appdata_tan', 'v2f', 'TRANSFORM_TEX',
+  'UnityObjectToClipPos', 'UnityObjectToWorldNormal', 'UnityWorldSpaceViewDir',
+  'UnityWorldSpaceLightDir', 'UnpackNormal', 'DecodeHDR'
+];
+var SHADERLAB_DOCS = {
+  Shader: 'Shader "Catégorie/Nom" : nom ShaderLab du shader (menu Shader d’Unity). Le nom de fichier .shader suit la feuille du nom.',
+  Properties: 'Properties : propriétés réglables dans l’Inspector Unity (_Color, _MainTex…).',
+  SubShader: 'SubShader : implémentation du shader (Tags, LOD, Pass ou CGPROGRAM surface). Unity choisit le premier SubShader compatible.',
+  Pass: 'Pass : une passe de rendu (vertex/fragment HLSL dans CGPROGRAM…ENDCG).',
+  Tags: 'Tags { "RenderType"="Opaque" "Queue"="Geometry" } : file de rendu et type, utilisés par Unity et les effets caméra.',
+  FallBack: 'FallBack "Diffuse" : shader de repli si aucun SubShader ne tourne sur la machine.',
+  CGPROGRAM: 'CGPROGRAM … ENDCG : bloc HLSL/CG (surface shader ou vertex/fragment).',
+  HLSLPROGRAM: 'HLSLPROGRAM … ENDHLSL : bloc HLSL moderne (SRP). VRChat = Built-in RP : CGPROGRAM suffit.',
+  surf: 'void surf(Input IN, inout SurfaceOutputStandard o) : fonction surface — Albedo, Emission, Alpha, Normal, Metallic, Smoothness…',
+  _Color: '_Color : couleur principale du matériau (reportée par l’éditeur de map).',
+  _MainTex: '_MainTex : texture principale (2D), tiling reporté par l’éditeur de map.',
+  _EmissionColor: '_EmissionColor : couleur d’émission HDR du matériau.',
+  _Cutoff: '_Cutoff : seuil d’alpha des shaders cutout (alpha test).'
+};
+function registerShaderLabLanguage() {
+  if (!window.monaco) return;
+  if (monaco.languages.getLanguages().some(function (l) { return l.id === 'shaderlab'; })) return;
+  monaco.languages.register({
+    id: 'shaderlab',
+    aliases: ['ShaderLab (Unity)', 'ShaderLab'],
+    extensions: ['.shader', '.cginc', '.hlslinc']
+  });
+  monaco.languages.setLanguageConfiguration('shaderlab', {
+    comments: { lineComment: '//', blockComment: ['/*', '*/'] },
+    brackets: [['{', '}'], ['[', ']'], ['(', ')']],
+    autoClosingPairs: [
+      { open: '{', close: '}' }, { open: '[', close: ']' },
+      { open: '(', close: ')' }, { open: '"', close: '"' }
+    ],
+    surroundingPairs: [
+      { open: '{', close: '}' }, { open: '[', close: ']' },
+      { open: '(', close: ')' }, { open: '"', close: '"' }
+    ],
+    folding: { markers: { start: /^\s*\/\/\s*#?region\b/, end: /^\s*\/\/\s*#?endregion\b/ } }
+  });
+  monaco.languages.setMonarchTokensProvider('shaderlab', {
+    defaultToken: '',
+    tokenPostfix: '.shaderlab',
+    shaderlabKeywords: SHADERLAB_KEYWORDS,
+    hlslKeywords: HLSL_KEYWORDS,
+    hlslBuiltins: HLSL_BUILTINS,
+    tokenizer: {
+      root: [
+        [/\/\/.*$/, 'comment'],
+        [/\/\*/, 'comment', '@comment'],
+        [/#\s*(pragma|include|define|ifdef|ifndef|endif|else|elif|undef|error|warning)\b.*$/, 'keyword.control'],
+        [/"([^"\\]|\\.)*$/, 'string.invalid'],
+        [/"/, 'string', '@string'],
+        [/\b(CGPROGRAM|HLSLPROGRAM|CGINCLUDE|HLSLINCLUDE)\b/, 'keyword'],
+        [/\b(ENDCG|ENDHLSL)\b/, 'keyword'],
+        [/\b(Color|2D|3D|Cube|CubeArray|2DArray|Float|Range|Int|Vector)\b(?=\s*\()/, 'type'],
+        [/\b[A-Z][A-Za-z0-9_]*\b/, {
+          cases: {
+            '@shaderlabKeywords': 'keyword',
+            '@hlslBuiltins': 'predefined',
+            '@default': 'type'
+          }
+        }],
+        [/\b[a-z_][A-Za-z0-9_]*\b/, {
+          cases: {
+            '@hlslKeywords': 'keyword',
+            '@hlslBuiltins': 'predefined',
+            '@default': 'identifier'
+          }
+        }],
+        [/[0-9]+\.[0-9]*([eE][+-]?[0-9]+)?[fFhH]?/, 'number.float'],
+        [/[0-9]+[fFhH]?/, 'number'],
+        [/[{}()[\]]/, '@brackets'],
+        [/[<>](?!@symbols)/, 'delimiter'],
+        [/@symbols/, 'delimiter'],
+        [/[;,.]/, 'delimiter']
+      ],
+      comment: [
+        [/[^/*]+/, 'comment'],
+        [/\*\//, 'comment', '@pop'],
+        [/[/*]/, 'comment']
+      ],
+      string: [
+        [/[^\\"]+/, 'string'],
+        [/\\./, 'string.escape'],
+        [/"/, 'string', '@pop']
+      ]
+    },
+    symbols: /[=><!~?:&|+\-*\/\^%]+/
+  });
+  // Complétion de base : mots-clés ShaderLab/HLSL, builtins, propriétés
+  // déclarées dans le fichier (_Color…), snippets de structure.
+  monaco.languages.registerCompletionItemProvider('shaderlab', {
+    provideCompletionItems: function (model, position) {
+      var word = model.getWordUntilPosition(position);
+      var range = {
+        startLineNumber: position.lineNumber, endLineNumber: position.lineNumber,
+        startColumn: word.startColumn, endColumn: word.endColumn
+      };
+      var K = monaco.languages.CompletionItemKind;
+      var suggestions = [];
+      SHADERLAB_KEYWORDS.forEach(function (kw) {
+        suggestions.push({ label: kw, kind: K.Keyword, insertText: kw, range: range,
+          documentation: SHADERLAB_DOCS[kw] || 'Mot-clé ShaderLab (Unity Built-in RP).' });
+      });
+      HLSL_KEYWORDS.forEach(function (kw) {
+        suggestions.push({ label: kw, kind: K.Keyword, insertText: kw, range: range,
+          documentation: 'Type / mot-clé HLSL.' });
+      });
+      HLSL_BUILTINS.forEach(function (fn) {
+        suggestions.push({ label: fn, kind: K.Function, insertText: fn, range: range,
+          documentation: SHADERLAB_DOCS[fn] || 'Fonction / variable intégrée Unity HLSL.' });
+      });
+      var seen = {};
+      var propRe = /^\s*(_[A-Za-z0-9_]+)\s*\(/gm, m;
+      var text = model.getValue();
+      while ((m = propRe.exec(text))) {
+        if (seen[m[1]]) continue;
+        seen[m[1]] = true;
+        suggestions.push({ label: m[1], kind: K.Property, insertText: m[1], range: range,
+          documentation: 'Propriété déclarée dans Properties de ce shader.' });
+      }
+      [
+        { label: 'surface — surface shader complet', doc: 'Squelette surface shader Standard (Built-in RP, VRChat PC).',
+          body: 'CGPROGRAM\n#pragma surface surf Standard fullforwardshadows\n#pragma target 3.0\nsampler2D _MainTex;\nfixed4 _Color;\nstruct Input { float2 uv_MainTex; };\nvoid surf (Input IN, inout SurfaceOutputStandard o)\n{\n    fixed4 c = tex2D(_MainTex, IN.uv_MainTex) * _Color;\n    o.Albedo = c.rgb;\n    o.Alpha = c.a;\n}\nENDCG' },
+        { label: 'properties — bloc Properties', doc: 'Propriétés _Color / _MainTex / _EmissionColor.',
+          body: 'Properties\n{\n    _Color ("Color", Color) = (1,1,1,1)\n    _MainTex ("Texture", 2D) = "white" {}\n    _EmissionColor ("Emission", Color) = (0,0,0,1)\n}' },
+        { label: 'tags — Tags de rendu', doc: 'RenderType / Queue du SubShader.',
+          body: 'Tags { "RenderType"="${1:Opaque}" "Queue"="${2:Geometry}" }' },
+        { label: 'pass — Pass vertex/fragment', doc: 'Passe HLSL vertex + fragment minimale.',
+          body: 'Pass\n{\n    CGPROGRAM\n    #pragma vertex vert\n    #pragma fragment frag\n    #include "UnityCG.cginc"\n    struct appdata { float4 vertex : POSITION; float2 uv : TEXCOORD0; };\n    struct v2f { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };\n    v2f vert (appdata v) { v2f o; o.pos = UnityObjectToClipPos(v.vertex); o.uv = v.uv; return o; }\n    fixed4 frag (v2f i) : SV_Target { return fixed4(1, 1, 1, 1); }\n    ENDCG\n}' }
+      ].forEach(function (sn) {
+        suggestions.push({
+          label: sn.label, kind: K.Snippet, insertText: sn.body,
+          insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
+          documentation: sn.doc, range: range
+        });
+      });
+      return { suggestions: suggestions };
+    }
+  });
+  monaco.languages.registerHoverProvider('shaderlab', {
+    provideHover: function (model, position) {
+      var word = model.getWordAtPosition(position);
+      if (!word || !SHADERLAB_DOCS[word.word]) return null;
+      return {
+        range: {
+          startLineNumber: position.lineNumber, endLineNumber: position.lineNumber,
+          startColumn: word.startColumn, endColumn: word.endColumn
+        },
+        contents: [{ value: '**' + word.word + '** — ' + SHADERLAB_DOCS[word.word] }]
+      };
+    }
+  });
+}
+/* Diagnostics ShaderLab conservateurs (structure seulement, comme
+   validateCustomShader côté éditeur) : Shader "…" présent et aligné sur
+   le nom de fichier, SubShader, Properties, accolades équilibrées.
+   Jamais de faux positif sur un shader valide typique. */
+function updateShaderDiagnostics(path) {
+  if (!window.monaco || !/\.shader$/i.test(path || '')) return;
+  var model = state.models.get(path);
+  if (!model) return;
+  var code = model.getValue();
+  var markers = [];
+  function warn(line, message) {
+    markers.push({
+      severity: monaco.MarkerSeverity.Warning,
+      message: message,
+      startLineNumber: line, endLineNumber: line,
+      startColumn: 1, endColumn: Math.max(2, model.getLineLength(line) + 1)
+    });
+  }
+  var declared = /Shader\s+"([^"]+)"/.exec(code);
+  if (!declared) warn(1, 'Le code ne déclare pas de Shader "Nom" : Unity refusera le shader.');
+  else {
+    var leaf = path.split('/').pop().replace(/\.shader$/i, '');
+    var declaredLeaf = declared[1].split('/').pop();
+    if (declaredLeaf !== leaf) {
+      var line = code.slice(0, declared.index).split('\n').length;
+      warn(line, 'Shader "' + declared[1] + '" : la feuille du nom (« ' + declaredLeaf
+        + ' ») diffère du nom de fichier (« ' + leaf + '.shader »). Renomme le fichier (F2) ou aligne le nom ShaderLab.');
+    }
+  }
+  if (!/\bSubShader\b/.test(code)) warn(1, 'Aucun bloc SubShader : Unity refusera le shader.');
+  if (!/\bProperties\b/.test(code)) warn(1, 'Aucun bloc Properties : _Color/_MainTex ne seront pas réglables dans Unity.');
+  var opens = (code.match(/\{/g) || []).length;
+  var closes = (code.match(/\}/g) || []).length;
+  if (opens !== closes) {
+    warn(model.getLineCount(), 'Accolades déséquilibrées (' + opens + ' ouvrantes, ' + closes + ' fermantes).');
+  }
+  monaco.editor.setModelMarkers(model, 'shaderlab', markers);
+}
+function refreshAllShaderDiagnostics() {
+  state.models.forEach(function (model, path) { updateShaderDiagnostics(path); });
+}
+
 /* ---------------- Configuration de TOUS les modules Monaco ---------------- */
 function configureMonaco() {
   // Service TypeScript / JavaScript : options compilateur (tsconfig du
@@ -11599,6 +12260,9 @@ function configureMonaco() {
   // (complétion, survol, signature, F12, diagnostics conservateurs).
   registerCsharpProviders();
   refreshAllCsharpDiagnostics();
+  // ShaderLab/HLSL : langage maison des shaders custom Unity/VRChat.
+  registerShaderLabLanguage();
+  refreshAllShaderDiagnostics();
 
   // Service JSON (worker JSON) : validation + schémas connus
   monaco.languages.json.jsonDefaults.setDiagnosticsOptions({
@@ -11905,6 +12569,981 @@ function createEditor() {
 
 
 /* ============================================================
+   Assistant IA — panneau chat comme le vrai VS Code (Copilot Chat)
+   ------------------------------------------------------------
+   Barre latérale secondaire à droite (icône étincelles de la barre
+   d'activité, Ctrl+Alt+I, menu Affichage) : historique de
+   conversations (localStorage de cette origine), streaming, bloc
+   Réflexion dépliable (déplié pendant le travail, replié après),
+   compositeur avec sélecteur de MODE et sélecteur de MODÈLE comme
+   dans VS Code.
+
+   Modes (défaut : Ask) :
+   - Ask   : répond aux questions, ne modifie aucun fichier ;
+   - Plan  : produit un plan d'action détaillé, sans rien appliquer ;
+   - Agent : peut créer/modifier/renommer/supprimer les fichiers du
+             projet (scripts, shaders…) via des blocs ```tool, actions
+             visibles dans la Réflexion, confirmation avant toute
+             écriture destructive (suppression, renommage, écrasement).
+
+   Modèles (sélecteur, comme l'original de l'éditeur de map) :
+   - IA locale (Chrome LanguageModel / Gemini Nano) : uniquement si le
+     navigateur est compatible — sinon option grisée avec la raison ;
+   - Gemini 4 Hydrogène, Gemini 4 Hélium, Gemini 3.5 Flash Lite :
+     via le proxy du serveur auto-hébergé (POST ../ai/chat, streaming
+     SSE, liste blanche serveur, clé GEMINI_API_KEY côté serveur
+     uniquement). Le modèle choisi est essayé d'abord, puis les
+     secours qui le suivent (hydrogène -> hélium -> flash lite).
+   Par défaut, comme dans l'éditeur : IA locale si compatible, sinon
+   Gemini 4 Hélium.
+   ============================================================ */
+var CHAT_STORAGE_KEY = 'vscode-clone:ai-chat-v1';
+var CHAT_MODES = [
+  { id: 'ask', label: 'Ask', desc: 'Répond à tes questions sans modifier aucun fichier.' },
+  { id: 'agent', label: 'Agent', desc: 'Peut créer et modifier les fichiers du projet (scripts, shaders). Confirmation avant suppression, renommage ou écrasement.' },
+  { id: 'plan', label: 'Plan', desc: 'Produit un plan détaillé, sans rien appliquer. Passe ensuite en Agent pour l’exécuter.' }
+];
+var CHAT_MODELS = [
+  { id: 'local', label: 'IA locale (Chrome)', desc: 'Gemini Nano intégré au navigateur : tout reste sur ta machine.' },
+  { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogène', desc: 'Via le serveur de l’éditeur (clé côté serveur). Secours : Hélium, puis Flash Lite.' },
+  { id: 'gemini-4-helium', label: 'Gemini 4 Hélium', desc: 'Via le serveur de l’éditeur (clé côté serveur). Secours : Flash Lite.' },
+  { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash Lite', desc: 'Le plus rapide, via le serveur de l’éditeur (clé côté serveur).' }
+];
+var chatState = {
+  open: false,
+  mode: 'ask',
+  model: null, // null = auto (local si compatible, sinon hélium)
+  localStatus: null, // available|downloadable|downloading|unavailable|absent
+  busy: false,
+  abort: null,
+  entries: [],
+  history: [], // {role, content} de la conversation courante
+  chats: [], // conversations sauvegardées {id,title,updatedAt,messages}
+  currentChatId: null,
+  includeActiveFile: true,
+  pendingConfirm: null
+};
+var chatEntrySeq = 0;
+
+function chatModelLabel(id) {
+  var found = CHAT_MODELS.filter(function (m) { return m.id === id; })[0];
+  return found ? found.label : id;
+}
+function chatModeLabel(id) {
+  var found = CHAT_MODES.filter(function (m) { return m.id === id; })[0];
+  return found ? found.label : id;
+}
+function chatLocalUsable() {
+  return chatState.localStatus === 'available'
+    || chatState.localStatus === 'downloadable'
+    || chatState.localStatus === 'downloading';
+}
+function chatEffectiveModel() {
+  if (chatState.model === 'local' && !chatLocalUsable() && chatState.localStatus !== null) {
+    return 'gemini-4-helium';
+  }
+  if (chatState.model) return chatState.model;
+  return chatLocalUsable() ? 'local' : 'gemini-4-helium';
+}
+function chatLocalUnavailableReason() {
+  var ua = navigator.userAgent || '';
+  if (!window.isSecureContext) {
+    return 'Page non sécurisée : l’IA locale de Chrome exige https ou localhost.';
+  }
+  if (chatState.localStatus === 'absent') {
+    if (/Edg\//.test(ua)) return 'Tu es sur Edge : l’IA locale (LanguageModel) est une fonction de Chrome.';
+    if (/Firefox|FxiOS/.test(ua)) return 'Tu es sur Firefox : l’IA locale (LanguageModel) est une fonction de Chrome.';
+    if (/Safari/.test(ua) && !/Chrome|Chromium/.test(ua)) return 'Tu es sur Safari : l’IA locale (LanguageModel) est une fonction de Chrome.';
+    return 'Ce navigateur ne propose pas l’IA locale de Chrome (LanguageModel) : pas Chrome, ou version trop ancienne.';
+  }
+  if (chatState.localStatus === 'unavailable') {
+    return 'Chrome dit que son IA locale ne peut pas tourner sur cette machine (place disque, mémoire, GPU).';
+  }
+  return 'Disponibilité de l’IA locale en cours de vérification…';
+}
+function chatCheckLocal() {
+  var lm = window.LanguageModel;
+  if (!lm || typeof lm.availability !== 'function') {
+    chatState.localStatus = 'absent';
+    renderChatSelectors();
+    return Promise.resolve('absent');
+  }
+  return lm.availability().then(function (status) {
+    chatState.localStatus = ['available', 'downloadable', 'downloading', 'unavailable']
+      .indexOf(status) >= 0 ? status : 'unavailable';
+    renderChatSelectors();
+    return chatState.localStatus;
+  }).catch(function () {
+    chatState.localStatus = 'unavailable';
+    renderChatSelectors();
+    return 'unavailable';
+  });
+}
+
+/* ---- Persistance locale (mode, modèle, historique) ---- */
+function chatLoadStored() {
+  try {
+    var raw = JSON.parse(localStorage.getItem(CHAT_STORAGE_KEY) || 'null');
+    if (!raw || typeof raw !== 'object') return;
+    if (CHAT_MODES.some(function (m) { return m.id === raw.mode; })) chatState.mode = raw.mode;
+    if (CHAT_MODELS.some(function (m) { return m.id === raw.model; })) chatState.model = raw.model;
+    if (Array.isArray(raw.chats)) {
+      chatState.chats = raw.chats.filter(function (c) {
+        return c && typeof c.id === 'string' && Array.isArray(c.messages);
+      }).slice(0, 20);
+    }
+  } catch (e) { /* stockage bloqué : session seulement */ }
+}
+function chatSaveStored() {
+  try {
+    localStorage.setItem(CHAT_STORAGE_KEY, JSON.stringify({
+      mode: chatState.mode,
+      model: chatState.model,
+      chats: chatState.chats.slice(0, 20)
+    }));
+  } catch (e) { /* quota : l'historique reste en mémoire */ }
+}
+function chatPersistCurrent() {
+  if (!chatState.history.length) return;
+  var firstUser = chatState.history.filter(function (m) { return m.role === 'user'; })[0];
+  var title = firstUser ? firstUser.content.slice(0, 60) : 'Conversation';
+  var now = Date.now();
+  if (!chatState.currentChatId) {
+    chatState.currentChatId = 'chat-' + now.toString(36) + '-' + Math.random().toString(36).slice(2, 8);
+  }
+  var messages = chatState.history.slice(-40).map(function (m) {
+    return { role: m.role, content: String(m.content).slice(0, 12000) };
+  });
+  var existing = chatState.chats.filter(function (c) { return c.id === chatState.currentChatId; })[0];
+  if (existing) {
+    existing.title = title; existing.updatedAt = now; existing.messages = messages;
+  } else {
+    chatState.chats.unshift({ id: chatState.currentChatId, title: title, updatedAt: now, messages: messages });
+  }
+  chatState.chats.sort(function (a, b) { return b.updatedAt - a.updatedAt; });
+  chatSaveStored();
+}
+
+/* ---- Ouverture / fermeture du panneau ---- */
+function setChatPanelOpen(open) {
+  chatState.open = !!open;
+  $('chat-panel').classList.toggle('show', chatState.open);
+  $('chat-resizer').classList.toggle('show', chatState.open);
+  renderActivityBar();
+  if (state.editor) setTimeout(function () { state.editor.layout(); }, 0);
+  if (chatState.open) {
+    chatCheckLocal();
+    renderChatSelectors();
+    renderChatContext();
+    renderChatMessages();
+    setTimeout(function () { $('chat-input').focus(); }, 30);
+  }
+}
+function toggleChatPanel() { setChatPanelOpen(!chatState.open); }
+
+/* ---- Rendu ---- */
+function renderChatSelectors() {
+  var modeBtn = $('chat-mode'), modelBtn = $('chat-model');
+  if (!modeBtn || !modelBtn) return;
+  modeBtn.innerHTML = '<span class="lbl">' + esc(chatModeLabel(chatState.mode)) + '</span>' + ICONS.chevD;
+  modeBtn.title = 'Mode : ' + chatModeLabel(chatState.mode)
+    + ' — ' + (CHAT_MODES.filter(function (m) { return m.id === chatState.mode; })[0] || {}).desc;
+  var effective = chatEffectiveModel();
+  modelBtn.innerHTML = '<span class="lbl">' + esc(chatModelLabel(effective)) + '</span>' + ICONS.chevD;
+  modelBtn.title = 'Modèle : ' + chatModelLabel(effective)
+    + (chatState.model ? '' : ' (choix automatique, comme dans l’éditeur de map)');
+}
+function renderChatContext() {
+  var box = $('chat-context');
+  if (!box) return;
+  var active = state.active && !isSpecial(state.active) ? state.active : null;
+  if (!active) { box.className = ''; box.innerHTML = ''; return; }
+  box.className = 'show';
+  box.innerHTML = '<span>Contexte :</span>'
+    + '<span class="chip-file">' + fileSvg(langForPath(active))
+    + '<span>' + esc(active) + '</span></span>'
+    + '<button type="button" class="icon-btn" id="chat-context-toggle" style="width:22px;height:22px;min-height:22px" '
+    + 'title="' + (chatState.includeActiveFile ? 'Ne pas joindre le fichier actif' : 'Joindre le fichier actif')
+    + '" aria-label="' + (chatState.includeActiveFile ? 'Ne pas joindre le fichier actif' : 'Joindre le fichier actif')
+    + '">' + (chatState.includeActiveFile ? ICONS.close : ICONS.plus) + '</button>'
+    + (chatState.includeActiveFile ? '' : '<span>(non joint)</span>');
+  $('chat-context-toggle').onclick = function () {
+    chatState.includeActiveFile = !chatState.includeActiveFile;
+    renderChatContext();
+  };
+}
+function chatScrollBottom() {
+  var box = $('chat-messages');
+  if (box) box.scrollTop = box.scrollHeight;
+}
+function renderChatMessages() {
+  var box = $('chat-messages');
+  if (!box) return;
+  if (!chatState.entries.length) {
+    var suggestions = chatState.mode === 'agent'
+      ? ['Crée un shader custom de lave dans Assets/Shaders',
+         'Crée un script TypeScript qui ouvre une porte à l’interaction',
+         'Relis le fichier actif et corrige les problèmes évidents']
+      : chatState.mode === 'plan'
+        ? ['Planifie un shader custom d’eau animée pour la map',
+           'Planifie un mini-jeu de collecte de pièces en Udon#']
+        : ['Explique le fichier actif',
+           'Comment créer un shader custom pour VRChat ?',
+           'Quelle est la différence entre les modes Ask, Agent et Plan ?'];
+    box.innerHTML = '<div class="chat-welcome"><h2>Assistant IA</h2>'
+      + '<p>Mode <b>' + esc(chatModeLabel(chatState.mode)) + '</b> · '
+      + esc(chatModelLabel(chatEffectiveModel())) + '. '
+      + 'Je connais les fichiers du projet'
+      + (typeof vscodeSession !== 'undefined' && vscodeSession
+        ? ' (« ' + esc(vscodeSession.projectName) + ' », ' + esc(vscodeSession.contextLabel) + ')'
+        : '')
+      + ' et le fichier actif joint en contexte.</p>'
+      + suggestions.map(function (text) {
+        return '<button type="button" class="chat-suggest">' + esc(text) + '</button>';
+      }).join('')
+      + '</div>';
+    box.querySelectorAll('.chat-suggest').forEach(function (btn) {
+      btn.onclick = function () {
+        $('chat-input').value = btn.textContent;
+        chatSend();
+      };
+    });
+    return;
+  }
+  box.innerHTML = '';
+  chatState.entries.forEach(function (entry) {
+    box.appendChild(chatEntryElement(entry));
+  });
+  chatScrollBottom();
+}
+function chatEntryElement(entry) {
+  var el = document.createElement('div');
+  if (entry.kind === 'reflection') {
+    var open = entry.openOverride !== undefined ? entry.openOverride : !entry.done;
+    el.className = 'chat-reflection' + (open ? '' : ' closed');
+    var head = document.createElement('button');
+    head.type = 'button';
+    head.setAttribute('aria-expanded', open ? 'true' : 'false');
+    head.innerHTML = (entry.done ? ICONS.brain : '<span class="chat-spin"></span>')
+      + '<span><b>' + (entry.done ? 'Réflexion' : 'Réflexion en cours…') + '</b>'
+      + ' · ' + entry.steps.length + ' étape' + (entry.steps.length > 1 ? 's' : '') + '</span>'
+      + '<span class="chev" style="margin-left:auto">' + ICONS.chevD + '</span>';
+    head.onclick = function () {
+      entry.openOverride = !open;
+      renderChatMessages();
+    };
+    el.appendChild(head);
+    var steps = document.createElement('div');
+    steps.className = 'steps';
+    if (!entry.steps.length) {
+      steps.innerHTML = '<div class="chat-step">Je m’y mets…</div>';
+    }
+    entry.steps.forEach(function (step) {
+      var row = document.createElement('div');
+      row.className = 'chat-step' + (step.kind === 'tool' ? ' tool' : step.kind === 'assistant' ? ' assistant' : '');
+      row.textContent = step.text;
+      if (step.detail) {
+        var detail = document.createElement('details');
+        detail.className = 'chat-detail';
+        detail.innerHTML = '<summary style="cursor:pointer">Détail</summary><pre>'
+          + esc(step.detail) + '</pre>';
+        row.appendChild(detail);
+      }
+      steps.appendChild(row);
+    });
+    el.appendChild(steps);
+    return el;
+  }
+  if (entry.kind === 'confirm') {
+    el.className = 'chat-confirm';
+    el.setAttribute('role', 'alertdialog');
+    el.setAttribute('aria-label', 'Confirmation d’action IA');
+    el.innerHTML = '<div>' + esc(entry.text) + '</div>'
+      + '<div class="row"><button type="button" class="btn" data-ok>Confirmer</button>'
+      + '<button type="button" class="btn secondary" data-ko>Refuser</button></div>';
+    el.querySelector('[data-ok]').onclick = function () { chatResolveConfirm(true); };
+    el.querySelector('[data-ko]').onclick = function () { chatResolveConfirm(false); };
+    return el;
+  }
+  el.className = 'chat-msg ' + entry.kind;
+  var who = entry.kind === 'user' ? 'Toi'
+    : entry.kind === 'assistant' ? 'Assistant IA · ' + chatModelLabel(entry.model || chatEffectiveModel())
+      + ' · ' + chatModeLabel(entry.mode || chatState.mode)
+    : 'Assistant IA';
+  var body = entry.kind === 'assistant'
+    ? renderMarkdown(stripChatToolBlocks(entry.text) || '…')
+    : esc(entry.text);
+  el.innerHTML = '<div class="chat-who">' + esc(who) + '</div>'
+    + '<div class="chat-body">' + body + '</div>'
+    + (entry.detail
+      ? '<details class="chat-detail"><summary style="cursor:pointer">Détail brut</summary><pre>'
+        + esc(entry.detail) + '</pre></details>'
+      : '');
+  return el;
+}
+function chatPush(entry) {
+  entry.id = ++chatEntrySeq;
+  chatState.entries.push(entry);
+  renderChatMessages();
+  return entry;
+}
+function chatAddStep(reflection, step) {
+  reflection.steps.push(step);
+  renderChatMessages();
+  return step;
+}
+function chatPatchStep(reflection, step, patch) {
+  Object.assign(step, patch);
+  renderChatMessages();
+}
+
+/* ---- Menus mode / modèle / historique (type VS Code) ---- */
+function closeChatMenu() { $('chat-menu').classList.remove('show'); }
+function openChatMenu(anchor, html, wire) {
+  var menu = $('chat-menu');
+  menu.innerHTML = html;
+  menu.classList.add('show');
+  var rect = anchor.getBoundingClientRect();
+  menu.style.left = Math.max(8, Math.min(rect.left, window.innerWidth - 330)) + 'px';
+  menu.style.bottom = (window.innerHeight - rect.top + 6) + 'px';
+  menu.style.top = 'auto';
+  if (wire) wire(menu);
+}
+function openChatModeMenu() {
+  openChatMenu($('chat-mode'),
+    '<div class="chat-menu-head">Mode de conversation</div>'
+    + CHAT_MODES.map(function (m) {
+      return '<button type="button" data-mode="' + m.id + '">'
+        + '<span class="cm-check">' + (chatState.mode === m.id ? ICONS.check : '') + '</span>'
+        + '<span class="cm-text"><span class="cm-name">' + esc(m.label) + '</span>'
+        + '<span class="cm-desc">' + esc(m.desc) + '</span></span></button>';
+    }).join(''),
+    function (menu) {
+      menu.querySelectorAll('[data-mode]').forEach(function (btn) {
+        btn.onclick = function () {
+          chatState.mode = btn.dataset.mode;
+          chatSaveStored();
+          closeChatMenu();
+          renderChatSelectors();
+          if (!chatState.entries.length) renderChatMessages();
+          $('chat-input').focus();
+        };
+      });
+    });
+}
+function openChatModelMenu() {
+  var effective = chatEffectiveModel();
+  openChatMenu($('chat-model'),
+    '<div class="chat-menu-head">Modèle d’IA</div>'
+    + CHAT_MODELS.map(function (m) {
+      var disabled = m.id === 'local' && !chatLocalUsable();
+      var desc = disabled ? chatLocalUnavailableReason() : m.desc;
+      return '<button type="button" data-model="' + m.id + '"' + (disabled ? ' disabled' : '') + '>'
+        + '<span class="cm-check">' + (effective === m.id ? ICONS.check : '') + '</span>'
+        + '<span class="cm-text"><span class="cm-name">' + esc(m.label)
+        + (disabled ? ' — indisponible' : '') + '</span>'
+        + '<span class="cm-desc">' + esc(desc) + '</span></span></button>';
+    }).join(''),
+    function (menu) {
+      menu.querySelectorAll('[data-model]').forEach(function (btn) {
+        btn.onclick = function () {
+          chatState.model = btn.dataset.model;
+          chatSaveStored();
+          closeChatMenu();
+          renderChatSelectors();
+          $('chat-input').focus();
+        };
+      });
+    });
+}
+function openChatHistoryMenu() {
+  var anchor = $('chat-history');
+  if (!chatState.chats.length) {
+    toast('Historique', 'Aucune conversation sauvegardée pour le moment.', ICONS.history);
+    return;
+  }
+  openChatMenu(anchor,
+    '<div class="chat-menu-head">Conversations</div>'
+    + chatState.chats.map(function (c) {
+      return '<div style="display:flex;align-items:center">'
+        + '<button type="button" class="chat-history-row" data-chat="' + esc(c.id) + '">'
+        + '<span class="t">' + esc(c.title) + '</span>'
+        + '<span class="d">' + new Date(c.updatedAt).toLocaleDateString('fr-FR') + '</span></button>'
+        + '<button type="button" class="icon-btn" data-del="' + esc(c.id)
+        + '" title="Supprimer cette conversation" aria-label="Supprimer cette conversation">'
+        + ICONS.trash + '</button></div>';
+    }).join(''),
+    function (menu) {
+      var rect = anchor.getBoundingClientRect();
+      menu.style.bottom = 'auto';
+      menu.style.top = (rect.bottom + 6) + 'px';
+      menu.style.left = Math.max(8, Math.min(rect.left - 220, window.innerWidth - 330)) + 'px';
+      menu.querySelectorAll('[data-chat]').forEach(function (btn) {
+        btn.onclick = function () {
+          var chat = chatState.chats.filter(function (c) { return c.id === btn.dataset.chat; })[0];
+          if (!chat || chatState.busy) return;
+          chatState.currentChatId = chat.id;
+          chatState.history = chat.messages.slice();
+          chatState.entries = chat.messages.map(function (m) {
+            return { kind: m.role === 'user' ? 'user' : 'assistant', text: m.content };
+          });
+          closeChatMenu();
+          renderChatMessages();
+        };
+      });
+      menu.querySelectorAll('[data-del]').forEach(function (btn) {
+        btn.onclick = function () {
+          chatState.chats = chatState.chats.filter(function (c) { return c.id !== btn.dataset.del; });
+          if (chatState.currentChatId === btn.dataset.del) chatState.currentChatId = null;
+          chatSaveStored();
+          closeChatMenu();
+        };
+      });
+    });
+}
+
+/* ---- Contexte projet + prompts système par mode ---- */
+function chatProjectContext() {
+  var files = fileList().map(function (r) { return r.path; });
+  var lines = [];
+  if (typeof vscodeSession !== 'undefined' && vscodeSession) {
+    lines.push('Projet de l’éditeur de map VRChat : « ' + vscodeSession.projectName
+      + ' » (' + vscodeSession.contextLabel + '). Les scripts vivent dans Assets/Scripts/*.ts|*.cs '
+      + '(TypeScript converti en Udon#, ou Udon# direct), les shaders custom dans Assets/Shaders/*.shader '
+      + '(ShaderLab/HLSL, nom ShaderLab "Custom/<Feuille>"). Toute modification ici repart vers l’éditeur de map.');
+  }
+  lines.push('Fichiers du projet (' + files.length + ') : '
+    + (files.slice(0, 120).join(', ') || 'aucun') + (files.length > 120 ? ', …' : ''));
+  var active = state.active && !isSpecial(state.active) ? state.active : null;
+  if (active && chatState.includeActiveFile) {
+    var model = state.models.get(active);
+    var rec = state.files.get(active);
+    var content = model ? model.getValue() : (rec ? rec.content : '');
+    lines.push('Fichier actif joint : ' + active + '\n```\n'
+      + content.slice(0, 12000) + (content.length > 12000 ? '\n… (tronqué)' : '') + '\n```');
+  }
+  return lines.join('\n');
+}
+function chatSystemPrompt() {
+  var base = [
+    'Tu es l’assistant IA intégré au clone de VS Code de l’éditeur de maps Unity WebXR pour VRChat.',
+    'Tu réponds en français, simplement et brièvement. Tu connais le projet ci-dessous.',
+    'Référence : Unity 2022.3.22f1 (Built-in Render Pipeline), VRChat SDK Worlds 3.10.7. '
+      + 'Sur Quest, seuls les shaders VRChat/Mobile sont autorisés ; un shader custom ShaderLab est PC.',
+    '',
+    chatProjectContext(),
+    ''
+  ];
+  if (chatState.mode === 'plan') {
+    base.push(
+      'MODE PLAN : produis un plan d’action détaillé et numéroté (fichiers à créer/modifier, '
+      + 'contenu prévu, ordre, vérifications), SANS appliquer quoi que ce soit et sans bloc tool. '
+      + 'Termine en proposant de passer en mode Agent pour exécuter le plan.');
+  } else if (chatState.mode === 'agent') {
+    base.push(
+      'MODE AGENT : tu peux agir sur les fichiers du projet avec ces outils :',
+      '- create_file(path, content) : crée un fichier (refusé s’il existe déjà)',
+      '- edit_file(path, content) : remplace tout le contenu d’un fichier existant (confirmation demandée)',
+      '- delete_file(path) : supprime un fichier (confirmation demandée)',
+      '- rename_file(from, to) : renomme/déplace un fichier (confirmation demandée)',
+      '- read_file(path) : lit le contenu d’un fichier',
+      'Pour appeler un outil, écris exactement un bloc de ce format, seul, sans texte autour :',
+      '```tool',
+      '{"name": "create_file", "args": {"path": "Assets/Shaders/Lave.shader", "content": "Shader \\"Custom/Lave\\" …"}}',
+      '```',
+      'Un seul appel par réponse. Après l’exécution, on te renverra le résultat : continue, '
+      + 'ou réponds en texte simple quand la demande est terminée.',
+      'Pour un shader custom : Assets/Shaders/<Nom>.shader, code ShaderLab complet, '
+      + 'Shader "Custom/<Nom>" aligné sur le nom de fichier, Properties _Color/_MainTex/_EmissionColor, '
+      + 'surface shader Standard (Built-in RP). Pour un script : Assets/Scripts/<Nom>.ts '
+      + '(export class <Nom> extends UdonSharpBehaviour) ou .cs Udon# direct.',
+      'N’invente jamais un outil absent de la liste. Pour une simple question, réponds en texte, sans bloc tool.');
+  } else {
+    base.push(
+      'MODE ASK : réponds aux questions et explique, SANS modifier aucun fichier et sans bloc tool. '
+      + 'Si l’utilisateur veut une modification, dis-lui de passer en mode Agent (ou Plan pour d’abord planifier).');
+  }
+  return base.join('\n');
+}
+
+/* ---- Outils Agent (fichiers du clone) ---- */
+function parseChatToolCalls(text) {
+  var calls = [];
+  var re = /```tool\s*\n?([\s\S]*?)```/g, m;
+  while ((m = re.exec(text)) !== null) {
+    try {
+      var parsed = JSON.parse((m[1] || '').trim());
+      if (parsed && typeof parsed.name === 'string') {
+        calls.push({
+          name: parsed.name,
+          args: parsed.args && typeof parsed.args === 'object' ? parsed.args : {}
+        });
+      }
+    } catch (e) { /* bloc illisible : ignoré */ }
+  }
+  return calls;
+}
+function stripChatToolBlocks(text) {
+  return String(text || '').replace(/```tool\s*\n?[\s\S]*?```/g, '').trim();
+}
+function chatConfirmAction(text) {
+  return new Promise(function (resolve) {
+    var entry = chatPush({ kind: 'confirm', text: text });
+    chatState.pendingConfirm = { entry: entry, resolve: resolve };
+  });
+}
+function chatResolveConfirm(ok) {
+  var pending = chatState.pendingConfirm;
+  if (!pending) return;
+  chatState.pendingConfirm = null;
+  chatState.entries = chatState.entries.filter(function (e) { return e !== pending.entry; });
+  renderChatMessages();
+  pending.resolve(ok);
+}
+function chatSafePath(raw) {
+  var path = normalizePath(String(raw || ''));
+  if (!path || isSpecial(path) || isVirtualPath(path)
+    || path === 'types' || path.indexOf('types/') === 0) return null;
+  return path;
+}
+function chatExecuteTool(call, reflection) {
+  var args = call.args || {};
+  function done(step, result) {
+    chatPatchStep(reflection, step, {
+      text: step.text.replace(/…$/, '') + ' → ' + (result.ok ? 'fait' : 'échec'),
+      detail: JSON.stringify(result).slice(0, 2000)
+    });
+    return Promise.resolve(JSON.stringify(result).slice(0, 6000));
+  }
+  var label = call.name + '(' + (args.path || args.from || '') + ')';
+  var step = chatAddStep(reflection, { kind: 'tool', text: label + '…' });
+
+  if (call.name === 'read_file') {
+    var readPath = chatSafePath(args.path);
+    var rec = readPath && state.files.get(readPath);
+    if (!rec || rec.type !== 'file') {
+      return done(step, { ok: false, error: 'Fichier introuvable : ' + String(args.path) });
+    }
+    var model = state.models.get(readPath);
+    return done(step, {
+      ok: true, path: readPath,
+      content: (model ? model.getValue() : rec.content).slice(0, 12000)
+    });
+  }
+  if (call.name === 'create_file' || call.name === 'edit_file') {
+    var path = chatSafePath(args.path);
+    var content = typeof args.content === 'string' ? args.content : null;
+    if (!path || content === null) {
+      return done(step, { ok: false, error: 'Paramètres path/content invalides.' });
+    }
+    if (content.length > 120000) {
+      return done(step, { ok: false, error: 'Contenu trop long (120 000 caractères max).' });
+    }
+    var exists = state.files.has(path);
+    if (call.name === 'create_file' && exists) {
+      return done(step, { ok: false, error: '« ' + path + ' » existe déjà : utilise edit_file.' });
+    }
+    var write = function () {
+      if (!exists) {
+        return createEntry(path, 'file', content).then(function () {
+          openFile(path);
+          return done(step, { ok: true, path: path, created: true });
+        });
+      }
+      var rec2 = state.files.get(path);
+      var model2 = state.models.get(path);
+      if (model2) model2.setValue(content);
+      rec2.content = content;
+      return saveFile(path).then(function () {
+        renderSidebar();
+        return done(step, { ok: true, path: path, edited: true });
+      });
+    };
+    if (exists) {
+      chatAddStep(reflection, { kind: 'notice', text: 'Confirmation demandée : écraser ' + path });
+      return chatConfirmAction(
+        'L’agent veut remplacer tout le contenu de « ' + path + ' » ('
+        + content.length + ' caractères). C’est une écriture destructive : tu confirmes ?'
+      ).then(function (ok) {
+        if (!ok) return done(step, { ok: false, error: 'Refusée par l’utilisateur' });
+        return write();
+      });
+    }
+    return write().catch(function (err) {
+      return done(step, { ok: false, error: String(err && err.message || err) });
+    });
+  }
+  if (call.name === 'delete_file') {
+    var delPath = chatSafePath(args.path);
+    if (!delPath || !state.files.has(delPath)) {
+      return done(step, { ok: false, error: 'Fichier introuvable : ' + String(args.path) });
+    }
+    chatAddStep(reflection, { kind: 'notice', text: 'Confirmation demandée : supprimer ' + delPath });
+    return chatConfirmAction(
+      'L’agent veut supprimer « ' + delPath + ' ». C’est destructif : tu confirmes ?'
+    ).then(function (ok) {
+      if (!ok) return done(step, { ok: false, error: 'Refusée par l’utilisateur' });
+      return deleteEntry(delPath).then(function () {
+        return done(step, { ok: true, path: delPath, deleted: true });
+      });
+    });
+  }
+  if (call.name === 'rename_file') {
+    var from = chatSafePath(args.from);
+    var to = chatSafePath(args.to);
+    if (!from || !to || !state.files.has(from)) {
+      return done(step, { ok: false, error: 'Renommage invalide : ' + String(args.from) + ' -> ' + String(args.to) });
+    }
+    if (state.files.has(to)) {
+      return done(step, { ok: false, error: '« ' + to + ' » existe déjà.' });
+    }
+    chatAddStep(reflection, { kind: 'notice', text: 'Confirmation demandée : renommer ' + from + ' en ' + to });
+    return chatConfirmAction(
+      'L’agent veut renommer « ' + from + ' » en « ' + to + ' ». Tu confirmes ?'
+    ).then(function (ok) {
+      if (!ok) return done(step, { ok: false, error: 'Refusée par l’utilisateur' });
+      return renameEntry(from, to).then(function () {
+        return done(step, { ok: true, from: from, to: to });
+      });
+    });
+  }
+  return done(step, { ok: false, error: 'Outil inconnu : ' + call.name });
+}
+
+/* ---- Voies modèle : locale (LanguageModel) et Gemini (proxy) ---- */
+function chatMergeChunk(accumulated, chunk) {
+  if (!chunk) return accumulated;
+  if (chunk.indexOf(accumulated) === 0) return chunk;
+  if (accumulated.slice(-chunk.length) === chunk) return accumulated;
+  return accumulated + chunk;
+}
+function chatStreamLocal(systemPrompt, history, prompt, signal, onDelta, onDownload) {
+  var lm = window.LanguageModel;
+  var initialPrompts = [{ role: 'system', content: systemPrompt }].concat(
+    history.map(function (m) { return { role: m.role, content: m.content }; }));
+  return lm.create({
+    initialPrompts: initialPrompts,
+    signal: signal,
+    monitor: function (monitor) {
+      monitor.addEventListener('downloadprogress', function (e) {
+        if (onDownload) onDownload(Math.max(0, Math.min(1, e.loaded)));
+      });
+    }
+  }).then(function (session) {
+    var full = '';
+    var iterator = session.promptStreaming(prompt, { signal: signal })[Symbol.asyncIterator]();
+    function next() {
+      return iterator.next().then(function (res) {
+        if (res.done) {
+          if (session.destroy) session.destroy();
+          return full;
+        }
+        full = chatMergeChunk(full, res.value);
+        onDelta(full);
+        return next();
+      });
+    }
+    return next().catch(function (err) {
+      if (session.destroy) session.destroy();
+      throw err;
+    });
+  });
+}
+function chatStreamGemini(model, messages, signal, onEvent) {
+  var url = new URL('../ai/chat', window.location.href).toString();
+  return fetch(url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ messages: messages, model: model }),
+    signal: signal
+  }).then(function (res) {
+    if (!res.ok || !res.body) {
+      return res.text().catch(function () { return ''; }).then(function (detail) {
+        var err = new Error(res.status === 404
+          ? 'Il n’y a pas de route Gemini ici : le panneau IA du clone joint Gemini via le serveur auto-hébergé de l’éditeur (production). Hors de ce serveur, seule l’IA locale de Chrome peut répondre.'
+          : 'Le serveur a refusé la demande Gemini (HTTP ' + res.status + ').');
+        err.detail = detail.slice(0, 500);
+        throw err;
+      });
+    }
+    var reader = res.body.getReader();
+    var decoder = new TextDecoder();
+    var buffer = '', full = '', sawError = null, dataLines = [];
+    function flushEvent() {
+      if (!dataLines.length) return;
+      var payload = dataLines.join('\n').trim();
+      dataLines = [];
+      if (!payload || payload === '[DONE]') return;
+      var event;
+      try { event = JSON.parse(payload); } catch (e) { return; }
+      onEvent(event);
+      if (event.type === 'delta') full += event.text;
+      if (event.type === 'error') {
+        sawError = new Error(event.message || 'Erreur Gemini');
+        sawError.detail = event.detail || '';
+      }
+    }
+    function handleLine(line) {
+      var clean = line.replace(/\r$/, '');
+      if (clean === '') { flushEvent(); return; }
+      if (clean.charAt(0) === ':') return;
+      if (clean.indexOf('data:') === 0) { dataLines.push(clean.slice(5).replace(/^ /, '')); return; }
+      if (/^(event|id|retry):/.test(clean)) return;
+      dataLines.push(clean);
+    }
+    function pump() {
+      return reader.read().then(function (res2) {
+        if (res2.done) {
+          buffer += decoder.decode();
+          if (buffer) handleLine(buffer);
+          flushEvent();
+          if (sawError) throw sawError;
+          if (!full) {
+            var err = new Error('Gemini n’a renvoyé aucun texte : le flux s’est fermé sans réponse. Réessaie.');
+            err.detail = 'flux SSE fermé sans delta texte';
+            throw err;
+          }
+          return full;
+        }
+        buffer += decoder.decode(res2.value, { stream: true });
+        var nl = buffer.indexOf('\n');
+        while (nl >= 0) {
+          handleLine(buffer.slice(0, nl));
+          buffer = buffer.slice(nl + 1);
+          nl = buffer.indexOf('\n');
+        }
+        return pump();
+      });
+    }
+    return pump();
+  }, function (err) {
+    if (err && err.name === 'AbortError') throw err;
+    var wrapped = new Error('Le serveur de l’éditeur est injoignable pour joindre Gemini. '
+      + 'Le panneau IA du clone joint Gemini via le serveur auto-hébergé (production) ; '
+      + 'hors de ce serveur, seule l’IA locale de Chrome peut répondre.');
+    wrapped.detail = err && err.message ? err.message : String(err);
+    throw wrapped;
+  });
+}
+
+/* ---- Envoi d'un message (Ask / Plan / Agent) ---- */
+function chatSetBusy(busy) {
+  chatState.busy = busy;
+  $('chat-stop').classList.toggle('show', busy);
+  $('chat-send').style.display = busy ? 'none' : '';
+  chatUpdateSendState();
+}
+function chatUpdateSendState() {
+  $('chat-send').disabled = chatState.busy || !$('chat-input').value.trim();
+}
+function chatRunTurn(history, prompt, signal, reflection, round, onDelta) {
+  var statusStep = chatAddStep(reflection, {
+    kind: 'status',
+    text: round === 0 ? 'Je prépare la réponse…' : 'Je continue après les actions…'
+  });
+  var systemPrompt = chatSystemPrompt();
+  var model = chatEffectiveModel();
+  if (model === 'local') {
+    return chatCheckLocal().then(function (status) {
+      if (!chatLocalUsable()) {
+        throw new Error('L’IA locale de Chrome n’est pas disponible ici : '
+          + chatLocalUnavailableReason()
+          + ' Choisis un modèle Gemini dans le sélecteur de modèle.');
+      }
+      chatPatchStep(reflection, statusStep, {
+        text: status === 'available'
+          ? 'IA locale Chrome répond…'
+          : 'IA locale Chrome : téléchargement du modèle, puis réponse…'
+      });
+      return chatStreamLocal(systemPrompt, history, prompt, signal, onDelta, function (loaded) {
+        chatPatchStep(reflection, statusStep, {
+          text: 'Téléchargement du modèle local de Chrome : ' + Math.round(loaded * 100) + ' %'
+        });
+      }).then(function (text) {
+        chatPatchStep(reflection, statusStep, { text: 'IA locale Chrome a répondu.' });
+        return text;
+      });
+    });
+  }
+  var messages = [{ role: 'system', content: systemPrompt }]
+    .concat(history)
+    .concat([{ role: 'user', content: prompt }]);
+  var currentModel = '';
+  var full = '';
+  return chatStreamGemini(model, messages, signal, function (event) {
+    if (event.type === 'model') {
+      if (currentModel && currentModel !== event.model) {
+        chatAddStep(reflection, {
+          kind: 'notice',
+          text: 'Bascule sur le modèle de secours ' + chatModelLabel(event.model) + '.'
+        });
+      }
+      currentModel = event.model;
+      chatPatchStep(reflection, statusStep, {
+        text: chatModelLabel(event.model) + ' répond…'
+      });
+    } else if (event.type === 'delta') {
+      full += event.text;
+      onDelta(full);
+    }
+  }).then(function (text) {
+    if (currentModel) {
+      chatPatchStep(reflection, statusStep, {
+        text: chatModelLabel(currentModel) + ' a répondu.'
+      });
+    }
+    return text;
+  });
+}
+function chatSend() {
+  var input = $('chat-input');
+  var prompt = input.value.trim();
+  if (!prompt || chatState.busy) return;
+  input.value = '';
+  chatAutoResize();
+  chatSetBusy(true);
+  var controller = new AbortController();
+  chatState.abort = controller;
+  var mode = chatState.mode;
+  var model = chatEffectiveModel();
+  chatPush({ kind: 'user', text: prompt });
+  var reflection = chatPush({ kind: 'reflection', steps: [], done: false });
+  var finalEntry = chatPush({ kind: 'assistant', text: '', mode: mode, model: model });
+  var history = chatState.history.slice();
+  var currentPrompt = prompt;
+  var maxRounds = mode === 'agent' ? 6 : 1;
+
+  function finish() {
+    reflection.done = true;
+    reflection.openOverride = undefined;
+    if (!reflection.steps.length) {
+      chatState.entries = chatState.entries.filter(function (e) { return e !== reflection; });
+    }
+    if (!stripChatToolBlocks(finalEntry.text)) {
+      chatState.entries = chatState.entries.filter(function (e) { return e !== finalEntry; });
+    }
+    chatPersistCurrent();
+    chatSetBusy(false);
+    chatState.abort = null;
+    renderChatMessages();
+  }
+  function round(n) {
+    return chatRunTurn(history, currentPrompt, controller.signal, reflection, n, function (full) {
+      finalEntry.text = stripChatToolBlocks(full) || '…';
+      renderChatMessages();
+    }).then(function (raw) {
+      var calls = mode === 'agent' ? parseChatToolCalls(raw) : [];
+      var visible = stripChatToolBlocks(raw);
+      history = history.concat([
+        { role: 'user', content: currentPrompt },
+        { role: 'assistant', content: raw }
+      ]);
+      chatState.history = history;
+      if (!calls.length) {
+        finalEntry.text = visible || '(réponse vide)';
+        return null;
+      }
+      if (visible) chatAddStep(reflection, { kind: 'assistant', text: visible });
+      finalEntry.text = '';
+      renderChatMessages();
+      var results = [];
+      var chain = Promise.resolve();
+      calls.forEach(function (call) {
+        chain = chain.then(function () {
+          if (controller.signal.aborted) return null;
+          return chatExecuteTool(call, reflection).then(function (result) {
+            results.push('Résultat de ' + call.name + ' : ' + result);
+          });
+        });
+      });
+      return chain.then(function () {
+        if (controller.signal.aborted) return null;
+        if (n >= maxRounds - 1) {
+          chatPush({
+            kind: 'system',
+            text: 'Limite d’actions enchaînées atteinte pour cette demande — dis-moi si je dois continuer.'
+          });
+          return null;
+        }
+        currentPrompt = results.join('\n')
+          + '\nContinue : si la demande initiale est terminée, réponds en texte simple sans bloc tool.';
+        return round(n + 1);
+      });
+    });
+  }
+  round(0).then(finish, function (err) {
+    if (err && err.name === 'AbortError') {
+      chatPush({ kind: 'system', text: 'Réponse arrêtée.' });
+    } else {
+      chatPush({
+        kind: 'system',
+        text: err && err.message ? err.message : 'Échec de l’assistant IA : ' + String(err),
+        detail: (err && err.detail) || undefined
+      });
+    }
+    finish();
+  });
+}
+function chatNewConversation() {
+  if (chatState.busy) return;
+  chatState.entries = [];
+  chatState.history = [];
+  chatState.currentChatId = null;
+  renderChatMessages();
+  $('chat-input').focus();
+}
+function chatAutoResize() {
+  var input = $('chat-input');
+  input.style.height = 'auto';
+  input.style.height = Math.min(160, Math.max(44, input.scrollHeight)) + 'px';
+}
+
+/* ---- Câblage du panneau ---- */
+function initChatPanel() {
+  chatLoadStored();
+  $('chat-new').innerHTML = ICONS.plus;
+  $('chat-history').innerHTML = ICONS.history;
+  $('chat-close').innerHTML = ICONS.close;
+  $('chat-send').innerHTML = ICONS.send;
+  $('chat-stop').innerHTML = ICONS.stop + '<span>Stop</span>';
+  $('chat-new').onclick = chatNewConversation;
+  $('chat-history').onclick = function (e) { e.stopPropagation(); openChatHistoryMenu(); };
+  $('chat-close').onclick = function () { setChatPanelOpen(false); };
+  $('chat-mode').onclick = function (e) { e.stopPropagation(); openChatModeMenu(); };
+  $('chat-model').onclick = function (e) { e.stopPropagation(); openChatModelMenu(); };
+  $('chat-send').onclick = chatSend;
+  $('chat-stop').onclick = function () {
+    if (chatState.abort) chatState.abort.abort();
+    chatResolveConfirm(false);
+  };
+  var input = $('chat-input');
+  input.addEventListener('input', function () { chatAutoResize(); chatUpdateSendState(); });
+  input.addEventListener('keydown', function (e) {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      chatSend();
+    }
+    if (!e.ctrlKey && !e.metaKey) e.stopPropagation();
+  });
+  document.addEventListener('click', function (e) {
+    if (!$('chat-menu').contains(e.target)) closeChatMenu();
+  });
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') closeChatMenu();
+  });
+  makeResizable($('chat-resizer'), function (e) {
+    var w = window.innerWidth - e.clientX;
+    $('chat-panel').style.width = Math.max(260, Math.min(640, w)) + 'px';
+  });
+  renderChatSelectors();
+  renderChatContext();
+  renderChatMessages();
+  chatUpdateSendState();
+  chatCheckLocal();
+}
+initChatPanel();
+
+/* ============================================================
    Intégration éditeur de map VRChat — bouton « Ouvrir dans VSCode »
    ------------------------------------------------------------
    Ce clone est exporté tel quel depuis l'espace Muse « Clone de
@@ -12000,6 +13639,53 @@ function collectVscodeScripts(knownFiles) {
   });
   return scripts;
 }
+function vscodeCleanShaderLeaf(stem) {
+  return String(stem || '').replace(/[^A-Za-z0-9_-]+/g, '') || 'MonShader';
+}
+// Fichiers shaders de la session, validés comme côté éditeur
+// (Assets/Shaders/<Feuille>.shader, nom ShaderLab depuis le code).
+function vscodeSessionShaders(session) {
+  var files = [], seen = {};
+  (Array.isArray(session && session.shaders) ? session.shaders : []).forEach(function (raw) {
+    if (!raw || typeof raw.path !== 'string') return;
+    var match = /^Assets\/Shaders\/([^/]+)\.shader$/i.exec(raw.path);
+    if (!match) return;
+    var code = typeof raw.code === 'string' ? raw.code : '';
+    var declared = /Shader\s+"([^"]+)"/.exec(code);
+    var name = declared ? declared[1].trim()
+      : (typeof raw.name === 'string' && raw.name.trim() ? raw.name.trim()
+        : 'Custom/' + vscodeCleanShaderLeaf(match[1]));
+    var filePath = 'Assets/Shaders/' + vscodeCleanShaderLeaf(name.split('/').pop()) + '.shader';
+    if (seen[filePath]) return;
+    seen[filePath] = true;
+    files.push({
+      id: typeof raw.id === 'string' && raw.id ? raw.id : 'vscode:' + filePath,
+      name: name, path: filePath, code: code
+    });
+  });
+  return files;
+}
+// État courant de Assets/Shaders dans ce clone (modèles Monaco inclus).
+function collectVscodeShaders(knownFiles) {
+  var knownByPath = {};
+  (knownFiles || []).forEach(function (f) { knownByPath[f.path] = f; });
+  var shaders = [];
+  fileList().forEach(function (rec) {
+    var match = /^Assets\/Shaders\/([^/]+)\.shader$/i.exec(rec.path);
+    if (!match) return;
+    var model = state.models.get(rec.path);
+    var code = model ? model.getValue() : rec.content;
+    var declared = /Shader\s+"([^"]+)"/.exec(code);
+    var name = declared ? declared[1].trim() : 'Custom/' + vscodeCleanShaderLeaf(match[1]);
+    var filePath = 'Assets/Shaders/' + vscodeCleanShaderLeaf(name.split('/').pop()) + '.shader';
+    var prev = knownByPath[rec.path] || knownByPath[filePath];
+    shaders.push({
+      id: prev && prev.id ? prev.id : 'vscode:' + filePath,
+      name: name, path: filePath, code: code
+    });
+  });
+  return shaders;
+}
 function vscodeScriptsJson(scripts) {
   return JSON.stringify(scripts.slice().sort(function (a, b) {
     return a.path.localeCompare(b.path);
@@ -12012,18 +13698,24 @@ function importVscodeSession() {
   vscodeSession = readVscodeSession();
   if (!vscodeSession) return Promise.resolve(false);
   var files = vscodeSessionFiles(vscodeSession);
+  var shaderFiles = vscodeSessionShaders(vscodeSession);
   var wanted = {};
   files.forEach(function (f) { wanted[f.path] = true; });
+  shaderFiles.forEach(function (f) { wanted[f.path] = true; });
   var now = Date.now();
   var recs = [
     { path: 'Assets', type: 'folder', content: '', createdAt: now, updatedAt: now },
-    { path: 'Assets/Scripts', type: 'folder', content: '', createdAt: now, updatedAt: now }
+    { path: 'Assets/Scripts', type: 'folder', content: '', createdAt: now, updatedAt: now },
+    { path: 'Assets/Shaders', type: 'folder', content: '', createdAt: now, updatedAt: now }
   ].concat(files.map(function (f) {
     return { path: f.path, type: 'file', content: f.source, createdAt: now, updatedAt: now };
+  })).concat(shaderFiles.map(function (f) {
+    return { path: f.path, type: 'file', content: f.code, createdAt: now, updatedAt: now };
   }));
   var doomed = [];
   state.files.forEach(function (rec, p) {
-    if (/^Assets\/Scripts\/[^/]+\.(ts|cs)$/i.test(p) && !wanted[p]) doomed.push(p);
+    if ((/^Assets\/Scripts\/[^/]+\.(ts|cs)$/i.test(p)
+      || /^Assets\/Shaders\/[^/]+\.shader$/i.test(p)) && !wanted[p]) doomed.push(p);
   });
   doomed.forEach(function (p) {
     state.files.delete(p);
@@ -12045,7 +13737,9 @@ function importVscodeSession() {
   });
   state.collapsed.delete('Assets');
   state.collapsed.delete('Assets/Scripts');
-  state.openTabs = files.map(function (f) { return f.path; });
+  state.collapsed.delete('Assets/Shaders');
+  state.openTabs = files.map(function (f) { return f.path; })
+    .concat(shaderFiles.map(function (f) { return f.path; }));
   if (!state.openTabs.length) state.openTabs = [WELCOME];
   state.active = state.openTabs[0];
   state.selected = files.length ? files[0].path : null;
@@ -12059,8 +13753,11 @@ function syncVscodeSession() {
   var fresh = readVscodeSession();
   if (!fresh) return; // session élaguée côté éditeur : ne pas la ressusciter
   var scripts = collectVscodeScripts(vscodeSessionFiles(fresh));
-  if (vscodeScriptsJson(scripts) === vscodeScriptsJson(vscodeSessionFiles(fresh))) return;
+  var shaders = collectVscodeShaders(vscodeSessionShaders(fresh));
+  if (vscodeScriptsJson(scripts) === vscodeScriptsJson(vscodeSessionFiles(fresh))
+    && vscodeScriptsJson(shaders) === vscodeScriptsJson(vscodeSessionShaders(fresh))) return;
   fresh.scripts = scripts;
+  fresh.shaders = shaders;
   fresh.updatedBy = 'vscode';
   fresh.dirty = true;
   fresh.updatedAt = Date.now();
@@ -12078,11 +13775,17 @@ function startVscodeSync() {
   if (!vscodeSession || vscodeSyncTimer) return;
   toast('Scripts du projet chargés',
     vscodeSession.projectName + ' (' + vscodeSession.contextLabel + ') : ' +
-    vscodeSessionFiles(vscodeSession).length + ' script(s) dans Assets/Scripts. ' +
-    'Tes modifications ici reviennent automatiquement dans l’éditeur de map.',
+    vscodeSessionFiles(vscodeSession).length + ' script(s) dans Assets/Scripts, ' +
+    vscodeSessionShaders(vscodeSession).length + ' shader(s) custom dans Assets/Shaders. ' +
+    'Tes modifications ici — y compris les nouveaux .shader — reviennent automatiquement dans l’éditeur de map.',
     ICONS.check);
+  var topbarProject = $('custom-topbar-project');
+  if (topbarProject) {
+    topbarProject.textContent = '— ' + vscodeSession.projectName
+      + ' (' + vscodeSession.contextLabel + ')';
+  }
   logOutput('Session VSCode de l’éditeur de map : projet « ' + vscodeSession.projectName +
-    ' » (' + vscodeSession.contextLabel + '), synchronisation Assets/Scripts active.');
+    ' » (' + vscodeSession.contextLabel + '), synchronisation Assets/Scripts + Assets/Shaders active.');
   vscodeSyncTimer = setInterval(syncVscodeSession, 700);
   window.addEventListener('beforeunload', syncVscodeSession);
   document.addEventListener('visibilitychange', function () {
@@ -12097,6 +13800,23 @@ function vscodeOnRenameEntry(oldPath, newPath) {
   var fresh = readVscodeSession();
   if (!fresh || !Array.isArray(fresh.scripts)) return;
   var changed = false;
+  if (Array.isArray(fresh.shaders)) {
+    fresh.shaders = fresh.shaders.map(function (f) {
+      var moved = null;
+      if (f.path === oldPath) moved = newPath;
+      else if (f.path.indexOf(oldPath + '/') === 0) moved = newPath + f.path.slice(oldPath.length);
+      if (!moved) return f;
+      changed = true;
+      var code = typeof f.code === 'string'
+        ? shaderCodeAfterRename(f.code, f.path, moved) : f.code;
+      var declared = typeof code === 'string' ? /Shader\s+"([^"]+)"/.exec(code) : null;
+      var name = declared ? declared[1].trim() : f.name;
+      return Object.assign({}, f, {
+        name: name, code: code,
+        path: 'Assets/Shaders/' + vscodeCleanShaderLeaf(name.split('/').pop()) + '.shader'
+      });
+    });
+  }
   fresh.scripts = fresh.scripts.map(function (f) {
     var moved = null;
     if (f.path === oldPath) moved = newPath;

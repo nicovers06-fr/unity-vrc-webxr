@@ -48,9 +48,9 @@ compteurs).
 | `server/src/actions.ts` + `schema.ts` | Actions de l'espace hébergé (SQLite, Drizzle) : rooms, signaux, workspace solo |
 | `server/standalone.mjs` | Serveur auto-hébergé Node, **un seul port** : front, `POST /actions`, `WS /relay`, `/docs`, `/vscode`, `/ai/*`, `/health`, `/llms.txt`, `/agent-manifest.json` |
 | `server/docs.mjs` | Rendu `/docs` depuis `docs/utilisateur/*.md` (liste blanche `DOC_PAGES`) |
-| `server/ai-proxy.mjs` | Proxy Gemini streaming SSE, clé côté serveur uniquement |
+| `server/ai-proxy.mjs` | Proxy Gemini streaming SSE, clé côté serveur uniquement, modèle choisi en liste blanche (`GEMINI_SELECTABLE_MODELS` : hydrogène/hélium/flash-lite, cascade choisi → secours) |
 | `server/websocket-relay/` | Relais de signalisation WebRTC (logique partagée) |
-| `vscode/` | Clone VS Code (Monaco) servi sur `/vscode`, `udon.d.ts` + `UdonSharp.cs` générés |
+| `vscode/` | Clone VS Code (Monaco) servi sur `/vscode`, `udon.d.ts` + `UdonSharp.cs` générés ; shaders custom `Assets/Shaders/*.shader` synchronisés (`client/src/vscodeSync.ts`), panneau assistant IA Ask/Agent/Plan + modèles au choix, frame custom draggable (spec 12, ADR-0030) |
 | `agents/` | Source unique agentification : skills, sous-agents Claude, bootstrap OpenClaw, serveur MCP local |
 | `docs/utilisateur/` | Doc publique `/docs` · `docs/specs/`, `docs/adr/` internes repo uniquement |
 
@@ -154,6 +154,26 @@ ci-dessus font foi.
     inchangé) ; export honnête : fileID built-in vérifié ou vrai
     `.shader` custom, sinon commentaire « Shader visé » — jamais de
     GUID de shader inventé.
+17. **Clone VS Code : shaders + IA + frame** (ADR-0030, spec 12) :
+    shaders custom = assets du projet (`SceneData.customShaders`,
+    optionnel/absent si vide) créés/édités dans le clone
+    (`Assets/Shaders/*.shader`, langage Monaco `shaderlab`), retour
+    synchronisé par session (réconciliation par id, suppression sans
+    casser les copies embarquées des matériaux), export `.shader` +
+    `.mat`, Project > Shaders, Inspector « Shader du projet ».
+    Panneau assistant IA du clone : **Ask par défaut** (aucune
+    écriture), Plan (aucune écriture), Agent (outils fichiers
+    visibles, confirmation avant suppression/renommage/écrasement,
+    `types/…` refusé) ; modèle au choix — IA locale uniquement si
+    `LanguageModel.availability()` le permet (sinon grisée + raison),
+    Gemini 4 Hydrogène / Hélium / 3.5 Flash Lite via proxy serveur
+    liste blanche (clé serveur uniquement, cascade choisi → secours,
+    hydrogène jamais par défaut dans l'éditeur). Frame custom du
+    clone = même règle que l'app principale : topbar maison séparée
+    **draggable au clic enfoncé** (`app-region: drag`, contrôles
+    no-drag, boutons système réservés, faux boutons masqués en
+    overlay), visible uniquement frame système cachée, disparue
+    frame réactivée (aperçu explicite excepté).
 
 ## Workflow de changement
 

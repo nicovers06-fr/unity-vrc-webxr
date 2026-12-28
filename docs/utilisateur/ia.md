@@ -39,3 +39,31 @@ Tout ce que l'agent fait **avant sa réponse finale** — statuts (quelle IA ré
 - **Une fois la réponse finale arrivée**, le bloc se **replie par défaut** pour laisser la conversation lisible ; la réponse finale, elle, reste toujours visible hors du bloc.
 - Tu peux **déplier/replier manuellement** le bloc à tout moment en cliquant sur son en-tête (le nombre d'étapes y est indiqué). Le détail brut de chaque action reste dépliable et copiable à l'intérieur.
 - La **confirmation d'action sensible** reste affichée hors du bloc, bien visible, tant que tu n'as pas répondu.
+
+## L'assistant IA du clone VS Code
+
+Le clone de VS Code a son propre panneau assistant, comme le vrai VS Code :
+icône étincelles dans la barre d'activité, **Ctrl+Alt+I**, menu
+**Affichage** ou palette de commandes. Chat latéral avec historique des
+conversations (conservé dans ton navigateur), streaming, bloc Réflexion,
+bouton Stop, et le fichier actif joint au contexte (retirable).
+
+Deux sélecteurs dans le compositeur, comme dans l'original :
+
+- **Mode** — **Ask** (par défaut) : répond sans modifier aucun fichier.
+  **Plan** : produit un plan détaillé, sans rien appliquer. **Agent** :
+  peut créer et modifier les fichiers du projet (scripts, shaders), avec
+  les actions visibles dans la Réflexion et **confirmation avant
+  suppression, renommage ou écrasement** d'un fichier.
+- **Modèle** — **IA locale (Chrome)**, uniquement si ton navigateur est
+  compatible (sinon l'option est grisée avec la raison), **Gemini 4
+  Hydrogène**, **Gemini 4 Hélium**, **Gemini 3.5 Flash Lite**. Par défaut,
+  automatique : locale si compatible, sinon Hélium. Si le modèle choisi
+  échoue ou reste muet 10 secondes, le serveur bascule sur le suivant
+  (Hydrogène → Hélium → Flash Lite) et la Réflexion te le signale.
+
+Les modèles Gemini passent par le même proxy serveur que l'éditeur (clé
+côté serveur uniquement, liste blanche de modèles côté serveur) : sans
+clé configurée, le panneau l'explique clairement. Dans l'espace Muse
+hébergé, le clone n'est pas servi : ce panneau vit sur le serveur
+auto-hébergé (production ou ton instance).

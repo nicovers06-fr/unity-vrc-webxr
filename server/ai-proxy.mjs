@@ -56,6 +56,39 @@ export const GEMINI_MODELS = [
   'gemini-3.5-flash-lite',
 ];
 
+// Modèles Gemini SÉLECTIONNABLES par le client (panneau assistant IA du
+// clone VS Code, sélecteur type Copilot Chat) : liste blanche serveur —
+// le client envoie un id, jamais une clé ni un modèle arbitraire. Ordre
+// = ordre de secours : le modèle choisi est essayé d'abord, puis ceux
+// qui le suivent dans cette liste (hydrogène -> hélium -> flash lite).
+// Sans modèle demandé, la cascade par défaut de l'éditeur ci-dessus
+// s'applique (hélium direct, hydrogène jamais par défaut).
+export const GEMINI_SELECTABLE_MODELS = [
+  'gemini-4-hydrogen',
+  'gemini-4-helium',
+  'gemini-3.5-flash-lite',
+];
+
+/**
+ * Valide le modèle demandé par le client.
+ * - absent (undefined/null/"") -> null : cascade par défaut de l'éditeur ;
+ * - id de la liste blanche -> l'id ;
+ * - autre chose -> false : demande refusée (400 côté standalone).
+ */
+export function validateAiModel(raw) {
+  if (raw === undefined || raw === null || raw === '') return null;
+  if (typeof raw === 'string' && GEMINI_SELECTABLE_MODELS.includes(raw)) return raw;
+  return false;
+}
+
+/** Cascade pour un modèle choisi : lui d'abord, puis les secours qui le
+ *  suivent dans la liste blanche. Sans choix : cascade par défaut. */
+export function geminiCascadeFor(model) {
+  if (!model) return GEMINI_MODELS;
+  const index = GEMINI_SELECTABLE_MODELS.indexOf(model);
+  return index >= 0 ? GEMINI_SELECTABLE_MODELS.slice(index) : GEMINI_MODELS;
+}
+
 // Délai maximal avant le premier morceau de réponse streamée, par
 // modèle. Injectable dans createGeminiChat (tests) ; 10 s en production.
 export const GEMINI_FIRST_CHUNK_TIMEOUT_MS = 10_000;
@@ -368,7 +401,12 @@ export function createGeminiChat({
   firstChunkTimeoutMs = GEMINI_FIRST_CHUNK_TIMEOUT_MS,
   interactionsUrl = GEMINI_INTERACTIONS_URL,
 } = {}) {
-  return async function geminiChat(messages, emit, signal) {
+  return async function geminiChat(messages, emit, signal, options = {}) {
+    // Modèle choisi par le client (déjà validé par validateAiModel côté
+    // standalone ; revérifié ici : un id hors liste blanche retombe sur
+    // la cascade par défaut, jamais sur un modèle arbitraire).
+    const requested = validateAiModel(options?.model);
+    const cascade = requested ? geminiCascadeFor(requested) : models;
     if (!apiKey) {
       emit({
         type: 'error',
@@ -383,7 +421,7 @@ export function createGeminiChat({
       return { ok: false, code: 'no_api_key' };
     }
     const failures = [];
-    for (const model of models) {
+    for (const model of cascade) {
       let emitted = 0;
       const trackingEmit = (event) => {
         if (event.type === 'delta') emitted += event.text.length;
@@ -425,7 +463,7 @@ export function createGeminiChat({
       type: 'error',
       code: 'all_models_failed',
       message: "Aucun des modèles Gemini n'a répondu ("
-        + `${models.join(', ')}). Vérifie la clé GEMINI_API_KEY du serveur `
+        + `${cascade.join(', ')}). Vérifie la clé GEMINI_API_KEY du serveur `
         + 'et que ces modèles sont bien accessibles avec elle, puis réessaie.',
       detail: failures.join('\n'),
     });

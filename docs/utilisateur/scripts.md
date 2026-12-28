@@ -30,7 +30,18 @@ Deux conditions, dites honnêtement :
 - Le clone est servi sur `/vscode` par le **serveur auto-hébergé** (production ou ton instance), même origine que l'éditeur. Dans l'espace Muse hébergé, cette route n'existe pas : le bouton affiche l'explication au lieu d'ouvrir un lien mort, et l'onglet Scripts reste ton éditeur (avec coloration syntaxique).
 - Monaco est chargé depuis le CDN jsDelivr, comme dans l'espace « Clone de VS Code » d'origine : il faut un accès internet pour l'éditeur du clone.
 
-Les noms de fichiers dans le clone suivent la règle des scripts (lettres, chiffres, `_`) et seuls les fichiers directs de `Assets/Scripts/` en `.ts` / `.cs` sont synchronisés.
+Les noms de fichiers dans le clone suivent la règle des scripts (lettres, chiffres, `_`) et seuls les fichiers directs de `Assets/Scripts/` en `.ts` / `.cs` sont synchronisés. Même principe pour les **shaders custom** : les fichiers directs de `Assets/Shaders/` en `.shader` sont synchronisés vers le projet (création par **Fichier > Nouveau shader custom…**, voir [Shaders](shaders.md)), et le clone embarque un **panneau assistant IA** (Ctrl+Alt+I, modes Ask/Agent/Plan, voir [Agent IA](ia.md)).
+
+### Frame custom du clone (app installée)
+
+Ouvert depuis l'application installée avec la frame système cachée
+(chevron ▾ > « Masquer la barre de titre »), le clone affiche sa **barre
+de titre maison** au-dessus des menus, comme l'app principale : **clique
+et maintiens sur la topbar pour déplacer la fenêtre**, les boutons
+système — □ ✕ restent ceux de ton OS. Dès que tu réactives la frame
+système, la custom topbar **disparaît** (les menus restent). En onglet
+navigateur, pas de custom topbar ; **Affichage > Aperçu de la frame
+custom** la montre à titre d'exemple.
 
 ### Fenêtre sans frame : les boutons — □ ✕
 

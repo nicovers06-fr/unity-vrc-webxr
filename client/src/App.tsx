@@ -33,7 +33,8 @@ import { registerWebMcpTools, toolOk, wrapTool, type WebMcpStatus, type WebMcpTo
 import { CS_TEMPLATE, TS_TEMPLATE, cleanScriptName, compileScript, type ScriptAsset, type ScriptLanguage } from "./udon";
 import { HighlightedCode, ScriptEditor } from "./ScriptEditor";
 import {
-  VSCODE_CHANNEL, readVsCodeSessions, reconcileVsCodeScripts, scriptToVsCodeFile,
+  VSCODE_CHANNEL, readVsCodeSessions, reconcileVsCodeScripts, reconcileVsCodeShaders,
+  scriptToVsCodeFile, shaderToVsCodeFile,
   vscodeContextKey, writeVsCodeSession, type VsCodeSession,
 } from "./vscodeSync";
 import { api } from "./api";
@@ -65,7 +66,8 @@ import {
 } from "./projectZip";
 import { readAiEnabled, writeAiEnabled } from "./aiAgent";
 import {
-  CUSTOM_SHADER_TEMPLATE, SHADER_CATALOG, SHADER_IDS, normalizeMaterial, shaderSpec,
+  CUSTOM_SHADER_TEMPLATE, SHADER_CATALOG, SHADER_IDS, customShaderAssetFileName,
+  normalizeCustomShaders, normalizeMaterial, shaderSpec,
   validateCustomShader, type MaterialSettings, type ShaderGroup,
 } from "./shaders";
 import { PHONE_SPECTATOR_MESSAGE, phoneWebMcpBlocked, usePhoneMode } from "./phoneMode";
@@ -2376,28 +2378,55 @@ export function App() {
     const removedIds = new Set(
       current.filter((sc) => !result.scripts.some((next) => next.id === sc.id)).map((sc) => sc.id),
     );
-    const touched = result.changed.length + result.added.length + result.removed.length;
+    // Shaders custom du projet (Assets/Shaders/*.shader dans le clone) :
+    // même réconciliation ; un renommage/une édition met à jour les
+    // objets dont le matériau référence ce shader par nom, une
+    // suppression laisse leurs copies embarquées intactes.
+    const shaderResult = reconcileVsCodeShaders(
+      normalizeCustomShaders(sceneRef.current.customShaders), session.shaders ?? [],
+    );
+    const shaderTouched = shaderResult.changed.length + shaderResult.added.length
+      + shaderResult.removed.length;
+    const touched = result.changed.length + result.added.length + result.removed.length
+      + shaderTouched;
     if (touched > 0) {
       const now = Date.now();
-      const structural = result.added.length > 0 || result.removed.length > 0;
+      const structural = result.added.length > 0 || result.removed.length > 0
+        || shaderResult.added.length > 0 || shaderResult.removed.length > 0
+        || shaderResult.renamed.length > 0;
       // Une entrée undo par rafale de frappe dans le clone, pas par scan.
       const undo = structural || now - vscodeUndoAtRef.current > 15_000;
       if (undo) vscodeUndoAtRef.current = now;
       mutate((sc) => ({
         ...sc,
         scripts: result.scripts,
-        objects: removedIds.size
-          ? sc.objects.map((o) => (o.scriptId && removedIds.has(o.scriptId) ? { ...o, scriptId: null } : o))
-          : sc.objects,
+        customShaders: shaderResult.shaders,
+        objects: sc.objects.map((o) => {
+          let next = o.scriptId && removedIds.has(o.scriptId) ? { ...o, scriptId: null } : o;
+          const m = normalizeMaterial(next.material, next.kind);
+          if (m.shaderId === "custom") {
+            const renamed = shaderResult.renamed.find((r) => r.from === m.customShaderName);
+            const edited = shaderResult.shaders.find((a) => a.name === m.customShaderName);
+            if (renamed) {
+              next = { ...next, material: { ...m, customShaderName: renamed.to, customShaderCode: renamed.code } };
+            } else if (edited && edited.code !== m.customShaderCode) {
+              next = { ...next, material: { ...m, customShaderCode: edited.code } };
+            }
+          }
+          return next;
+        }),
       }), undo);
       if (structural || undo) {
         const parts = [
-          result.changed.length ? `modifié(s) : ${result.changed.join(", ")}` : "",
-          result.added.length ? `créé(s) : ${result.added.join(", ")}` : "",
-          result.removed.length ? `supprimé(s) : ${result.removed.join(", ")}` : "",
+          result.changed.length ? `scripts modifié(s) : ${result.changed.join(", ")}` : "",
+          result.added.length ? `scripts créé(s) : ${result.added.join(", ")}` : "",
+          result.removed.length ? `scripts supprimé(s) : ${result.removed.join(", ")}` : "",
+          shaderResult.changed.length ? `shaders modifié(s) : ${shaderResult.changed.join(", ")}` : "",
+          shaderResult.added.length ? `shaders créé(s) : ${shaderResult.added.join(", ")}` : "",
+          shaderResult.removed.length ? `shaders supprimé(s) : ${shaderResult.removed.join(", ")} (les matériaux qui les utilisaient gardent leur copie)` : "",
         ].filter(Boolean).join(" · ");
-        setNotice(`Scripts synchronisés depuis VSCode — ${parts}.`);
-        log(`Scripts synchronisés depuis le clone VS Code (${session.contextLabel}) — ${parts}.`);
+        setNotice(`Projet synchronisé depuis VSCode — ${parts}.`);
+        log(`Scripts et shaders synchronisés depuis le clone VS Code (${session.contextLabel}) — ${parts}.`);
       }
     }
     // Session marquée appliquée (scripts normalisés) : le clone ne la
@@ -2405,10 +2434,11 @@ export function App() {
     writeVsCodeSession({
       ...session,
       scripts: result.scripts.map(scriptToVsCodeFile),
+      shaders: shaderResult.shaders.map(shaderToVsCodeFile),
       dirty: false,
       updatedAt: Date.now(),
     });
-    return result;
+    return { ...result, shaders: shaderResult.shaders };
   }, [mutate, log]);
 
   const openVsCode = useCallback(() => {
@@ -2422,15 +2452,16 @@ export function App() {
       setNotice(message);
       log(message, "warning");
       activateTab("scripts");
-      return { ok: false, url: null as string | null, context, roomCode: code, projectName, scripts: [] as string[], error: message as string | null };
+      return { ok: false, url: null as string | null, context, roomCode: code, projectName, scripts: [] as string[], shaders: [] as string[], error: message as string | null };
     }
     // Modifications du clone en attente pour ce contexte : appliquées
     // d'abord, pour ouvrir le clone sur l'état le plus récent.
     let scripts = sceneRef.current.scripts ?? [];
+    let shaders = normalizeCustomShaders(sceneRef.current.customShaders);
     for (const pending of readVsCodeSessions()) {
       if (pending.dirty && pending.contextKey === contextKey) {
         const applied = applyVsCodeSession(pending);
-        if (applied) scripts = applied.scripts;
+        if (applied) { scripts = applied.scripts; shaders = applied.shaders; }
       }
     }
     const sessionId = typeof crypto !== "undefined" && "randomUUID" in crypto
@@ -2443,6 +2474,7 @@ export function App() {
       contextLabel,
       projectName,
       scripts: scripts.map(scriptToVsCodeFile),
+      shaders: shaders.map(shaderToVsCodeFile),
       updatedBy: "editor",
       dirty: false,
       updatedAt: Date.now(),
@@ -2451,21 +2483,23 @@ export function App() {
       const message = "Impossible de préparer la session VSCode : le stockage local du navigateur (localStorage) est bloqué ou plein. Autorise-le pour ce site puis réessaie ; tes scripts restent éditables dans l'onglet Scripts.";
       setNotice(message);
       log(message, "error");
-      return { ok: false, url: null as string | null, context, roomCode: code, projectName, scripts: [] as string[], error: message as string | null };
+      return { ok: false, url: null as string | null, context, roomCode: code, projectName, scripts: [] as string[], shaders: [] as string[], error: message as string | null };
     }
     lastVsCodeSessionRef.current = sessionId;
     const url = new URL(`vscode/?session=${encodeURIComponent(sessionId)}`, window.location.href).toString();
     const win = window.open(url, "_blank", "noopener");
     activateTab("scripts");
     if (!win) {
-      setNotice(`Clone VS Code prêt avec les ${scripts.length} script(s) du projet « ${projectName} », mais l'onglet a été bloqué par le navigateur : ouvre ${url} manuellement.`);
+      setNotice(`Clone VS Code prêt avec les ${scripts.length} script(s) et ${shaders.length} shader(s) custom du projet « ${projectName} », mais l'onglet a été bloqué par le navigateur : ouvre ${url} manuellement.`);
     } else {
-      setNotice(`Clone VS Code ouvert : ${scripts.length} script(s) du projet « ${projectName} » (${contextLabel}) dans Assets/Scripts. Tes modifications dans le clone reviennent automatiquement ici.`);
+      setNotice(`Clone VS Code ouvert : ${scripts.length} script(s) dans Assets/Scripts et ${shaders.length} shader(s) custom dans Assets/Shaders (projet « ${projectName} », ${contextLabel}). Tes modifications dans le clone — y compris les nouveaux .shader — reviennent automatiquement ici.`);
     }
-    log(`Clone VS Code ouvert (${contextLabel}, projet « ${projectName} ») : ${scripts.length} script(s) dans Assets/Scripts, synchronisation aller-retour active.`);
+    log(`Clone VS Code ouvert (${contextLabel}, projet « ${projectName} ») : ${scripts.length} script(s) dans Assets/Scripts, ${shaders.length} shader(s) custom dans Assets/Shaders, synchronisation aller-retour active.`);
     return {
       ok: true, url: url as string | null, context, roomCode: code, projectName,
-      scripts: session.scripts.map((s) => s.path), error: null as string | null,
+      scripts: session.scripts.map((s) => s.path),
+      shaders: (session.shaders ?? []).map((s) => s.path),
+      error: null as string | null,
     };
   }, [standalone, applyVsCodeSession, log]);
 
@@ -2946,7 +2980,7 @@ export function App() {
       },
       {
         name: "list_materials",
-        description: "Matériaux utilisés dans la scène (Assets/Materials) : nom du .mat, shader Unity/VRChat (nom exact, groupe, Quest ou PC), couleur, opacité, roughness, metalness, émission et objets qui l'utilisent. Renvoie aussi le catalogue complet des shaders disponibles (id à passer à set_material, nom Unity, groupe, plateforme, propriétés éditables) : Unity Built-in (Standard, Unlit…), VRChat/Mobile Quest (Standard Lite, Toon Lit…), Skybox, Particules, UI/Sprites et custom ShaderLab.",
+        description: "Matériaux utilisés dans la scène (Assets/Materials) : nom du .mat, shader Unity/VRChat (nom exact, groupe, Quest ou PC), couleur, opacité, roughness, metalness, émission et objets qui l'utilisent. Renvoie aussi les shaders custom du projet (Assets/Shaders/*.shader, créés dans le clone VS Code, applicables via set_material shader=custom + customShaderName/Code) et le catalogue complet des shaders disponibles (id à passer à set_material, nom Unity, groupe, plateforme, propriétés éditables) : Unity Built-in (Standard, Unlit…), VRChat/Mobile Quest (Standard Lite, Toon Lit…), Skybox, Particules, UI/Sprites et custom ShaderLab.",
         inputSchema: schema({}),
         annotations: { readOnly: true },
         execute: () => {
@@ -2971,6 +3005,15 @@ export function App() {
           }
           return toolOk({
             materials: [...map.values()],
+            customShaders: normalizeCustomShaders(A().scene.customShaders).map((a) => ({
+              id: a.id, name: a.name, file: `Assets/Shaders/${customShaderAssetFileName(a)}`,
+              codeChars: a.code.length,
+              usedBy: A().scene.objects
+                .filter((o) => isMeshKind(o.kind)
+                  && normalizeMaterial(o.material, o.kind).shaderId === "custom"
+                  && normalizeMaterial(o.material, o.kind).customShaderName === a.name)
+                .map((o) => o.name),
+            })),
             shaderCatalog: SHADER_CATALOG.map((sh) => ({
               id: sh.id, name: sh.name, group: sh.group, platform: sh.platform,
               props: sh.props, description: sh.description,
@@ -3273,7 +3316,7 @@ export function App() {
           tilingX: { type: "number", exclusiveMinimum: 0, maximum: 100, description: "Tiling texture X." },
           tilingY: { type: "number", exclusiveMinimum: 0, maximum: 100, description: "Tiling texture Y." },
           customShaderName: { type: "string", description: "Nom ShaderLab du shader custom, ex. Custom/MonShader (doit matcher Shader \"…\" dans le code)." },
-          customShaderCode: { type: "string", description: "Code ShaderLab/HLSL complet du shader custom, exporté en Assets/Shaders/*.shader." },
+          customShaderCode: { type: "string", description: "Code ShaderLab/HLSL complet du shader custom, exporté en Assets/Shaders/*.shader ; avec customShaderName, il devient aussi un shader custom du projet (visible dans Project > Shaders et le clone VS Code, applicable aux autres objets)." },
         }),
         execute: (args) => {
           const obj = resolveObject(args);
@@ -3324,6 +3367,25 @@ export function App() {
             material,
           };
           A().updateObject(obj.id, patch);
+          // Shader custom nommé + codé : il devient aussi un asset du
+          // projet (Assets/Shaders), comme créé dans le clone VS Code —
+          // applicable aux autres objets, exporté même inutilisé.
+          if (material.shaderId === "custom" && (customShaderName || customShaderCode !== undefined)) {
+            A().mutate((sc) => {
+              const assets = normalizeCustomShaders(sc.customShaders);
+              const existing = assets.find((a) => a.name === material.customShaderName);
+              return {
+                ...sc,
+                customShaders: existing
+                  ? assets.map((a) => (a.id === existing.id
+                    ? { ...a, code: material.customShaderCode } : a))
+                  : [...assets, {
+                    id: newId(), name: material.customShaderName,
+                    code: material.customShaderCode,
+                  }],
+              };
+            }, false);
+          }
           const next = { ...obj, ...patch };
           const spec = shaderSpec(material.shaderId);
           return toolOk({
@@ -3862,7 +3924,7 @@ export function App() {
           mobilePanelHeight: { type: "number", minimum: EDITOR_LAYOUT_LIMITS.mobilePanelHeight.min, maximum: EDITOR_LAYOUT_LIMITS.mobilePanelHeight.max, description: "Hauteur locale du panneau mobile (% de l'écran)." },
           resetLayout: { type: "boolean", description: "true = réinitialiser tailles locales et docking des onglets aux valeurs Unity par défaut (aucun onglet IA, toggle panneau décoché)." },
           platform: { type: "string", enum: ["pc", "quest"], description: "Plateforme cible VRChat (onglet SDK)." },
-          projectFolder: { type: "string", enum: ["Assets", "Scenes", "Materials", "Prefabs", "Scripts", "Packages", "VRChat SDK - Worlds", "SDK Prefabs"], description: "Dossier affiché dans Project (SDK Prefabs = Packages > VRChat SDK - Worlds > Prefabs, prefabs officiels du SDK)." },
+          projectFolder: { type: "string", enum: ["Assets", "Scenes", "Materials", "Shaders", "Prefabs", "Scripts", "Packages", "VRChat SDK - Worlds", "SDK Prefabs"], description: "Dossier affiché dans Project (SDK Prefabs = Packages > VRChat SDK - Worlds > Prefabs, prefabs officiels du SDK)." },
           hierarchySearch: { type: "string", description: "Recherche dans la Hierarchy (chaîne vide pour effacer)." },
           dialog: { type: "string", enum: ["none", "help", "settings", "vrHelp", "newProject", "documentation", "startup", "agents"], description: "Dialogue à ouvrir (none = fermer Aide/Preferences/aide VR ; documentation = Help > Documentation, ouvre /docs dans un nouvel onglet ; startup = Window > Popup de démarrage, créer/rejoindre une room, hors room uniquement comme le menu ; agents = Help > Agents & orchestrateurs, ouvre l’aide agents/WebMCP/MCP local)." },
         }),
@@ -3871,7 +3933,7 @@ export function App() {
           const centerTab = asEnum(args, "centerTab", ["scene", "game"] as const);
           const bottomTab = asEnum(args, "bottomTab", ["project", "console", "vrcsdk", "room", "scripts"] as const);
           const platform = asEnum(args, "platform", ["pc", "quest"] as const);
-          const projectFolder = asEnum(args, "projectFolder", ["Assets", "Scenes", "Materials", "Prefabs", "Scripts", "Packages", "VRChat SDK - Worlds", "SDK Prefabs"] as const);
+          const projectFolder = asEnum(args, "projectFolder", ["Assets", "Scenes", "Materials", "Shaders", "Prefabs", "Scripts", "Packages", "VRChat SDK - Worlds", "SDK Prefabs"] as const);
           const dialog = asEnum(args, "dialog", ["none", "help", "settings", "vrHelp", "newProject", "documentation", "startup", "agents"] as const);
           const aiEnabledArg = asBool(args, "aiEnabled");
           const aiPanelArg = asBool(args, "aiPanel");
@@ -4282,7 +4344,7 @@ export function App() {
       },
       {
         name: "open_vscode",
-        description: "Ouvre le clone de VS Code (Monaco, /vscode) dans un nouvel onglet avec tous les scripts du projet courant (solo ou room selon le contexte) dans Assets/Scripts ; les modifications faites dans le clone (édition, création, renommage, suppression) reviennent automatiquement dans l'éditeur. Serveur auto-hébergé uniquement (même origine) : dans l'espace Muse hébergé, renvoie l'explication sans ouvrir de lien mort. Si le navigateur bloque l'onglet, l'URL de la session est renvoyée.",
+        description: "Ouvre le clone de VS Code (Monaco, /vscode) dans un nouvel onglet avec tous les scripts du projet courant (solo ou room selon le contexte) dans Assets/Scripts et ses shaders custom dans Assets/Shaders ; les modifications faites dans le clone (édition, création — y compris de nouveaux .shader ShaderLab —, renommage, suppression, panneau assistant IA Ask/Agent/Plan) reviennent automatiquement dans l'éditeur. Serveur auto-hébergé uniquement (même origine) : dans l'espace Muse hébergé, renvoie l'explication sans ouvrir de lien mort. Si le navigateur bloque l'onglet, l'URL de la session est renvoyée.",
         inputSchema: schema({}),
         annotations: { consequential: true },
         execute: () => toolOk(A().openVsCode()),
@@ -4910,7 +4972,7 @@ export function App() {
                         className="project-tree"
                         style={{ width: effectiveLayout.projectTreeWidth }}
                       >
-                        {["Assets", "Scenes", "Materials", "Prefabs", "Scripts"].map((folder) => (
+                        {["Assets", "Scenes", "Materials", "Shaders", "Prefabs", "Scripts"].map((folder) => (
                           <button
                             key={folder}
                             type="button"
@@ -4981,6 +5043,29 @@ export function App() {
                               <span className="text-[10px] text-[var(--dim)] break-all">{shaderSpec(normalizeMaterial(o.material, o.kind).shaderId).name}</span>
                             </button>
                           ))}
+                          {(projectFolder === "Assets" || projectFolder === "Shaders")
+                            && normalizeCustomShaders(scene.customShaders).map((a) => (
+                            <button
+                              key={a.id}
+                              type="button"
+                              className="asset-tile flex flex-col items-center gap-1 w-[86px] p-2 rounded hover:bg-[var(--surface2)] text-center"
+                              title={`Shader custom ${a.name} — éditable dans le clone VS Code (Assets/Shaders/${customShaderAssetFileName(a)}), applicable dans l'Inspector > Mesh Renderer > Custom ShaderLab`}
+                              onClick={() => log(`Shader custom ${a.name} — Assets/Shaders/${customShaderAssetFileName(a)}. Édite-le dans le clone VS Code (Ouvrir dans VSCode), applique-le via l'Inspector > Mesh Renderer > Shader > Custom ShaderLab > Shader du projet.`)}
+                              onDoubleClick={() => openVsCode()}
+                            >
+                              <File size={30} className="text-orange-300" />
+                              <span className="text-[11px] break-all">{customShaderAssetFileName(a)}</span>
+                              <span className="text-[10px] text-[var(--dim)] break-all">{a.name}</span>
+                            </button>
+                          ))}
+                          {projectFolder === "Shaders" && normalizeCustomShaders(scene.customShaders).length === 0 && (
+                            <p className="text-[11.5px] text-[var(--dim)] px-1 py-2 max-w-[420px]">
+                              Aucun shader custom dans le projet. Ouvre le clone VS Code
+                              (onglet Scripts &gt; Ouvrir dans VSCode) et crée un fichier
+                              Assets/Shaders/MonShader.shader : il reviendra ici,
+                              applicable dans l'Inspector et exporté en .shader + .mat.
+                            </p>
+                          )}
                           {(projectFolder === "Assets" || projectFolder === "Prefabs") && prefabs.map((p) => (
                             <button
                               key={p.name}
@@ -5096,7 +5181,7 @@ export function App() {
                           );
                         })()}
                         <p className="text-[11px] text-[var(--dim)] mt-2 px-1">
-                          Assets/Scenes, Assets/Materials et Assets/Prefabs correspondent aux dossiers du zip « Builder pour VRChat ».
+                          Assets/Scenes, Assets/Materials, Assets/Shaders et Assets/Prefabs correspondent aux dossiers du zip « Builder pour VRChat ».
                           Les prefabs SDK (Packages) ne sont pas copiés dans le zip : l'export les référence par leur chemin dans le package com.vrchat.worlds.
                         </p>
                       </div>
@@ -7047,6 +7132,28 @@ function InspectorBody(props: {
             ))}
             {material.shaderId === "custom" && (
               <div className="pt-1">
+                {normalizeCustomShaders(scene.customShaders).length > 0 && row("Shader du projet", (
+                  <select
+                    aria-label="Shader custom du projet"
+                    className="field flex-1 min-w-0"
+                    value={normalizeCustomShaders(scene.customShaders)
+                      .some((a) => a.name === material.customShaderName)
+                      ? material.customShaderName : ""}
+                    onChange={(e) => {
+                      const asset = normalizeCustomShaders(scene.customShaders)
+                        .find((a) => a.name === e.target.value);
+                      if (asset) {
+                        setMaterial({ customShaderName: asset.name, customShaderCode: asset.code });
+                        props.log(`Shader custom du projet appliqué à ${obj.name} : ${asset.name} (Assets/Shaders/${customShaderAssetFileName(asset)}).`);
+                      }
+                    }}
+                  >
+                    <option value="">(copie embarquée ci-dessous)</option>
+                    {normalizeCustomShaders(scene.customShaders).map((a) => (
+                      <option key={a.id} value={a.name}>{a.name}</option>
+                    ))}
+                  </select>
+                ))}
                 {row("Nom ShaderLab", (
                   <input aria-label="Nom du shader custom" className="field flex-1 min-w-0 mono text-[11.5px]"
                     value={material.customShaderName}
@@ -7068,6 +7175,9 @@ function InspectorBody(props: {
                   <p className="text-[11.5px] text-[var(--dim)] py-1">
                     Structure ShaderLab OK (contrôle de base ; la compilation réelle se fait dans Unity).
                     Exporté en Assets/Shaders/ et référencé par le matériau.
+                    Crée et édite tes shaders custom dans le clone VS Code
+                    (Assets/Shaders/*.shader) : ils reviennent ici comme
+                    shaders du projet, applicables ci-dessus.
                   </p>
                 )}
                 <button

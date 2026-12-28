@@ -55,6 +55,24 @@ structure (déclaration `Shader "…"`, blocs `Properties`/`SubShader`, accolade
 `Assets/Shaders` dans ton projet Unity. La compilation réelle se fait dans
 Unity ; un shader custom est en pratique **PC uniquement**.
 
+### Créer un shader custom dans le clone VS Code
+
+Ouvre le clone (**Ouvrir dans VSCode**) puis **Fichier > Nouveau shader
+custom…** (ou la palette de commandes, ou clic droit sur un dossier de
+l'explorateur) : un fichier **`Assets/Shaders/MonShader.shader`** est créé
+avec un template ShaderLab Unity/VRChat, ouvert en renommage immédiat,
+avec coloration ShaderLab/HLSL, complétion (mots-clés, builtins Unity,
+propriétés `_…` du fichier, snippets) et diagnostics de structure.
+
+Le shader revient automatiquement dans le projet (comme les scripts) :
+il apparaît dans **Project > Shaders** (double-clic = rouvrir le clone)
+et dans l'Inspector, **Mesh Renderer > Custom ShaderLab > Shader du
+projet**, pour l'appliquer à un objet. Renommer ou éditer le fichier met
+à jour les objets qui l'utilisent ; supprimer le fichier ne casse pas les
+matériaux déjà réglés. À l'export, chaque shader du projet part en
+`.shader` + `.meta`, même s'il n'est encore appliqué à aucun objet, et le
+`.mat` des objets utilisateurs le référence par son GUID.
+
 ## Export et import
 
 - `Standard`, `Standard (Specular setup)` et `Unlit/Color` sont référencés
@@ -71,7 +89,9 @@ Unity ; un shader custom est en pratique **PC uniquement**.
 
 ## Par WebMCP
 
-`list_materials` renvoie les matériaux utilisés **et le catalogue complet**
-(id, nom Unity, groupe, plateforme, propriétés). `set_material` règle shader,
+`list_materials` renvoie les matériaux utilisés, **les shaders custom du
+projet** (fichier, taille du code, objets utilisateurs) **et le catalogue
+complet** (id, nom Unity, groupe, plateforme, propriétés). `set_material`
+règle shader,
 couleur, opacité, roughness, metalness, émission, cutoff, tiling et le code
 custom, avec les mêmes validations que l'Inspector.

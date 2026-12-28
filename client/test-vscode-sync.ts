@@ -8,10 +8,12 @@
 // sessions (une session dirty — modifications du clone non appliquées —
 // n'est jamais jetée).
 import {
-  readVsCodeSessions, reconcileVsCodeScripts, sanitizeVsCodeSession,
-  scriptToVsCodeFile, vscodeContextKey, writeVsCodeSession,
-  type VsCodeScriptFile, type VsCodeSession,
+  readVsCodeSessions, reconcileVsCodeScripts, reconcileVsCodeShaders,
+  sanitizeVsCodeSession, sanitizeVsCodeShaderFile,
+  scriptToVsCodeFile, shaderToVsCodeFile, vscodeContextKey, writeVsCodeSession,
+  type VsCodeScriptFile, type VsCodeSession, type VsCodeShaderFile,
 } from "./src/vscodeSync";
+import { customShaderTemplate, type CustomShaderAsset } from "./src/shaders";
 import type { ScriptAsset } from "./src/udon";
 
 let failed = false;
@@ -140,6 +142,69 @@ check("contexte room", vscodeContextKey("MAP-ABCD-1234", "MaMap") === "room:MAP-
   writeVsCodeSession(make("dirty-ancienne", false, 100), storage);
   check("remplacement par sessionId sans doublon",
     readVsCodeSessions(storage).filter((s) => s.sessionId === "dirty-ancienne").length === 1);
+}
+
+// Shaders custom du projet : chemin, sanitize, réconciliation complète.
+{
+  const lava: CustomShaderAsset = {
+    id: "shader-1", name: "Custom/Lave", code: customShaderTemplate("Custom/Lave"),
+  };
+  check("chemin .shader", shaderToVsCodeFile(lava).path === "Assets/Shaders/Lave.shader");
+  const sanitized = sanitizeVsCodeShaderFile({
+    id: "shader-1", path: "Assets/Shaders/Lave.shader",
+    name: "Custom/Autre", code: lava.code,
+  });
+  check("nom ShaderLab depuis le code (pas le champ name)",
+    sanitized?.name === "Custom/Lave" && sanitized?.path === "Assets/Shaders/Lave.shader");
+  check("shader hors Assets/Shaders rejeté",
+    sanitizeVsCodeShaderFile({ path: "Assets/Scripts/X.shader", code: lava.code }) === null);
+  check("nom déduit du fichier sans déclaration",
+    sanitizeVsCodeShaderFile({ path: "Assets/Shaders/Glace.shader", code: "// vide" })?.name === "Custom/Glace");
+
+  // Création dans le clone.
+  const created: VsCodeShaderFile[] = [shaderToVsCodeFile(lava)];
+  const addResult = reconcileVsCodeShaders([], created);
+  check("shader créé dans le clone ajouté",
+    addResult.added.join() === "Custom/Lave" && addResult.shaders[0]?.code === lava.code);
+
+  // Édition + renommage (même id) : renamed signalé pour les objets.
+  const renamedCode = customShaderTemplate("Custom/Magma");
+  const renameResult = reconcileVsCodeShaders([lava], [
+    { id: "shader-1", name: "Custom/Magma", path: "Assets/Shaders/Magma.shader", code: renamedCode },
+  ]);
+  check("renommage shader détecté par id",
+    renameResult.renamed.length === 1
+    && renameResult.renamed[0]?.from === "Custom/Lave"
+    && renameResult.renamed[0]?.to === "Custom/Magma"
+    && renameResult.shaders[0]?.name === "Custom/Magma");
+
+  // Suppression dans le clone.
+  const delResult = reconcileVsCodeShaders([lava], []);
+  check("shader supprimé dans le clone retiré",
+    delResult.removed.join() === "Custom/Lave" && delResult.shaders.length === 0);
+
+  // Collision de nom ShaderLab : suffixe + code aligné.
+  const collision = reconcileVsCodeShaders([lava], [
+    shaderToVsCodeFile(lava),
+    { id: "shader-2", name: "Custom/Lave", path: "Assets/Shaders/Lave.shader", code: lava.code },
+  ]);
+  check("collision de nom shader suffixée",
+    collision.shaders.some((a) => a.name === "Custom/Lave2"
+      && a.code.includes('Shader "Custom/Lave2"')));
+
+  // Session avec shaders relue/normalisée, ancienne session sans shaders.
+  const session = sanitizeVsCodeSession({
+    version: 1, sessionId: "s1", contextKey: "solo:MaMap", contextLabel: "Projet solo",
+    projectName: "MaMap", scripts: [], dirty: true, updatedBy: "vscode", updatedAt: 1,
+    shaders: [shaderToVsCodeFile(lava), { path: "ailleurs/X.shader", code: "" }],
+  });
+  check("session shaders filtrés/normalisés",
+    session?.shaders?.length === 1 && session.shaders[0]?.path === "Assets/Shaders/Lave.shader");
+  const oldSession = sanitizeVsCodeSession({
+    version: 1, sessionId: "s0", contextKey: "solo:MaMap", contextLabel: "Projet solo",
+    projectName: "MaMap", scripts: [], dirty: false, updatedBy: "editor", updatedAt: 1,
+  });
+  check("ancienne session sans shaders = []", oldSession?.shaders?.length === 0);
 }
 
 if (failed) {

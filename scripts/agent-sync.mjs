@@ -259,7 +259,7 @@ put('llms.txt', [
   '',
   `- WebMCP navigateur : ${counts.webmcpTools} outils dans la page ouverte (objets, composants VRChat, scripts, projet, Play, rooms, prefabs, export), annotations readOnly/consequential, erreurs en français.`,
   '- MCP local stdio (repo) : node agents/mcp/server.mjs — lecture projet/catalogues/docs, recherche, vérifications sûres, zéro secret.',
-  '- Agent IA intégré : menu IA, LanguageModel Chrome en priorité, proxy Gemini serveur sinon, confirmation pour les actions sensibles.',
+  '- Agent IA intégré : menu IA, LanguageModel Chrome en priorité, proxy Gemini serveur sinon, confirmation pour les actions sensibles. Clone VS Code (/vscode) : shaders custom synchronisés (Assets/Shaders), panneau assistant IA Ask (défaut)/Agent/Plan, modèle au choix (locale si compatible, Gemini 4 Hydrogène/Hélium, 3.5 Flash Lite via proxy serveur liste blanche), custom topbar draggable frame cachée uniquement.',
   `- Catalogue : ${counts.readyToPlace} objets prêts à poser, ${counts.components} composants attachables, ${counts.sdkPrefabs} prefabs officiels du SDK VRChat Worlds.`,
   '',
   '## Limites honnêtes',

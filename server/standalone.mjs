@@ -116,7 +116,7 @@ import { serveDocs, docsAvailable } from './docs.mjs';
 import { buildServiceWorker } from './pwa-sw.mjs';
 import {
   GEMINI_FIRST_CHUNK_TIMEOUT_MS, GEMINI_INTERACTIONS_URL, GEMINI_MODELS,
-  createGeminiChat, validateAiMessages,
+  GEMINI_SELECTABLE_MODELS, createGeminiChat, validateAiMessages, validateAiModel,
 } from './ai-proxy.mjs';
 
 const serverDir = path.dirname(fileURLToPath(import.meta.url));
@@ -582,6 +582,7 @@ const server = http.createServer((req, res) => {
       vscode: fs.existsSync(VSCODE_INDEX),
       ai: {
         geminiConfigured: Boolean(GEMINI_API_KEY), models: GEMINI_MODELS,
+        selectableModels: GEMINI_SELECTABLE_MODELS,
         firstChunkTimeoutMs: GEMINI_FIRST_CHUNK_TIMEOUT_MS,
       },
       relay: relay.stats(), uptimeSec: Math.floor((Date.now() - startedAt) / 1000),
@@ -631,6 +632,7 @@ const server = http.createServer((req, res) => {
     res.writeHead(200, { 'content-type': 'application/json' });
     return res.end(JSON.stringify({
       geminiConfigured: Boolean(GEMINI_API_KEY), models: GEMINI_MODELS,
+      selectableModels: GEMINI_SELECTABLE_MODELS,
       firstChunkTimeoutMs: GEMINI_FIRST_CHUNK_TIMEOUT_MS,
     }));
   }
@@ -664,6 +666,16 @@ const server = http.createServer((req, res) => {
         res.writeHead(400, { 'content-type': 'application/json' });
         return res.end(JSON.stringify({ error: 'messages invalides (liste de {role, content} attendue)' }));
       }
+      // Modèle choisi (panneau IA du clone VS Code) : liste blanche
+      // serveur uniquement ; absent = cascade par défaut de l'éditeur
+      // (hélium -> flash lite). La clé reste côté serveur.
+      const model = validateAiModel(body?.model);
+      if (model === false) {
+        res.writeHead(400, { 'content-type': 'application/json' });
+        return res.end(JSON.stringify({
+          error: `modèle invalide (attendu : un de ${GEMINI_SELECTABLE_MODELS.join(', ')}, ou aucun)`,
+        }));
+      }
       // Streaming SSE sans buffering : en-têtes anti-buffering pour le
       // reverse-proxy (alwaysdata/nginx), en-têtes envoyés tout de
       // suite, socket sans délai, et heartbeat en commentaire SSE pour
@@ -694,7 +706,7 @@ const server = http.createServer((req, res) => {
       }, 10_000);
       heartbeat.unref?.();
       try {
-        await geminiChat(messages, emit, abort.signal);
+        await geminiChat(messages, emit, abort.signal, { model });
       } catch (err) {
         // Jamais de fermeture silencieuse : toute défaillance inattendue
         // du proxy devient un événement error lisible côté client.

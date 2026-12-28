@@ -1,4 +1,5 @@
-// Aller-retour des scripts entre l'éditeur de map et le clone de VS Code
+// Aller-retour des scripts ET des shaders custom du projet entre
+// l'éditeur de map et le clone de VS Code
 // (vscode/index.html, servi par le standalone sur /vscode, même origine).
 //
 // Transport, sans jamais mettre les scripts (ni le code de room) dans
@@ -22,10 +23,15 @@
 // éditeur de map VRChat ») : toute évolution se répercute des deux côtés.
 
 import { cleanScriptName, type ScriptAsset, type ScriptLanguage } from "./udon";
+import {
+  customShaderAssetFileName, customShaderLeaf, customShaderNameForFile,
+  type CustomShaderAsset,
+} from "./shaders";
 
 export const VSCODE_SESSIONS_KEY = "unity-vrc-webxr:vscode-sessions";
 export const VSCODE_CHANNEL = "unity-vrc-webxr-vscode";
 export const VSCODE_SCRIPTS_DIR = "Assets/Scripts";
+export const VSCODE_SHADERS_DIR = "Assets/Shaders";
 
 export interface VsCodeScriptFile {
   id: string;
@@ -33,6 +39,14 @@ export interface VsCodeScriptFile {
   language: ScriptLanguage;
   path: string; // Assets/Scripts/<Nom>.ts|cs
   source: string;
+}
+
+export interface VsCodeShaderFile {
+  id: string;
+  /** Nom ShaderLab complet ("Custom/MonShader"), déduit du code. */
+  name: string;
+  path: string; // Assets/Shaders/<Feuille>.shader
+  code: string;
 }
 
 export interface VsCodeSession {
@@ -45,6 +59,9 @@ export interface VsCodeSession {
   contextLabel: string;
   projectName: string;
   scripts: VsCodeScriptFile[];
+  // Shaders custom du projet (Assets/Shaders/*.shader). Optionnel dans
+  // les anciennes sessions relues : défaut [].
+  shaders?: VsCodeShaderFile[];
   updatedBy: "editor" | "vscode";
   // true = modifications du clone pas encore appliquées dans l'éditeur.
   dirty: boolean;
@@ -69,7 +86,40 @@ export function scriptToVsCodeFile(script: ScriptAsset): VsCodeScriptFile {
   };
 }
 
+export function vscodeShaderPath(name: string): string {
+  return `${VSCODE_SHADERS_DIR}/${customShaderLeaf(name)}.shader`;
+}
+
+export function shaderToVsCodeFile(asset: CustomShaderAsset): VsCodeShaderFile {
+  return {
+    id: asset.id,
+    name: asset.name,
+    path: vscodeShaderPath(asset.name),
+    code: asset.code,
+  };
+}
+
 const SCRIPT_PATH_RE = /^Assets\/Scripts\/([^/]+)\.(ts|cs)$/i;
+const SHADER_PATH_RE = /^Assets\/Shaders\/([^/]+)\.shader$/i;
+
+/** Valide/normalise un fichier shader venu du localStorage (donnée relue).
+ *  Le nom ShaderLab fait foi depuis le code (Shader "…") ; à défaut, il
+ *  est déduit du nom de fichier (Custom/<Feuille>). */
+export function sanitizeVsCodeShaderFile(raw: unknown): VsCodeShaderFile | null {
+  if (!raw || typeof raw !== "object") return null;
+  const record = raw as Record<string, unknown>;
+  const path = typeof record.path === "string" ? record.path : "";
+  const match = SHADER_PATH_RE.exec(path);
+  if (!match?.[1]) return null;
+  const code = typeof record.code === "string" ? record.code.slice(0, 60_000) : "";
+  const declared = /Shader\s+"([^"]+)"/.exec(code)?.[1]?.trim();
+  const name = (declared || (typeof record.name === "string" && record.name.trim()
+    ? record.name.trim() : customShaderNameForFile(match[1]))).slice(0, 80);
+  const id = typeof record.id === "string" && record.id.trim()
+    ? record.id.slice(0, 128)
+    : `vscode:${vscodeShaderPath(name)}`;
+  return { id, name, path: vscodeShaderPath(name), code };
+}
 
 /** Valide/normalise un fichier script venu du localStorage (donnée relue). */
 export function sanitizeVsCodeScriptFile(raw: unknown): VsCodeScriptFile | null {
@@ -102,6 +152,15 @@ export function sanitizeVsCodeSession(raw: unknown): VsCodeSession | null {
     seenPaths.add(file.path);
     scripts.push(file);
   }
+  const shadersRaw = Array.isArray(record.shaders) ? record.shaders : [];
+  const shaders: VsCodeShaderFile[] = [];
+  const seenShaderPaths = new Set<string>();
+  for (const item of shadersRaw) {
+    const file = sanitizeVsCodeShaderFile(item);
+    if (!file || seenShaderPaths.has(file.path)) continue;
+    seenShaderPaths.add(file.path);
+    shaders.push(file);
+  }
   return {
     version: 1,
     sessionId: record.sessionId.slice(0, 128),
@@ -109,6 +168,7 @@ export function sanitizeVsCodeSession(raw: unknown): VsCodeSession | null {
     contextLabel: typeof record.contextLabel === "string" ? record.contextLabel.slice(0, 256) : "",
     projectName: typeof record.projectName === "string" ? record.projectName.slice(0, 256) : "",
     scripts,
+    shaders,
     updatedBy: record.updatedBy === "vscode" ? "vscode" : "editor",
     dirty: record.dirty === true,
     updatedAt: typeof record.updatedAt === "number" ? record.updatedAt : 0,
@@ -220,3 +280,69 @@ export function reconcileVsCodeScripts(
   }
   return { scripts, changed, added, removed };
 }
+
+export interface VsCodeShaderReconcileResult {
+  shaders: CustomShaderAsset[];
+  changed: string[];
+  added: string[];
+  removed: string[];
+  /** Renommages (même id, nom ShaderLab différent) : les objets dont le
+   *  matériau référence l'ancien nom doivent suivre. */
+  renamed: { from: string; to: string; code: string }[];
+}
+
+/**
+ * Réconcilie les shaders custom du projet avec l'état venu du clone :
+ * mise à jour par id (code, nom ShaderLab), ajout des .shader créés,
+ * retrait des supprimés. Fonction pure, testée par
+ * client/test-vscode-sync.ts. Le nom de fichier suit le nom ShaderLab
+ * (customShaderAssetFileName), comme à l'export.
+ */
+export function reconcileVsCodeShaders(
+  current: CustomShaderAsset[],
+  incoming: VsCodeShaderFile[],
+): VsCodeShaderReconcileResult {
+  const incomingById = new Map(incoming.map((file) => [file.id, file]));
+  const changed: string[] = [];
+  const added: string[] = [];
+  const removed: string[] = [];
+  const renamed: { from: string; to: string; code: string }[] = [];
+  const shaders: CustomShaderAsset[] = [];
+
+  for (const asset of current) {
+    const file = incomingById.get(asset.id);
+    if (!file) {
+      removed.push(asset.name);
+      continue;
+    }
+    incomingById.delete(asset.id);
+    if (file.name !== asset.name) {
+      renamed.push({ from: asset.name, to: file.name, code: file.code });
+      changed.push(file.name);
+      shaders.push({ id: asset.id, name: file.name, code: file.code });
+    } else if (file.code !== asset.code) {
+      changed.push(file.name);
+      shaders.push({ id: asset.id, name: file.name, code: file.code });
+    } else {
+      shaders.push(asset);
+    }
+  }
+  for (const file of incomingById.values()) {
+    // Nom ShaderLab déjà pris (ex. deux fichiers déclarant le même
+    // Shader "…") : suffixe numérique sur la feuille, code aligné.
+    let name = file.name;
+    let code = file.code;
+    let n = 1;
+    while (shaders.some((a) => a.name === name)) {
+      n += 1;
+      name = `${file.name}${n}`;
+      code = code.replace(/Shader\s+"[^"]+"/, `Shader "${name}"`);
+    }
+    added.push(name);
+    shaders.push({ id: file.id, name, code });
+  }
+  return { shaders, changed, added, removed, renamed };
+}
+
+/** Nom de fichier exporté d'un asset (ré-export pour les appelants). */
+export { customShaderAssetFileName };

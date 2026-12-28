@@ -22,6 +22,16 @@ export const GEMINI_MODELS = [
   "gemini-3.5-flash-lite",
 ] as const;
 
+/** Modèles Gemini sélectionnables (panneau IA du clone VS Code) :
+ *  miroir de la liste blanche serveur (server/ai-proxy.mjs). Sans choix,
+ *  la cascade par défaut ci-dessus s'applique (hélium direct). */
+export const GEMINI_SELECTABLE_MODELS = [
+  "gemini-4-hydrogen",
+  "gemini-4-helium",
+  "gemini-3.5-flash-lite",
+] as const;
+export type GeminiSelectableModel = (typeof GEMINI_SELECTABLE_MODELS)[number];
+
 /** Délai maximal avant le premier morceau de réponse streamée, par
  *  modèle Gemini (miroir de server/ai-proxy.mjs, qui l'applique) :
  *  passé 10 s sans le moindre morceau, le serveur coupe la connexion
@@ -332,6 +342,8 @@ export class AiProxyError extends Error {
 export async function streamGeminiProxy(opts: {
   url: string;
   messages: AiChatMessage[];
+  /** Modèle choisi (liste blanche serveur) ; absent = cascade par défaut. */
+  model?: GeminiSelectableModel;
   signal?: AbortSignal;
   fetchFn?: typeof fetch;
   onEvent: (event: GeminiProxyEvent) => void;
@@ -342,7 +354,10 @@ export async function streamGeminiProxy(opts: {
     res = await fetchFn(opts.url, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ messages: opts.messages }),
+      body: JSON.stringify({
+        messages: opts.messages,
+        ...(opts.model ? { model: opts.model } : {}),
+      }),
       signal: opts.signal,
     });
   } catch (err) {
