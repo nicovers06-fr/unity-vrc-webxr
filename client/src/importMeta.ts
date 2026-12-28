@@ -25,10 +25,18 @@
 // livraisons visibles de l'éditeur.
 
 /** Version visible de l'éditeur (Help / À propos, statut, Console). */
-export const APP_VERSION = "2026.12.28.6";
+export const APP_VERSION = "2026.12.28.7";
 
 /**
- * Version de l'importeur de projet zip. 49 = ADR-0050 (conversion
+ * Version de l'importeur de projet zip. 50 = ADR-0051 (invisibles
+ * et texture bois : MeshFilter sans renderer / None / slot
+ * matériau vide, alpha Image/Sprite/texte/CanvasGroup, mots-clés
+ * m_ShaderKeywords ancien format + file de rendu + _Alpha,
+ * _BaseColor avec _BaseMap, albédo ShaderGraph/noms élargis,
+ * texture albédo non résolue = placeholder orange nommé au lieu
+ * du blanc, nœud FBX caché Visibility 0 / glTF KHR_node_visibility
+ * inactif, texture FBX baseColor + matériau connecté à la
+ * géométrie) ; 49 = ADR-0050 (conversion
  * FBX/OBJ en miroir de l'axe coordonnée comme l'import Unity —
  * haut/avant préservés — au lieu du miroir Z qui tournait le modèle
  * de 180° sous sa racine d'instance, et ordre d'Euler FBX composé
@@ -50,7 +58,7 @@ export const APP_VERSION = "2026.12.28.6";
  * importés anciens via leurs meshes/matériaux importés (voir
  * sceneImportStatus).
  */
-export const IMPORTER_VERSION = 49;
+export const IMPORTER_VERSION = 50;
 
 export const APP_VERSION_LABEL = `Éditeur v${APP_VERSION} · importeur zip v${IMPORTER_VERSION}`;
 

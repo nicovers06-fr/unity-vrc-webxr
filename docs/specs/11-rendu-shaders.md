@@ -64,6 +64,13 @@ Doc utilisateur : `docs/utilisateur/shaders.md` (`/docs/shaders`).
   commentaire « Shader visé/custom », fileID built-in, ou GUID d'un
   `.shader` du zip (nom + code relus) ; opacité/émission/cutoff/
   tiling relus. Shader inconnu sans commentaire = Standard.
+  Invisibles et texture jamais blanc silencieux (ADR-0051) :
+  MeshFilter sans renderer/None, slot matériau vide nommé, alpha
+  Image/Sprite/texte/CanvasGroup, `m_ShaderKeywords` ancien
+  format + file de rendu + `_Alpha`, `_BaseColor` avec `_BaseMap`,
+  albédo ShaderGraph/noms élargis, texture albédo non résolue =
+  placeholder orange nommé (couleur franche conservée), nœud
+  modèle caché inactif, texture FBX `baseColor` rattachée.
 - Validations (`validateVRChat`) : Quest → un avertissement agrégé
   « Shaders non Quest » avec remplacement conseillé ; Skybox sur mesh
   signalé ; erreurs de structure ShaderLab par objet.
