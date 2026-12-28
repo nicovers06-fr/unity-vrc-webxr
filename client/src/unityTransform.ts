@@ -128,16 +128,21 @@ export function quatFromEulerDegUnity(rot: Vec3Tuple): QuatTuple {
 
 /**
  * Euler degrés -> quaternion pour un ordre d'axes explicite (FBX
- * RotationOrder, glTF…) : les axes sont appliqués dans l'ordre donné,
- * intrinsèquement, soit q = qPremier · qDeuxième · qTroisième.
- * Ex. ordre FBX XYZ (0) : qx · qy · qz.
+ * RotationOrder) : les axes sont appliqués dans l'ordre donné sur le
+ * vecteur, soit pour l'ordre XYZ la matrice R = Rz · Ry · Rx et le
+ * quaternion q = qz · qy · qx (composition inverse de la liste).
+ * C'est la convention FBX/Blender : le banc de la vallée alpine porte
+ * Lcl Rotation (-90, 126.45, 0) en ordre XYZ — Rx(-90) redresse la
+ * géométrie Z-haut, puis Ry(126.45) oriente le banc à plat. Composer
+ * dans l'ordre de la liste (qx · qy · qz) inclinait le banc dans le
+ * sol (ADR-0050).
  */
 export function quatFromEulerDegOrder(
   rot: Vec3Tuple,
   order: readonly (0 | 1 | 2)[],
 ): QuatTuple {
   let q: QuatTuple = [0, 0, 0, 1];
-  for (const axis of order) q = quatMultiply(q, axisQuat(axis, rot[axis]));
+  for (const axis of order) q = quatMultiply(axisQuat(axis, rot[axis]), q);
   return q;
 }
 

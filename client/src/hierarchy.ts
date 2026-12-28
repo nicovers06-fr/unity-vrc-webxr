@@ -220,6 +220,61 @@ export function siblingIndex(scene: SceneData, id: string): number {
   return siblingsOf(scene, obj.parentId).findIndex((o) => o.id === id);
 }
 
+/**
+ * Ancêtres d'un objet, de la racine au parent direct (ADR-0049 :
+ * sélection Scene -> Hierarchy, on déplie tous les parents pour rendre
+ * la ligne visible). Cycle ou parent absent = chaîne tronquée proprement,
+ * jamais de boucle infinie sur une scène importée/room incohérente.
+ */
+export function ancestorIds(scene: SceneData, id: string): string[] {
+  const byId = new Map(scene.objects.map((o) => [o.id, o]));
+  const chain: string[] = [];
+  const seen = new Set<string>([id]);
+  let current = byId.get(id);
+  while (current?.parentId && !seen.has(current.parentId)) {
+    const parent = byId.get(current.parentId);
+    if (!parent) break;
+    chain.unshift(parent.id);
+    seen.add(parent.id);
+    current = parent;
+  }
+  return chain;
+}
+
+/**
+ * Ensemble « déplié » augmenté des ancêtres à révéler. Même référence
+ * si tout est déjà déplié (aucun re-rendu, aucun saut) ; ne replie
+ * jamais rien d'autre.
+ */
+export function expandedWithAncestors(
+  expanded: ReadonlySet<string>, ancestors: readonly string[],
+): ReadonlySet<string> {
+  if (ancestors.every((a) => expanded.has(a))) return expanded;
+  const next = new Set(expanded);
+  for (const a of ancestors) next.add(a);
+  return next;
+}
+
+/**
+ * Delta de scrollTop à appliquer au conteneur Hierarchy pour amener la
+ * ligne sélectionnée dans la zone visible (ADR-0049). Ligne déjà
+ * entièrement visible (marge comprise) = 0, aucun saut. Au-dessus =
+ * alignée en haut (+ marge), en dessous = alignée en bas (− marge) ;
+ * ligne plus haute que la vue = alignée en haut. Coordonnées en px
+ * viewport (getBoundingClientRect ligne et conteneur).
+ */
+export function hierarchyScrollDelta(
+  rowTop: number, rowBottom: number,
+  viewTop: number, viewBottom: number,
+  margin = 4,
+): number {
+  if (rowTop >= viewTop + margin && rowBottom <= viewBottom - margin) return 0;
+  if (rowTop < viewTop + margin || rowBottom - rowTop >= viewBottom - viewTop) {
+    return rowTop - viewTop - margin;
+  }
+  return rowBottom - viewBottom + margin;
+}
+
 const isRootOnly = (o: GameObjectData): boolean =>
   o.kind === "spawn" || Boolean(sdkPrefabById(o.sdkPrefabId)?.rootOnly);
 

@@ -10,9 +10,10 @@
 // test-project-sync.ts, l'undo par les snapshots de scène (App.tsx).
 import { buildUnityExport, defaultScene, makeObject, type SceneData } from "./src/model";
 import {
-  createGroup, formatWorldPositionsDiagnostic, hierarchyDropTarget,
-  localTransformPreservingWorld, meshWorldBounds, moveInHierarchy,
-  siblingIndex, siblingsOf, worldMatrix, worldPosition,
+  ancestorIds, createGroup, expandedWithAncestors,
+  formatWorldPositionsDiagnostic, hierarchyDropTarget,
+  hierarchyScrollDelta, localTransformPreservingWorld, meshWorldBounds,
+  moveInHierarchy, siblingIndex, siblingsOf, worldMatrix, worldPosition,
 } from "./src/hierarchy";
 import { APP_VERSION, IMPORTER_VERSION } from "./src/importMeta";
 
@@ -240,6 +241,49 @@ check("export : groupe à la racine, A/C enfants du groupe",
     && benchLine.includes("mesh=« Banc »")
     && benchLine.includes("asset=mesh:abc:Banc"),
     benchLine);
+}
+
+// ---- ADR-0049 : sélection Scene -> Hierarchy (révélation) ----
+// Enfant profond de modèle/prefab : tous les parents dépliés, scroll
+// seulement si la ligne est hors zone visible, aucun saut sinon.
+{
+  const s: SceneData = { name: "Reveal", objects: [] };
+  const root = makeObject("empty", s); root.name = "Modèle importé";
+  const mid = makeObject("empty", s); mid.name = "Armature"; mid.parentId = root.id;
+  const leaf = makeObject("cube", s); leaf.name = "Banc"; leaf.parentId = mid.id;
+  const other = makeObject("empty", s); other.name = "Autre racine";
+  s.objects.push(root, mid, leaf, other);
+  check("ADR-0049 : ancêtres racine -> parent direct",
+    JSON.stringify(ancestorIds(s, leaf.id)) === JSON.stringify([root.id, mid.id]));
+  check("ADR-0049 : racine sans ancêtre, inconnu sans ancêtre",
+    ancestorIds(s, root.id).length === 0 && ancestorIds(s, "absent").length === 0);
+  // Cycle importé/room incohérent : tronqué, pas de boucle.
+  const cycA = makeObject("empty", s); cycA.name = "CycleA";
+  const cycB = makeObject("empty", s); cycB.name = "CycleB"; cycB.parentId = cycA.id;
+  cycA.parentId = cycB.id;
+  const cyc: SceneData = { name: "Cycle", objects: [cycA, cycB] };
+  check("ADR-0049 : cycle de parenté tronqué proprement",
+    ancestorIds(cyc, cycA.id).length === 1);
+  const collapsed = new Set<string>([other.id]);
+  const revealed = expandedWithAncestors(collapsed, ancestorIds(s, leaf.id));
+  check("ADR-0049 : déplie tous les parents, ne replie rien d'autre",
+    revealed.has(root.id) && revealed.has(mid.id) && revealed.has(other.id)
+    && !collapsed.has(root.id));
+  check("ADR-0049 : déjà déplié = même référence (aucun re-rendu)",
+    expandedWithAncestors(revealed, [root.id, mid.id]) === revealed);
+  // Scroll : vue 100..400, marge 4.
+  check("ADR-0049 : ligne déjà visible = delta 0 (aucun saut)",
+    hierarchyScrollDelta(150, 174, 100, 400) === 0
+    && hierarchyScrollDelta(104, 128, 100, 400) === 0
+    && hierarchyScrollDelta(372, 396, 100, 400) === 0);
+  check("ADR-0049 : ligne au-dessus alignée en haut + marge",
+    hierarchyScrollDelta(20, 44, 100, 400) === -84);
+  check("ADR-0049 : ligne en dessous alignée en bas − marge",
+    hierarchyScrollDelta(500, 524, 100, 400) === 128);
+  check("ADR-0049 : ligne partiellement masquée en bas scrollée du minimum",
+    hierarchyScrollDelta(390, 414, 100, 400) === 18);
+  check("ADR-0049 : ligne plus haute que la vue alignée en haut",
+    hierarchyScrollDelta(50, 500, 100, 400) === -54);
 }
 
 if (failed) {

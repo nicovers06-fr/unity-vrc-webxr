@@ -25,10 +25,17 @@
 // livraisons visibles de l'éditeur.
 
 /** Version visible de l'éditeur (Help / À propos, statut, Console). */
-export const APP_VERSION = "2026.12.28.5";
+export const APP_VERSION = "2026.12.28.6";
 
 /**
- * Version de l'importeur de projet zip. 48 = ADR-0048 (caches
+ * Version de l'importeur de projet zip. 49 = ADR-0050 (conversion
+ * FBX/OBJ en miroir de l'axe coordonnée comme l'import Unity —
+ * haut/avant préservés — au lieu du miroir Z qui tournait le modèle
+ * de 180° sous sa racine d'instance, et ordre d'Euler FBX composé
+ * dans le bon sens : bancs à plat au sol, pancartes/portails
+ * orientés, texte lisible à l'endroit, UIs Canvas alignées sur le
+ * modèle ; le modèle de la vallée est un FBX, pas un glTF) ; 48 =
+ * ADR-0048 (caches
  * géométrie/texture Three.js invalidés par révision d'asset : un
  * réimport dans la même session ne rend plus l'ancienne géométrie —
  * miroir précédent — sous les nouveaux transforms de nœuds, ce qui
@@ -43,7 +50,7 @@ export const APP_VERSION = "2026.12.28.5";
  * importés anciens via leurs meshes/matériaux importés (voir
  * sceneImportStatus).
  */
-export const IMPORTER_VERSION = 48;
+export const IMPORTER_VERSION = 49;
 
 export const APP_VERSION_LABEL = `Éditeur v${APP_VERSION} · importeur zip v${IMPORTER_VERSION}`;
 

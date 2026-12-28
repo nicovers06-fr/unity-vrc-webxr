@@ -5,7 +5,8 @@
 //   bun client/test-unity-transform.ts
 import {
   decomposeMat4Unity, eulerDegFromQuatUnity, localMatrixUnity,
-  multiplyMat4, quatFromEulerDegUnity, threeEulerDegToUnity,
+  mat4FromQuat, multiplyMat4, quatFromEulerDegOrder, quatFromEulerDegUnity,
+  threeEulerDegToUnity,
   threePosToUnity, threeQuatToUnity, threeYawRadToUnity, transformPoint,
   unityEulerDegToThree, unityGeometryToThree, unityPosToThree,
   unityQuatToThree, unityYawRadToThree,
@@ -154,6 +155,22 @@ for (const euler of [
   check("sommet (1,2,3) -> (1,2,-3), normale (0,0,1) -> (0,0,-1)",
     vecNear([g2.positions[0] ?? 0, g2.positions[1] ?? 0, g2.positions[2] ?? 0], [1, 2, -3], 1e-9)
     && (g2.normals?.[2] ?? 0) === -1);
+}
+
+// Ordre d'Euler FBX (ADR-0050) : XYZ applique X, puis Y, puis Z sur
+// le vecteur, soit R = Rz · Ry · Rx. Banc vallée : Lcl Rotation
+// (-90, 126.4509, 0) — Rx(-90) envoie la hauteur géométrie +Z vers
+// +Y (banc redressé), puis Ry oriente à plat. Composer dans l'ordre
+// de la liste (Rx · Ry) inclinait le banc dans le sol.
+{
+  const m = mat4FromQuat(quatFromEulerDegOrder([-90, 126.4509, 0], [0, 1, 2]));
+  const up = transformPoint(m, [0, 0, 1]);
+  check("Euler FBX XYZ (-90,126.4509,0) : hauteur +Z -> +Y (banc redressé, pas incliné)",
+    vecNear(up, [0, 1, 0], 1e-9), JSON.stringify(up));
+  const m2 = mat4FromQuat(quatFromEulerDegOrder([90, 0, 90], [0, 1, 2]));
+  check("Euler FBX XYZ (90,0,90) : +Y -> +Z (Rz·Rx, pas Rx·Rz)",
+    vecNear(transformPoint(m2, [0, 1, 0]), [0, 0, 1], 1e-9),
+    JSON.stringify(transformPoint(m2, [0, 1, 0])));
 }
 
 console.log(failed
