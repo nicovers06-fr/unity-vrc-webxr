@@ -54,8 +54,10 @@ production versionnée à jour ; ne pas en inventer).
 - Le standalone génère et sert `/sw.js` dynamiquement
   (`buildServiceWorker(distDir)`, no-cache, `Service-Worker-Allowed: /`) :
   version = hash template + HTML + manifest + noms d'assets, précache =
-  page, bundles hashés, icônes, manifest (jamais og-image/llms/manifeste
-  agent). Aucun `sw.js` dans `client/dist` : le build de l'espace
+  page, assets JS/CSS **référencés par index.html** (ADR-0045 : jamais
+  tout `dist/assets`, où les déploiements accumulent d'anciens bundles
+  hashés qui gonflaient/faisaient échouer l'installation du SW),
+  icônes, manifest (jamais og-image/llms/manifeste agent). Aucun `sw.js` dans `client/dist` : le build de l'espace
   hébergé n'y accepte qu'un seul bundle JS. Tout déploiement change les
   octets de `/sw.js` : détection de mise à jour par le navigateur.
 - Servi en `no-cache` par le standalone (comme le manifest) : aucun
@@ -67,16 +69,20 @@ production versionnée à jour ; ne pas en inventer).
   cache) : `/actions`, `/ai/`, `/relay`, `/health`, `/docs`,
   `/vscode` — rooms, projet solo, préférences/TURN, proxy IA et
   documentation vivante ne transitent pas par le cache.
-- Navigation : réseau d'abord, repli `index.html` précaché hors-ligne
+- Navigation : réseau d'abord **revalidé `no-cache`** (ADR-0045, jamais d'index périmé du cache HTTP), repli `index.html` précaché hors-ligne
   (le `?room=CODE` reste dans l'URL). Assets hashés : cache d'abord ;
   manifest/icônes à URL stable : stale-while-revalidate.
-- Mise à jour propre : le nouveau SW attend (`waiting`), l'éditeur
-  affiche un bandeau « Nouvelle version… » (Mettre à jour et
-  recharger / Plus tard) et l'entrée Help correspondante ; activation
-  sur message `SKIP_WAITING` puis rechargement sur
-  `controllerchange`. Vérification à l'ouverture, toutes les heures et
-  au retour de visibilité. Activation : purge des anciens caches,
-  `clients.claim()`.
+- Mise à jour propre et **forcée détectée** (ADR-0045) : le nouveau SW
+  attend (`waiting`), l'éditeur affiche un bandeau « Nouvelle
+  version, recharger » (purge de **tous** les caches de l'origine
+  avant activation/rechargement, sans toucher IndexedDB/localStorage)
+  / Plus tard, et l'entrée Help correspondante ; activation sur
+  message `SKIP_WAITING` puis rechargement sur `controllerchange`.
+  Vérification à l'ouverture, au retour de visibilité, au focus, au
+  retour en ligne, puis toutes les 5 minutes. Activation : purge des
+  anciens caches, `clients.claim()`. Version éditeur/importeur
+  visible (statut, Help/À propos, Console) ; `/health` expose
+  `frontBundle` (bundle servi + version SW).
 
 ## 4. Frame custom (`client/src/pwa.ts` + `App.tsx` + `theme.css`)
 

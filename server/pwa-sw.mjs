@@ -80,7 +80,9 @@ self.addEventListener("fetch", (event) => {
   // conservé par l'URL de navigation, seul le HTML vient du cache.
   if (request.mode === "navigate") {
     event.respondWith(
-      fetch(request).catch(async () => {
+      // no-cache : revalidation forcée du HTML, jamais un index périmé
+      // servi par le cache HTTP du navigateur (ADR-0045).
+      fetch(new Request(request, { cache: "no-cache" })).catch(async () => {
         const cache = await caches.open(CACHE_NAME);
         return (await cache.match("./index.html")) || (await cache.match("./"))
           || new Response("Éditeur indisponible hors-ligne : reconnecte-toi puis recharge.", {
@@ -119,9 +121,15 @@ export function buildServiceWorker(distDir) {
   const indexHtml = fs.readFileSync(indexPath, 'utf8');
   const manifestPath = path.join(distDir, 'manifest.webmanifest');
   const manifest = fs.existsSync(manifestPath) ? fs.readFileSync(manifestPath, 'utf8') : '';
-  const assetsDir = path.join(distDir, 'assets');
-  const assetNames = fs.existsSync(assetsDir) ? fs.readdirSync(assetsDir).sort() : [];
-  const precacheUrls = [
+  // Précache limité aux assets RÉFÉRENCÉS par index.html (ADR-0045) :
+  // en production, les déploiements successifs accumulent d'anciens
+  // bundles hashés dans dist/assets ; précacher tout le dossier
+  // gonflait l'installation du service worker (dizaines d'anciens
+  // bundles) et un seul 404 faisait échouer cache.addAll, donc la
+  // mise à jour entière — l'ancien bundle restait servi.
+  const referencedAssets = [...indexHtml.matchAll(/(?:src|href)="\.\/assets\/([^"]+\.(?:js|css))"/g)]
+    .map((match) => `./assets/${match[1]}`);
+  const precacheUrls = [...new Set([
     './',
     './index.html',
     './manifest.webmanifest',
@@ -132,10 +140,8 @@ export function buildServiceWorker(distDir) {
     './assets/icon-192.png',
     './assets/icon-512.png',
     './assets/logo.png',
-    ...assetNames
-      .filter((name) => /\.(js|css)$/.test(name))
-      .map((name) => `./assets/${name}`),
-  ];
+    ...referencedAssets,
+  ])];
   const version = crypto.createHash('sha256')
     .update(SW_TEMPLATE)
     .update(indexHtml)

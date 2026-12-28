@@ -233,6 +233,24 @@ check("doc /docs/pwa-installation : chevron + Masquer la barre de titre + dépan
   pwaDoc.includes("chevron ▾") && pwaDoc.includes("Masquer la barre de titre")
   && pwaDoc.includes("La frame n'est pas custom"));
 
+// ADR-0045 : mise à jour forcée détectée + purge des caches +
+// précache limité aux assets référencés (anciens bundles accumulés en
+// production ne doivent ni gonfler ni faire échouer l'installation).
+const pwaTs = read("client/src/pwa.ts");
+check("applyUpdate purge tous les caches avant rechargement",
+  pwaTs.includes("window.caches.keys()") && pwaTs.includes("window.caches.delete(key)"));
+check("vérification de mise à jour fréquente (5 min, focus, online, visible)",
+  pwaTs.includes("5 * 60_000") && pwaTs.includes('window.addEventListener("focus", checkNow)')
+  && pwaTs.includes('window.addEventListener("online", checkNow)'));
+check("précache = assets référencés par index.html, pas tout dist/assets",
+  sw.includes("referencedAssets") && !sw.includes("readdirSync(assetsDir)"));
+check("navigation revalidée no-cache (jamais index périmé)",
+  sw.includes('cache: "no-cache"'));
+check("bandeau nouvelle version + purge annoncée",
+  app.includes("Nouvelle version, recharger") && app.includes("purgera les caches"));
+check("/health expose le bundle front réellement servi",
+  standalone.includes("frontBundle") && standalone.includes("swVersion"));
+
 if (failed) {
   console.error("[test-pwa] ÉCHECS ci-dessus.");
   process.exit(1);

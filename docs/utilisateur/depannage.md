@@ -109,7 +109,10 @@ C'est la protection prévue : suppression, nouveau projet, export, room, micro, 
 `client/dist` est absent. Une seule fois, à la racine : `bun install` puis `bun run build:client`, puis relance `node server/standalone.mjs`.
 
 **Le déploiement ne prend pas la nouvelle version.**
-Après un déploiement par fichiers, le processus Node doit redémarrer pour charger le nouveau code (front, documentation et serveur). Redémarre le site dans ton hébergeur, puis vérifie `GET /health` et `GET /docs`.
+Après un déploiement par fichiers, le processus Node doit redémarrer pour charger le nouveau code (front, documentation et serveur). Redémarre le site dans ton hébergeur, puis vérifie `GET /health` (le champ `frontBundle` donne le bundle front et la version du service worker réellement servis) et `GET /docs`.
+
+**« Ça a rien changé » après un correctif d'import.**
+Deux causes fréquentes, toutes les deux signalées dans l'éditeur : 1) ton projet déjà importé se rouvre tel quel — les correctifs d'import ne s'appliquent qu'en **réimportant le zip** (bandeau « L'import a été amélioré », réimport en un clic si ton zip source est conservé dans ce navigateur) ; 2) ton navigateur sert encore l'ancien bundle — le bandeau **« Nouvelle version, recharger »** purge les caches et recharge. Vérifie la version affichée dans la barre de statut ou **Help > À propos** (éditeur + importeur).
 
 **`/docs` répond 404 sur mon instance.**
 La documentation utilisateur (`docs/utilisateur/`) n'est pas présente à côté du serveur, ou l'instance tourne une ancienne version. Déploie un bundle à jour : il inclut la documentation, et `/health` indique `docs: true` quand elle est servie.
