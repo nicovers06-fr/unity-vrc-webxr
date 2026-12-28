@@ -35,7 +35,8 @@ compteurs).
 | --- | --- |
 | `client/src/App.tsx` | Éditeur React complet + registre des 71 outils WebMCP (mêmes fonctions que l'UI) |
 | `client/src/model.ts` | Modèle de scène, catalogues (42 prêts à poser, 42 composants, 9 prefabs SDK), validations/budgets VRChat, export `.unity` YAML |
-| `client/src/Editor3D.ts` | Rendu Three.js, gizmos, WebXR, avatars |
+| `client/src/Editor3D.ts` | Rendu Three.js (boucle rAF unique, resize coalescé dans la frame : `viewportResize.ts`, anti-clignotement), gizmos, WebXR, avatars, aperçu matériau par famille de shader |
+| `client/src/shaders.ts`, `viewportResize.ts` | Catalogue des 31 shaders Unity/VRChat (source unique Inspector/aperçu/export/import/validations/WebMCP) + gate de resize anti-clignotement |
 | `client/src/udon.ts`, `udonAssist.ts`, `highlight.ts`, `ScriptEditor.tsx` | Sous-ensemble TS → UdonSharp, aide à l'écriture, coloration syntaxique |
 | `client/src/playSim.ts` | Simulation Play des scripts + interaction paramétrable par objet |
 | `client/src/projectZip.ts` | Import/export zip projet Unity (round-trip exact de notre export) |
@@ -69,7 +70,7 @@ node server/standalone.mjs       # front + back + relais + docs, un port (voir .
 node server/websocket-relay/test.mjs
 node server/test-standalone.mjs  # bout en bout standalone (faux upstream IA inclus)
 node server/test-ai-proxy.mjs
-bun client/test-catalog.ts       # + les autres client/test-*.ts (un par domaine)
+bun client/test-catalog.ts       # + les autres client/test-*.ts (un par domaine, dont test-shaders.ts et test-viewport-resize.ts)
 node scripts/agent-sync.mjs      # régénère miroirs skills + shims orchestrateurs
 node scripts/agent-verify.mjs    # cohérence agentification (miroirs, liens, secrets, compteurs, MCP)
 node scripts/agent-setup.mjs     # vérifie l'environnement + instructions par orchestrateur
@@ -141,6 +142,18 @@ ci-dessus font foi.
 14. **PWA/frame custom** (ADR-0026/0027/0028) : installation et service worker sur le standalone uniquement (espace Muse = message clair vers la production), cache d'interface seulement (jamais `/actions`, `/ai/`, `/relay`, `/health`, `/docs`, `/vscode`), mise à jour proposée jamais imposée, frame custom = **barre de titre maison séparée au-dessus de la barre de menus** (logo dans la barre de titre uniquement, pas dans la barre de menus où File/Edit/… commencent directement ; titre de l'app, projet/room, drag/no-drag, place réservée aux boutons système, **aucun faux — □ ✕ maison**), affichée **uniquement quand la frame système est cachée** (`windowControlsOverlay.visible=true` ; « Tant qu'on ne cache pas la frame, n'affiche pas la custom topbar ») — PWA installée sans overlay = pas de custom topbar, bandeau chevron ▾ « Masquer la barre de titre » pour guider l'activation ; absente en onglet (aperçu Help explicite), téléphone spectateur inchangé.
 15. **Jamais de cartes imbriquées** dans l'UI ; paddings de blocs égaux ;
     asymétrie bienvenue quand elle sert la lisibilité Unity.
+16. **Rendu sans clignotement + shaders** (ADR-0029, spec 11) : boucle
+    unique `setAnimationLoop` (rAF fenêtre / XR), resize **jamais**
+    appliqué hors frame — coalescé/dédupliqué par
+    `viewportResize.ts` et appliqué dans `tick()` juste avant le rendu
+    (un `setSize` entre frames efface le buffer présenté = flash).
+    Shaders : catalogue source unique `shaders.ts` (31 Unity/VRChat,
+    dont VRChat/Mobile Quest + custom ShaderLab) lu par Inspector,
+    aperçu Scene approché, export `.mat`, import zip, validations
+    Quest et WebMCP (`set_material`/`list_materials`, compteur 71
+    inchangé) ; export honnête : fileID built-in vérifié ou vrai
+    `.shader` custom, sinon commentaire « Shader visé » — jamais de
+    GUID de shader inventé.
 
 ## Workflow de changement
 

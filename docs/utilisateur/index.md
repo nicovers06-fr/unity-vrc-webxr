@@ -14,17 +14,18 @@ Tu peux éditer **seul**, ou **à plusieurs** dans une room protégée par un co
 2. [L'interface façon Unity](interface.md) — les panneaux, les menus, la barre d'outils, Play / Pause / Step.
 3. [Créer et gérer un projet](projet.md) — nouveau projet, sauvegarde, import et export JSON, prefabs.
 4. [Objets et composants VRChat](objets-composants.md) — primitives, lumières, spawn, miroir, pickups, stations… et leurs réglages dans l'Inspector.
-5. [Scripts TypeScript et Udon#](scripts.md) — écrire la logique de ta map, l'attacher aux objets, corriger les erreurs.
+5. [Matériaux et shaders Unity / VRChat](shaders.md) — catalogue Unity + VRChat/Mobile Quest, propriétés par shader, shader custom ShaderLab, export/import.
+7. [Scripts TypeScript et Udon#](scripts.md) — écrire la logique de ta map, l'attacher aux objets, corriger les erreurs.
 6. [Multi-joueurs : rooms et vocal](multi-joueurs.md) — inviter des amis avec un code, parler en vocal, régler le relais et le TURN.
-7. [VR sur Quest](vr-quest.md) — entrer en VR et utiliser les deux manettes.
-8. [Exporter vers VRChat](export-vrchat.md) — validations, budgets, zip Unity, import dans Unity, Build & Test, Build & Publish.
-9. [Piloter l'éditeur avec WebMCP](webmcp.md) — les 71 outils qu'un agent peut appeler à ta place.
-10. [Agents et orchestrateurs](agents.md) — Claude Code, Codex, OpenClaw et les autres : skills, spécialistes, MCP local.
-11. [L'agent IA intégré](ia.md) — menu IA, IA locale de Chrome en priorité, repli Gemini via le serveur.
-12. [Raccourcis clavier et souris](raccourcis.md) — la liste complète, y compris sans molette ni clic milieu.
-13. [Installer l'application (PWA)](pwa-installation.md) — fenêtre propre, frame custom sur Chrome/Edge bureau, hors-ligne de l'interface, mises à jour proposées.
-14. [Auto-hébergement](auto-hebergement.md) — lancer ta propre instance (front + back, un seul port, PostgreSQL).
-15. [Dépannage](depannage.md) — les erreurs réelles et comment les résoudre.
+8. [VR sur Quest](vr-quest.md) — entrer en VR et utiliser les deux manettes.
+9. [Exporter vers VRChat](export-vrchat.md) — validations, budgets, zip Unity, import dans Unity, Build & Test, Build & Publish.
+10. [Piloter l'éditeur avec WebMCP](webmcp.md) — les 71 outils qu'un agent peut appeler à ta place.
+11. [Agents et orchestrateurs](agents.md) — Claude Code, Codex, OpenClaw et les autres : skills, spécialistes, MCP local.
+12. [L'agent IA intégré](ia.md) — menu IA, IA locale de Chrome en priorité, repli Gemini via le serveur.
+13. [Raccourcis clavier et souris](raccourcis.md) — la liste complète, y compris sans molette ni clic milieu.
+14. [Installer l'application (PWA)](pwa-installation.md) — fenêtre propre, frame custom sur Chrome/Edge bureau, hors-ligne de l'interface, mises à jour proposées.
+15. [Auto-hébergement](auto-hebergement.md) — lancer ta propre instance (front + back, un seul port, PostgreSQL).
+16. [Dépannage](depannage.md) — les erreurs réelles et comment les résoudre.
 
 ## Ce que l'éditeur sait faire, en résumé
 
@@ -39,7 +40,8 @@ Tu peux éditer **seul**, ou **à plusieurs** dans une room protégée par un co
 - **Agentifié tous orchestrateurs** : Claude Code, Codex, OpenClaw, Copilot, Cursor, Gemini… partagent la même source (`AGENTS.md` + skills + spécialistes), avec un serveur MCP local zéro secret pour lire et vérifier le projet.
 - **Agent IA intégré** (menu IA, activable/désactivable, état local) : IA locale de Chrome (LanguageModel) en priorité, repli Gemini en streaming via le serveur, actions sur l'éditeur avec confirmation pour les actions sensibles.
 - **Application installable (PWA)** : depuis la production, fenêtre propre avec frame custom (barre de titre maison au-dessus des menus, affichée uniquement quand la frame système est cachée via le chevron ▾ > « Masquer la barre de titre » sur Chrome/Edge bureau — tant qu'on ne cache pas la frame, pas de custom topbar, bandeau d'aide à la place — boutons système conservés), démarrage hors-ligne de l'interface, ouverture des .zip/.unity/.json depuis l'OS, mise à jour proposée par bandeau — voir [Installer l'application (PWA)](pwa-installation.md).
-- **Export Unity** : zip avec scène `.unity` en YAML texte, fichiers `.meta`, matériaux, scripts et un README d'import pas à pas.
+- **Shaders Unity / VRChat** : 31 shaders au catalogue (Standard, Unlit, VRChat/Mobile Quest, Skybox, Particules, UI/Sprites, custom ShaderLab exporté en `.shader`), propriétés par shader dans l'Inspector, validation Quest des shaders non mobiles — voir [Matériaux et shaders](shaders.md).
+- **Export Unity** : zip avec scène `.unity` en YAML texte, fichiers `.meta`, matériaux et shaders, scripts et un README d'import pas à pas.
 
 ## Limites honnêtes, dès le départ
 

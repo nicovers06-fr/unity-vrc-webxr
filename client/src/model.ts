@@ -11,6 +11,11 @@ export const VRC_SDK_WORLDS_VERSION = "3.10.7";
 export const UNITY_REFERENCE_LABEL = `Unity ${UNITY_REFERENCE_VERSION} · VRChat SDK Worlds ${VRC_SDK_WORLDS_VERSION}`;
 
 import { compileScript, TS_TEMPLATE, type ScriptAsset } from "./udon";
+import {
+  BUILTIN_SHADER_GUID, customShaderFileName, defaultMaterial, normalizeMaterial,
+  shaderSpec, validateCustomShader, type MaterialSettings,
+} from "./shaders";
+export type { MaterialSettings } from "./shaders";
 export type { ScriptAsset, ScriptLanguage } from "./udon";
 
 export type Kind =
@@ -634,6 +639,8 @@ export interface GameObjectData {
   color: string;
   roughness: number;
   metalness: number;
+  // Shader Unity/VRChat du matériau + ses propriétés (shaders.ts).
+  material: MaterialSettings;
   collider: "none" | "box" | "sphere" | "capsule";
   isTrigger: boolean;
   rigidbody: { enabled: boolean; mass: number; gravity: boolean; kinematic: boolean };
@@ -881,6 +888,7 @@ export function makeObject(kind: Kind, scene: SceneData, parentId: string | null
     scale: d.scale ?? [1, 1, 1],
     color: d.color ?? "#c8ccd4",
     roughness: d.roughness ?? 0.6, metalness: d.metalness ?? 0,
+    material: d.material ?? defaultMaterial(kind),
     collider: d.collider ?? (isMeshKind(kind) ? "box" : "none"),
     isTrigger: d.isTrigger ?? false,
     rigidbody: d.rigidbody ?? { enabled: false, mass: 1, gravity: true, kinematic: false },
@@ -1257,7 +1265,15 @@ const quat = (rot: Vec3): [number, number, number, number] => {
 export interface ExportFile { path: string; content: string }
 
 export function materialName(o: GameObjectData): string {
-  return `Mat_${o.color.replace("#", "")}_r${Math.round(o.roughness * 100)}_m${Math.round(o.metalness * 100)}`;
+  const m = normalizeMaterial(o.material, o.kind);
+  let name = `Mat_${o.color.replace("#", "")}_r${Math.round(o.roughness * 100)}_m${Math.round(o.metalness * 100)}`;
+  if (m.shaderId !== "standard") name += `_${m.shaderId.replace(/[^a-z0-9]+/gi, "-")}`;
+  if (m.opacity < 1) name += `_a${Math.round(m.opacity * 100)}`;
+  if (m.emissionIntensity > 0) name += `_e${m.emissionColor.replace("#", "")}x${Math.round(m.emissionIntensity * 10)}`;
+  if (shaderSpec(m.shaderId).preview === "cutout") name += `_cut${Math.round(m.cutoff * 100)}`;
+  if (m.tilingX !== 1 || m.tilingY !== 1) name += `_t${m.tilingX}x${m.tilingY}`;
+  if (m.shaderId === "custom") name += `_${guidFrom(`shader:${m.customShaderName}:${m.customShaderCode}`).slice(0, 8)}`;
+  return name;
 }
 
 export interface UnityExportOptions {
@@ -1603,8 +1619,55 @@ ${docs.join("\n")}
 
   const mats = new Map<string, GameObjectData>();
   for (const o of scene.objects) if (isMeshKind(o.kind)) mats.set(materialName(o), o);
+  // Shaders custom ShaderLab : vrais fichiers Assets/Shaders/*.shader
+  // (+ .meta), référencés par GUID depuis les .mat qui les utilisent.
+  const customShaders = new Map<string, MaterialSettings>();
+  for (const o of mats.values()) {
+    const m = normalizeMaterial(o.material, o.kind);
+    if (m.shaderId === "custom") customShaders.set(customShaderFileName(m), m);
+  }
+  for (const [fileName, m] of customShaders) {
+    files.push({ path: `Assets/Shaders/${fileName}`, content: m.customShaderCode.endsWith("\n") ? m.customShaderCode : `${m.customShaderCode}\n` });
+    files.push({
+      path: `Assets/Shaders/${fileName}.meta`,
+      content: `fileFormatVersion: 2\nguid: ${guidFrom(`shader:${m.customShaderName}`)}\nShaderImporter:\n  externalObjects: {}\n  defaultTextures: []\n  nonModifiableTextures: []\n  userData: \n  assetBundleName: \n  assetBundleVariant: \n`,
+    });
+  }
   for (const [name, o] of mats) {
     const [r, g, b] = hexToRgb(o.color);
+    const m = normalizeMaterial(o.material, o.kind);
+    const spec = shaderSpec(m.shaderId);
+    const [er, eg, eb] = hexToRgb(m.emissionColor);
+    // Référence shader : fileID built-in vérifié, GUID du .shader custom,
+    // sinon placeholder documenté (Standard en attendant + marche à
+    // suivre) — jamais de GUID inventé. Voir shaders.ts.
+    let shaderRef: string;
+    let shaderComment = "";
+    if (m.shaderId === "custom") {
+      shaderRef = `{fileID: 4800000, guid: ${guidFrom(`shader:${m.customShaderName}`)}, type: 3}`;
+      shaderComment = `  # Shader custom : ${m.customShaderName} (Assets/Shaders/${customShaderFileName(m)}, inclus dans ce zip).\n`;
+    } else if (spec.builtinFileId !== undefined) {
+      shaderRef = `{fileID: ${spec.builtinFileId}, guid: ${BUILTIN_SHADER_GUID}, type: 0}`;
+      shaderComment = `  # Shader visé : ${spec.name} (built-in Unity, fileID ${spec.builtinFileId}).\n`;
+    } else {
+      shaderRef = `{fileID: 46, guid: ${BUILTIN_SHADER_GUID}, type: 0}`;
+      shaderComment = `  # Shader visé : ${spec.name}\n`
+        + `  # À brancher dans Unity : sélectionne ce matériau, menu Shader > ${spec.name.split("/").join(" > ")}.\n`
+        + (spec.platform === "quest"
+          ? `  # (Shader VRChat/Mobile du SDK Worlds : son GUID dépend du package installé, il n'est donc pas inventé ici. Les propriétés ci-dessous sont déjà reportées.)\n`
+          : `  # (Le GUID/fileID exact de ce shader n'est pas documenté de façon fiable hors Unity : la référence ci-dessous pointe sur Standard en attendant, propriétés déjà reportées.)\n`);
+    }
+    const floats: string[] = [];
+    if (spec.props.includes("smoothness") || m.shaderId === "standard") floats.push(`    - _Glossiness: ${f(1 - o.roughness)}`);
+    if (spec.props.includes("metallic") || m.shaderId === "standard") floats.push(`    - _Metallic: ${f(o.metalness)}`);
+    if (spec.props.includes("cutoff")) floats.push(`    - _Cutoff: ${f(m.cutoff)}`);
+    const colors = [`    - _Color: {r: ${f(r)}, g: ${f(g)}, b: ${f(b)}, a: ${f(m.opacity)}}`];
+    if (spec.props.includes("emission") || m.emissionIntensity > 0) {
+      colors.push(`    - _EmissionColor: {r: ${f(er * m.emissionIntensity)}, g: ${f(eg * m.emissionIntensity)}, b: ${f(eb * m.emissionIntensity)}, a: 1}`);
+    }
+    const texEnvs = spec.props.includes("tiling") && (m.tilingX !== 1 || m.tilingY !== 1)
+      ? `    m_TexEnvs:\n    - _MainTex:\n        m_Texture: {fileID: 0}\n        m_Scale: {x: ${f(m.tilingX)}, y: ${f(m.tilingY)}}\n        m_Offset: {x: 0, y: 0}`
+      : "    m_TexEnvs: []";
     files.push({
       path: `Assets/Materials/${name}.mat`,
       content: `%YAML 1.1
@@ -1617,7 +1680,7 @@ Material:
   m_PrefabInstance: {fileID: 0}
   m_PrefabAsset: {fileID: 0}
   m_Name: ${name}
-  m_Shader: {fileID: 46, guid: 0000000000000000f000000000000000, type: 0}
+${shaderComment}  m_Shader: ${shaderRef}
   m_Parent: {fileID: 0}
   m_ModifiedSerializedProperties: 0
   m_ValidKeywords: []
@@ -1630,13 +1693,11 @@ Material:
   disabledShaderPasses: []
   m_SavedProperties:
     serializedVersion: 3
-    m_TexEnvs: []
+${texEnvs}
     m_Ints: []
-    m_Floats:
-    - _Glossiness: ${f(1 - o.roughness)}
-    - _Metallic: ${f(o.metalness)}
+${floats.length ? `    m_Floats:\n${floats.join("\n")}` : "    m_Floats: []"}
     m_Colors:
-    - _Color: {r: ${f(r)}, g: ${f(g)}, b: ${f(b)}, a: 1}
+${colors.join("\n")}
 `,
     });
     files.push({
@@ -1735,7 +1796,7 @@ Creator Companion — pas Unity 6). Le fichier
     : descriptorObject
       ? `Sélectionne l'objet **${descriptorObject.name}** : remplace son placeholder par le vrai **VRC Scene Descriptor** du SDK Worlds — ou, mieux, glisse le prefab officiel **VRCWorld** (\`Packages/com.vrchat.worlds/Samples/UdonExampleScene/Prefabs/VRCWorld.prefab\`) qui le porte déjà avec le spawn. Vérifie **Spawns**, **Capacity** et **Respawn Height**.`
       : "Ajoute le prefab officiel **VRCWorld** depuis `Packages/com.vrchat.worlds/Samples/UdonExampleScene/Prefabs/VRCWorld.prefab` : il porte le **VRC Scene Descriptor** et définit le spawn. Place-le là où les joueurs doivent apparaître, puis vérifie **Spawns**, **Capacity** et **Respawn Height**."}
-5. Vérifie les matériaux : chaque primitive utilise un matériau Standard généré dans \`Assets/Materials\` (couleur, metallic, smoothness = 1 - roughness). Remplace-les par tes propres matériaux/textures si besoin.
+5. Vérifie les matériaux et leurs shaders dans \`Assets/Materials\` : chaque matériau porte le shader choisi dans l'éditeur (Inspector > Mesh Renderer > Shader) avec couleur/opacité, metallic, smoothness = 1 - roughness, émission, cutoff et tiling reportés. Standard, Standard (Specular setup) et Unlit/Color sont référencés directement (fileID built-in Unity) ; les shaders custom partent en vrais fichiers \`Assets/Shaders/*.shader\` (copie aussi ce dossier dans ton projet). Pour les autres shaders — dont les **VRChat/Mobile/*** du SDK, dont le GUID dépend du package installé — le \`.mat\` contient un commentaire « Shader visé : … » : sélectionne le matériau dans Unity puis menu **Shader** > le nom indiqué, les propriétés sont déjà en place.
 6. Menu **VRChat SDK > Show Control Panel** : connecte ton compte, onglet Builder, **Build & Test** pour tester en local, puis **Build & Publish** pour publier (compte VRChat avec Trust Rank suffisant requis).
 
 ## Scripts (TypeScript → Udon# et Udon# direct)
@@ -1804,6 +1865,7 @@ export function parseSceneJson(text: string): SceneData {
       // Rétrocompatibilité : les anciens projets/rooms sans les nouveaux
       // champs de composants reçoivent leurs défauts.
       vrc: normalizeVrc(o.vrc),
+      material: normalizeMaterial(o.material, kind),
       interaction: normalizeInteraction(o.interaction),
       id: typeof o.id === "string" && o.id ? o.id : newId(),
     };
@@ -1826,9 +1888,13 @@ export function parseSceneJson(text: string): SceneData {
 const MESH_KIND: Record<number, Kind> = { 10202: "cube", 10207: "sphere", 10208: "capsule", 10206: "cylinder", 10209: "plane", 10210: "quad" };
 
 export interface UnityYamlImportOptions {
-  // Matériaux du projet par GUID (.mat + .meta) : couleur/roughness/metalness
-  // appliqués via le MeshRenderer qui les référence.
-  materialsByGuid?: Map<string, { color: string; roughness: number; metalness: number }>;
+  // Matériaux du projet par GUID (.mat + .meta) : couleur/roughness/
+  // metalness + shader reconnu (commentaire « Shader visé », fileID
+  // built-in, GUID d'un .shader du zip) appliqués via le MeshRenderer.
+  materialsByGuid?: Map<string, {
+    color: string; roughness: number; metalness: number;
+    material?: Partial<MaterialSettings>;
+  }>;
   // Scripts du projet par GUID de leur .meta : un MonoBehaviour qui
   // référence ce GUID devient le script attaché de l'objet (UdonBehaviour).
   scriptIdByGuid?: Map<string, string>;
@@ -2020,6 +2086,7 @@ export function parseUnityYaml(
       o.color = material.color;
       o.roughness = material.roughness;
       o.metalness = material.metalness;
+      if (material.material) o.material = normalizeMaterial({ ...o.material, ...material.material }, kind);
     }
     // Composants Unity natifs reconnus (Canvas, Animator…).
     let vrc = normalizeVrc(o.vrc);
@@ -2285,6 +2352,32 @@ export function validateVRChat(scene: SceneData, platform: "pc" | "quest"): VrcI
   if (b.realtimeLights > lightLimit) issues.push({ level: "warning", message: `${b.realtimeLights} lumières temps réel (Point/Spot) : budget ${platform === "quest" ? "Quest" : "PC"} conseillé ≤ ${lightLimit}, préfère le baked.` });
   if (platform === "quest" && b.triangles > 250_000) issues.push({ level: "warning", message: `${b.triangles.toLocaleString("fr-FR")} triangles estimés : au-delà du budget Quest (~250k), rang ${b.rankQuest}.` });
   if (platform === "quest" && b.materials > 30) issues.push({ level: "warning", message: `${b.materials} matériaux : budget Quest conseillé ≤ 30 (draw calls).` });
+  // Shaders : sur Quest, seuls les VRChat/Mobile sont autorisés (avatars)
+  // / recommandés (mondes) ; le reste est signalé en une fois, avec le
+  // remplacement conseillé, sans spammer un warning par objet.
+  const shaderOf = (o: GameObjectData) => shaderSpec(normalizeMaterial(o.material, o.kind).shaderId);
+  if (platform === "quest") {
+    const pcShaders = new Map<string, number>();
+    for (const o of active.filter((x) => isMeshKind(x.kind))) {
+      const spec = shaderOf(o);
+      if (spec.platform !== "quest") pcShaders.set(spec.name, (pcShaders.get(spec.name) ?? 0) + 1);
+    }
+    if (pcShaders.size) {
+      const list = [...pcShaders.entries()].map(([name, n]) => `${name} ×${n}`).join(", ");
+      issues.push({ level: "warning", message: `Shaders non Quest : ${list}. Sur Quest/Android, VRChat n'autorise que les shaders VRChat/Mobile (Standard Lite remplace Standard, Toon Lit remplace Unlit/Color) : change-les dans l'Inspector > Mesh Renderer > Shader, ou garde ce build pour PC.` });
+    }
+  }
+  for (const o of active.filter((x) => isMeshKind(x.kind))) {
+    const m = normalizeMaterial(o.material, o.kind);
+    if (m.shaderId === "custom") {
+      for (const issue of validateCustomShader(m)) {
+        issues.push({ level: "warning", message: `${o.name} (shader custom ${m.customShaderName}) : ${issue}` });
+      }
+    }
+    if (shaderSpec(m.shaderId).group === "Skybox") {
+      issues.push({ level: "warning", message: `${o.name} : shader Skybox sur un mesh ordinaire — un skybox se règle dans Window > Rendering > Lighting > Skybox Material, pas sur un objet de la scène.` });
+    }
+  }
   if (b.audioSources > 16) issues.push({ level: "warning", message: `${b.audioSources} sources audio : VRChat recommande de limiter les Audio Sources simultanées.` });
   for (const o of active) {
     const noColliderOk: Kind[] = ["mirror", "video", "bigVideoScreen", "textPanel", "billboardSign", "imageFrame", "urlInputPanel", "placementZoneBox", "ceiling", ...UI_ELEMENT_KINDS, "uiCanvas", "uiPanel"];

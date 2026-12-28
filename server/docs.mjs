@@ -25,6 +25,7 @@ export const DOC_PAGES = [
   'interface',
   'projet',
   'objets-composants',
+  'shaders',
   'scripts',
   'multi-joueurs',
   'vr-quest',

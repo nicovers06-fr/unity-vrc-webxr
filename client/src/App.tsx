@@ -64,6 +64,10 @@ import {
   importProjectZip, ProjectZipError, type ImportedProject,
 } from "./projectZip";
 import { readAiEnabled, writeAiEnabled } from "./aiAgent";
+import {
+  CUSTOM_SHADER_TEMPLATE, SHADER_CATALOG, SHADER_IDS, normalizeMaterial, shaderSpec,
+  validateCustomShader, type MaterialSettings, type ShaderGroup,
+} from "./shaders";
 import { PHONE_SPECTATOR_MESSAGE, phoneWebMcpBlocked, usePhoneMode } from "./phoneMode";
 import { buildCurrentRoomLink, parseRoomLink, withRoomParam } from "./roomLink";
 import {
@@ -2770,6 +2774,7 @@ export function App() {
     const summary = (o: GameObjectData) => ({
       id: o.id, name: o.name, kind: o.kind, kindLabel: kindLabel(o.kind),
       parentId: o.parentId, active: o.active, pos: o.pos, rot: o.rot, scale: o.scale,
+      shader: isMeshKind(o.kind) ? shaderSpec(normalizeMaterial(o.material, o.kind).shaderId).name : null,
       childIds: A().scene.objects.filter((x) => x.parentId === o.id).map((x) => x.id),
       components: VRC_COMPONENT_CATALOG
         .filter((c) => isVrcComponentEnabled(o.vrc, c.key))
@@ -2836,6 +2841,13 @@ export function App() {
         dockLayout: { ...a.dock, scope: "local-browser" },
         ai: { enabled: a.aiEnabled, panelOpen: a.aiPanelOpen, panelForeground: a.aiForeground, tabDocked: Object.values(a.dock.zones).flat().includes("ai"), scope: "local-browser" },
         platform: a.platform, blueprintId: a.blueprintId,
+        // Boucle de rendu unique requestAnimationFrame (setAnimationLoop) :
+        // compteur de frames + resize réellement appliqués (coalescés
+        // dans la frame, anti-clignotement de la vue principale).
+        renderLoop: {
+          frameCount: a.editor()?.frameCount ?? 0,
+          resizeAppliedCount: a.editor()?.resizeAppliedCount ?? 0,
+        },
         isOwner: a.isOwner, standalone: a.standalone,
         undoDepth: a.undoDepth, redoDepth: a.redoDepth,
         prefabCount: a.prefabs.length,
@@ -2934,19 +2946,36 @@ export function App() {
       },
       {
         name: "list_materials",
-        description: "Matériaux utilisés dans la scène (Assets/Materials) : nom du .mat, couleur, roughness, metalness et objets qui l'utilisent.",
+        description: "Matériaux utilisés dans la scène (Assets/Materials) : nom du .mat, shader Unity/VRChat (nom exact, groupe, Quest ou PC), couleur, opacité, roughness, metalness, émission et objets qui l'utilisent. Renvoie aussi le catalogue complet des shaders disponibles (id à passer à set_material, nom Unity, groupe, plateforme, propriétés éditables) : Unity Built-in (Standard, Unlit…), VRChat/Mobile Quest (Standard Lite, Toon Lit…), Skybox, Particules, UI/Sprites et custom ShaderLab.",
         inputSchema: schema({}),
         annotations: { readOnly: true },
         execute: () => {
-          const map = new Map<string, { name: string; color: string; roughness: number; metalness: number; usedBy: string[] }>();
+          const map = new Map<string, {
+            name: string; shaderId: string; shader: string; shaderGroup: string; platform: string;
+            color: string; opacity: number; roughness: number; metalness: number;
+            emissionColor: string; emissionIntensity: number; usedBy: string[];
+          }>();
           for (const o of A().scene.objects) {
             if (!isMeshKind(o.kind)) continue;
             const name = materialName(o);
-            const entry = map.get(name) ?? { name: `${name}.mat`, color: o.color, roughness: o.roughness, metalness: o.metalness, usedBy: [] };
+            const m = normalizeMaterial(o.material, o.kind);
+            const spec = shaderSpec(m.shaderId);
+            const entry = map.get(name) ?? {
+              name: `${name}.mat`, shaderId: m.shaderId, shader: spec.name,
+              shaderGroup: spec.group, platform: spec.platform,
+              color: o.color, opacity: m.opacity, roughness: o.roughness, metalness: o.metalness,
+              emissionColor: m.emissionColor, emissionIntensity: m.emissionIntensity, usedBy: [],
+            };
             entry.usedBy.push(o.name);
             map.set(name, entry);
           }
-          return toolOk({ materials: [...map.values()] });
+          return toolOk({
+            materials: [...map.values()],
+            shaderCatalog: SHADER_CATALOG.map((sh) => ({
+              id: sh.id, name: sh.name, group: sh.group, platform: sh.platform,
+              props: sh.props, description: sh.description,
+            })),
+          });
         },
       },
       {
@@ -3230,33 +3259,85 @@ export function App() {
       // ---------- Matériaux & composants ----------
       {
         name: "set_material",
-        description: "Règle le matériau d'un objet mesh (Mesh Renderer de l'Inspector) : couleur #rrggbb, roughness et metalness entre 0 et 1. Le nom du .mat exporté en découle.",
+        description: "Règle le matériau d'un objet mesh (Mesh Renderer de l'Inspector) : shader Unity/VRChat (id du catalogue, voir list_materials : standard, unlit-color, vrc-standard-lite, vrc-toon-lit, skybox-procedural, particles-additive, ui-default, custom…), couleur #rrggbb, opacité, roughness, metalness, émission (couleur + intensité), alpha cutoff, tiling, et pour le shader custom le nom ShaderLab + le code .shader complet. Sur Quest, seuls les shaders VRChat/Mobile sont autorisés/recommandés (validate_vrchat le signale). Le nom du .mat exporté en découle.",
         inputSchema: schema({
           object: objProp,
+          shader: { type: "string", enum: SHADER_IDS, description: "Id du shader dans le catalogue (list_materials > shaderCatalog), ex. vrc-standard-lite pour Quest, unlit-color, custom pour du ShaderLab maison." },
           color: { type: "string", pattern: "^#[0-9a-fA-F]{6}$", description: "Couleur hexadécimale #rrggbb." },
-          roughness: { type: "number", minimum: 0, maximum: 1, description: "Rugosité 0 (miroir) à 1 (mat)." },
+          opacity: { type: "number", minimum: 0, maximum: 1, description: "Opacité 0 (invisible) à 1 (opaque)." },
+          roughness: { type: "number", minimum: 0, maximum: 1, description: "Rugosité 0 (miroir) à 1 (mat) ; smoothness Unity = 1 - roughness." },
           metalness: { type: "number", minimum: 0, maximum: 1, description: "Métallicité 0 à 1." },
+          emissionColor: { type: "string", pattern: "^#[0-9a-fA-F]{6}$", description: "Couleur d'émission #rrggbb." },
+          emissionIntensity: { type: "number", minimum: 0, maximum: 8, description: "Intensité d'émission (0 = aucune)." },
+          cutoff: { type: "number", minimum: 0, maximum: 1, description: "Alpha cutoff des shaders cutout." },
+          tilingX: { type: "number", exclusiveMinimum: 0, maximum: 100, description: "Tiling texture X." },
+          tilingY: { type: "number", exclusiveMinimum: 0, maximum: 100, description: "Tiling texture Y." },
+          customShaderName: { type: "string", description: "Nom ShaderLab du shader custom, ex. Custom/MonShader (doit matcher Shader \"…\" dans le code)." },
+          customShaderCode: { type: "string", description: "Code ShaderLab/HLSL complet du shader custom, exporté en Assets/Shaders/*.shader." },
         }),
         execute: (args) => {
           const obj = resolveObject(args);
           if (!isMeshKind(obj.kind)) fail(`« ${obj.name} » (${kindLabel(obj.kind)}) n'a pas de Mesh Renderer : pas de matériau à régler.`);
+          const shader = asEnum(args, "shader", SHADER_IDS);
           const color = asColor(args, "color");
+          const opacity = asNum(args, "opacity");
           const roughness = asNum(args, "roughness");
           const metalness = asNum(args, "metalness");
-          if (color === undefined && roughness === undefined && metalness === undefined) {
-            fail("Fournis au moins « color », « roughness » ou « metalness ».");
+          const emissionColor = asColor(args, "emissionColor");
+          const emissionIntensity = asNum(args, "emissionIntensity");
+          const cutoff = asNum(args, "cutoff");
+          const tilingX = asNum(args, "tilingX");
+          const tilingY = asNum(args, "tilingY");
+          const customShaderName = asString(args, "customShaderName")?.trim();
+          const customShaderCode = asString(args, "customShaderCode");
+          const provided = [shader, color, opacity, roughness, metalness, emissionColor,
+            emissionIntensity, cutoff, tilingX, tilingY, customShaderName, customShaderCode];
+          if (provided.every((v) => v === undefined)) {
+            fail("Fournis au moins « shader », « color », « opacity », « roughness », « metalness », « emissionColor », « emissionIntensity », « cutoff », « tilingX/Y » ou le code custom. Catalogue : list_materials.");
           }
-          for (const [key, v] of [["roughness", roughness], ["metalness", metalness]] as const) {
-            if (v !== undefined && (v < 0 || v > 1)) fail(`Paramètre « ${key} » : entre 0 et 1 (reçu ${v}).`);
+          for (const [key, v, max] of [["opacity", opacity, 1], ["roughness", roughness, 1],
+            ["metalness", metalness, 1], ["cutoff", cutoff, 1], ["emissionIntensity", emissionIntensity, 8]] as const) {
+            if (v !== undefined && (v < 0 || v > max)) fail(`Paramètre « ${key} » : entre 0 et ${max} (reçu ${v}).`);
           }
+          for (const [key, v] of [["tilingX", tilingX], ["tilingY", tilingY]] as const) {
+            if (v !== undefined && (v <= 0 || v > 100)) fail(`Paramètre « ${key} » : entre 0 (exclu) et 100 (reçu ${v}).`);
+          }
+          if (customShaderCode !== undefined && customShaderCode.length > 60_000) {
+            fail("Paramètre « customShaderCode » : 60 000 caractères maximum.");
+          }
+          const material = normalizeMaterial({
+            ...normalizeMaterial(obj.material, obj.kind),
+            ...(shader !== undefined ? { shaderId: shader } : {}),
+            ...(opacity !== undefined ? { opacity } : {}),
+            ...(emissionColor !== undefined ? { emissionColor } : {}),
+            ...(emissionIntensity !== undefined ? { emissionIntensity } : {}),
+            ...(cutoff !== undefined ? { cutoff } : {}),
+            ...(tilingX !== undefined ? { tilingX } : {}),
+            ...(tilingY !== undefined ? { tilingY } : {}),
+            ...(customShaderName ? { customShaderName } : {}),
+            ...(customShaderCode !== undefined ? { customShaderCode } : {}),
+          }, obj.kind);
           const patch = {
             ...(color !== undefined ? { color } : {}),
             ...(roughness !== undefined ? { roughness } : {}),
             ...(metalness !== undefined ? { metalness } : {}),
+            material,
           };
           A().updateObject(obj.id, patch);
           const next = { ...obj, ...patch };
-          return toolOk({ object: { id: obj.id, name: obj.name, color: next.color, roughness: next.roughness, metalness: next.metalness, material: `${materialName(next)}.mat` } });
+          const spec = shaderSpec(material.shaderId);
+          return toolOk({
+            object: {
+              id: obj.id, name: obj.name, color: next.color,
+              roughness: next.roughness, metalness: next.metalness,
+              shaderId: material.shaderId, shader: spec.name, platform: spec.platform,
+              opacity: material.opacity,
+              emissionColor: material.emissionColor, emissionIntensity: material.emissionIntensity,
+              material: `${materialName(next)}.mat`,
+              ...(material.shaderId === "custom"
+                ? { customShaderIssues: validateCustomShader(material) } : {}),
+            },
+          });
         },
       },
       {
@@ -4365,7 +4446,7 @@ export function App() {
       {
         label: "Mesh",
         children: [
-          { label: "Mesh Renderer (matériau)", disabled: !selected || !isMeshKind(selected.kind), action: () => log("Mesh Renderer déjà présent sur les primitives : règle couleur/roughness/metalness dans l'Inspector.") },
+          { label: "Mesh Renderer (matériau)", disabled: !selected || !isMeshKind(selected.kind), action: () => log("Mesh Renderer déjà présent sur les primitives : règle shader (Unity/VRChat), couleur, opacité, roughness/metalness et émission dans l'Inspector.") },
         ],
       },
       ...(["VRChat SDK Worlds", "Dynamics (PhysBones / Contacts / Constraints)", "UI (Unity + VRChat)", "Unity"] as const).map((group) => ({
@@ -4892,10 +4973,12 @@ export function App() {
                               key={name}
                               type="button"
                               className="asset-tile flex flex-col items-center gap-1 w-[86px] p-2 rounded hover:bg-[var(--surface2)] text-center"
-                              onClick={() => { setSelectedId(o.id); log(`Matériau ${name}.mat — utilisé par ${o.name}.`); }}
+                              title={`Shader : ${shaderSpec(normalizeMaterial(o.material, o.kind).shaderId).name}`}
+                              onClick={() => { setSelectedId(o.id); log(`Matériau ${name}.mat — shader ${shaderSpec(normalizeMaterial(o.material, o.kind).shaderId).name}, utilisé par ${o.name}. Règle-le dans l'Inspector > Mesh Renderer.`); }}
                             >
-                              <span className="w-[30px] h-[30px] rounded-full border border-black/40" style={{ background: o.color }} />
+                              <span className="w-[30px] h-[30px] rounded-full border border-black/40" style={{ background: o.color, opacity: normalizeMaterial(o.material, o.kind).opacity }} />
                               <span className="text-[11px] break-all">{name}.mat</span>
+                              <span className="text-[10px] text-[var(--dim)] break-all">{shaderSpec(normalizeMaterial(o.material, o.kind).shaderId).name}</span>
                             </button>
                           ))}
                           {(projectFolder === "Assets" || projectFolder === "Prefabs") && prefabs.map((p) => (
@@ -6880,25 +6963,131 @@ function InspectorBody(props: {
         { label: "Reset", action: () => update({ pos: [0, 0, 0], rot: [0, 0, 0], scale: [1, 1, 1] }) },
       ])}
 
-      {isMeshKind(obj.kind) && section("renderer", "Mesh Renderer", (
-        <>
-          {row("Material", <span className="mono text-[11.5px] text-[var(--dim)]">{materialName(obj)}.mat</span>)}
-          {row("Color", (
-            <span className="flex items-center gap-2 flex-1">
-              <input aria-label="Couleur du matériau" type="color" className="w-9 h-6 bg-transparent cursor-pointer" value={obj.color} onChange={(e) => update({ color: e.target.value }, false)} />
-              <span className="mono text-[11.5px]">{obj.color}</span>
-            </span>
-          ))}
-          {row("Roughness", (
-            <input aria-label="Roughness" type="range" min={0} max={1} step={0.01} className="flex-1" value={obj.roughness} onChange={(e) => update({ roughness: Number(e.target.value) }, false)} />
-          ))}
-          {row("Metalness", (
-            <input aria-label="Metalness" type="range" min={0} max={1} step={0.01} className="flex-1" value={obj.metalness} onChange={(e) => update({ metalness: Number(e.target.value) }, false)} />
-          ))}
-        </>
-      ), [
-        { label: "Reset Material", action: () => update({ color: "#c8ccd4", roughness: 0.6, metalness: 0 }) },
-      ])}
+      {isMeshKind(obj.kind) && (() => {
+        const material = normalizeMaterial(obj.material, obj.kind);
+        const spec = shaderSpec(material.shaderId);
+        const setMaterial = (patch: Partial<MaterialSettings>, undo = true) =>
+          update({ material: { ...material, ...patch } }, undo);
+        const groups = [...new Set(SHADER_CATALOG.map((sh) => sh.group))] as ShaderGroup[];
+        const slider = (
+          label: string, aria: string, value: number, min: number, max: number, step: number,
+          onChange: (v: number) => void,
+        ) => row(label, (
+          <span className="flex items-center gap-2 flex-1 min-w-0">
+            <input aria-label={aria} type="range" min={min} max={max} step={step} className="flex-1 min-w-0"
+              value={value} onChange={(e) => onChange(Number(e.target.value))} />
+            <span className="mono text-[11px] w-9 text-right flex-none">{value.toFixed(2)}</span>
+          </span>
+        ));
+        const customIssues = material.shaderId === "custom" ? validateCustomShader(material) : [];
+        return section("renderer", "Mesh Renderer", (
+          <>
+            {row("Material", <span className="mono text-[11.5px] text-[var(--dim)] break-all">{materialName(obj)}.mat</span>)}
+            {row("Shader", (
+              <select
+                aria-label="Shader du matériau"
+                className="field flex-1 min-w-0"
+                value={material.shaderId}
+                onChange={(e) => setMaterial({ shaderId: e.target.value })}
+              >
+                {groups.map((group) => (
+                  <optgroup key={group} label={group}>
+                    {SHADER_CATALOG.filter((sh) => sh.group === group).map((sh) => (
+                      <option key={sh.id} value={sh.id}>{sh.name}</option>
+                    ))}
+                  </optgroup>
+                ))}
+              </select>
+            ))}
+            <p className="text-[11.5px] leading-snug text-[var(--dim)] py-1">
+              <span className={spec.platform === "quest"
+                ? "text-emerald-300 font-semibold" : "text-amber-300 font-semibold"}>
+                {spec.platform === "quest" ? "Quest OK (VRChat/Mobile)" : "PC"}
+              </span>
+              {" — "}{spec.description}
+            </p>
+            {row("Color", (
+              <span className="flex items-center gap-2 flex-1">
+                <input aria-label="Couleur du matériau" type="color" className="w-9 h-6 bg-transparent cursor-pointer" value={obj.color} onChange={(e) => update({ color: e.target.value }, false)} />
+                <span className="mono text-[11.5px]">{obj.color}</span>
+              </span>
+            ))}
+            {spec.props.includes("opacity") && slider("Opacity", "Opacité du matériau",
+              material.opacity, 0, 1, 0.01, (v) => setMaterial({ opacity: v }, false))}
+            {spec.props.includes("smoothness") && slider("Roughness", "Roughness",
+              obj.roughness, 0, 1, 0.01, (v) => update({ roughness: v }, false))}
+            {spec.props.includes("metallic") && slider("Metalness", "Metalness",
+              obj.metalness, 0, 1, 0.01, (v) => update({ metalness: v }, false))}
+            {spec.props.includes("cutoff") && slider("Alpha Cutoff", "Alpha cutoff",
+              material.cutoff, 0, 1, 0.01, (v) => setMaterial({ cutoff: v }, false))}
+            {spec.props.includes("emission") && (
+              <>
+                {row("Emission", (
+                  <span className="flex items-center gap-2 flex-1">
+                    <input aria-label="Couleur d'émission" type="color" className="w-9 h-6 bg-transparent cursor-pointer"
+                      value={material.emissionColor}
+                      onChange={(e) => setMaterial({ emissionColor: e.target.value }, false)} />
+                    <span className="mono text-[11.5px]">{material.emissionColor}</span>
+                  </span>
+                ))}
+                {slider("Emission ×", "Intensité d'émission",
+                  material.emissionIntensity, 0, 4, 0.05, (v) => setMaterial({ emissionIntensity: v }, false))}
+              </>
+            )}
+            {spec.props.includes("tiling") && row("Tiling", (
+              <span className="flex items-center gap-1.5 flex-1 min-w-0">
+                <input aria-label="Tiling X" type="number" min={0.01} max={100} step={0.1} className="field flex-1 min-w-0"
+                  value={material.tilingX}
+                  onChange={(e) => setMaterial({ tilingX: Math.max(0.01, Number(e.target.value) || 1) }, false)} />
+                <span className="text-[var(--dim)]">×</span>
+                <input aria-label="Tiling Y" type="number" min={0.01} max={100} step={0.1} className="field flex-1 min-w-0"
+                  value={material.tilingY}
+                  onChange={(e) => setMaterial({ tilingY: Math.max(0.01, Number(e.target.value) || 1) }, false)} />
+              </span>
+            ))}
+            {material.shaderId === "custom" && (
+              <div className="pt-1">
+                {row("Nom ShaderLab", (
+                  <input aria-label="Nom du shader custom" className="field flex-1 min-w-0 mono text-[11.5px]"
+                    value={material.customShaderName}
+                    onChange={(e) => setMaterial({ customShaderName: e.target.value }, false)} />
+                ))}
+                <textarea
+                  aria-label="Code ShaderLab du shader custom"
+                  className="field mono w-full mt-1.5 text-[11px] leading-snug"
+                  rows={14}
+                  spellCheck={false}
+                  value={material.customShaderCode}
+                  onChange={(e) => setMaterial({ customShaderCode: e.target.value }, false)}
+                />
+                {customIssues.length > 0 ? (
+                  <ul className="text-[11.5px] text-amber-300 leading-snug py-1 list-disc pl-4">
+                    {customIssues.map((issue) => <li key={issue}>{issue}</li>)}
+                  </ul>
+                ) : (
+                  <p className="text-[11.5px] text-[var(--dim)] py-1">
+                    Structure ShaderLab OK (contrôle de base ; la compilation réelle se fait dans Unity).
+                    Exporté en Assets/Shaders/ et référencé par le matériau.
+                  </p>
+                )}
+                <button
+                  type="button"
+                  className="btn !py-1 !px-2.5 text-[11.5px]"
+                  onClick={() => setMaterial({
+                    customShaderName: "Custom/MonShader",
+                    customShaderCode: CUSTOM_SHADER_TEMPLATE,
+                  })}
+                >
+                  Réinitialiser le template ShaderLab
+                </button>
+              </div>
+            )}
+          </>
+        ), [
+          { label: "Reset Material", action: () => update({ color: "#c8ccd4", roughness: 0.6, metalness: 0, material: normalizeMaterial(undefined, obj.kind) }) },
+          { label: "Shader Quest recommandé (VRChat/Mobile/Standard Lite)", action: () => setMaterial({ shaderId: "vrc-standard-lite" }) },
+        ]);
+      })()}
 
       {isMeshKind(obj.kind) && obj.collider !== "none" && section("collider", `${obj.collider === "box" ? "Box" : obj.collider === "sphere" ? "Sphere" : "Capsule"} Collider`, (
         <>

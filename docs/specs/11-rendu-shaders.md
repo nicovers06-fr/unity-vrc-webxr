@@ -1,0 +1,84 @@
+# Spec 11 — Rendu de la vue principale et shaders Unity/VRChat
+
+Décision : [ADR-0029](../adr/0029-rendu-sans-clignotement-shaders-unity-vrchat.md).
+Doc utilisateur : `docs/utilisateur/shaders.md` (`/docs/shaders`).
+
+## Rendu sans clignotement (`Editor3D.ts`, `viewportResize.ts`)
+
+- Boucle **unique** `renderer.setAnimationLoop(this.tick)` :
+  requestAnimationFrame fenêtre hors VR, rAF XR en session immersive.
+  Annulée dans `dispose()` (`setAnimationLoop(null)`), aucun second
+  rAF ni `setInterval` de rendu, aucun `setState` React par frame
+  (les callbacks ne partent que sur interaction/Play).
+- `Editor3D.resize()` (ResizeObserver, sortie VR) **n'applique rien** :
+  il enregistre la demande dans `ViewportResizeGate` (déduplication
+  taille+pixelRatio, coalescing : seule la dernière demande compte,
+  aller-retour vers la taille appliquée = aucune réallocation).
+  `tick()` applique le resize en attente **juste avant**
+  `renderer.render()` : la réallocation du drawing buffer (qui
+  l'efface) et le rendu sont présentés dans la même frame — c'était
+  la cause du clignotement (setSize hors frame + buffer vide présenté).
+- Canvas CSS 100%×100% du conteneur, `setSize(w, h, false)` (aucun
+  style px, pas de boucle ResizeObserver), pixelRatio ∈ [0.5, 2],
+  renderer `alpha: false`, `powerPreference: "high-performance"`,
+  clearColor opaque = fond de scène.
+- Preuve/diagnostic : `Editor3D.frameCount`,
+  `Editor3D.resizeAppliedCount`, exposés en WebMCP
+  `get_editor_state` → `renderLoop`. Test :
+  `bun client/test-viewport-resize.ts`.
+
+## Shaders (`shaders.ts`, source unique)
+
+- `SHADER_CATALOG` : 31 shaders — Unity Built-in RP, VRChat/Mobile
+  (Quest), Skybox, Particules, UI/Sprites, custom ShaderLab. Champs :
+  `id`, `name` (nom exact du menu Shader d'Unity), `group`,
+  `description` FR, `platform` (`quest`|`pc`), `preview`
+  (`lit|unlit|transparent|cutout|additive|toon|custom`), `props`
+  éditables, `builtinFileId` quand vérifié (Standard 46, Standard
+  Specular 10752, Unlit/Color 10755).
+- Modèle : `GameObjectData.material: MaterialSettings`
+  (`shaderId`, `opacity`, `emissionColor`, `emissionIntensity`,
+  `cutoff`, `tilingX/Y`, `customShaderName`, `customShaderCode`) ;
+  `color`/`roughness`/`metalness` restent sur l'objet.
+  `normalizeMaterial(raw, kind)` : défauts par kind, bornes, repli
+  Standard si id inconnu — anciens JSON/rooms/prefabs compatibles.
+- Inspector (Mesh Renderer) : sélecteur groupé par `group`, badge
+  Quest OK/PC, description, propriétés selon `props`, éditeur
+  ShaderLab custom (template `CUSTOM_SHADER_TEMPLATE`, contrôles
+  `validateCustomShader`). Project > Materials : tuile par matériau
+  avec nom du shader.
+- Aperçu Scene (`Editor3D.previewMaterial`/`updateObjectVisual`) :
+  famille `lit|custom` = `MeshStandardMaterial` (roughness/metalness/
+  émission), autres = `MeshBasicMaterial` plat ; transparence,
+  alphaTest (cutout), blending additif selon la famille. Rebuild de
+  l'objet si la famille change. Approximation assumée et documentée.
+- Export (`model.ts:buildUnityExport`) : nom de matériau
+  `materialName` inclut shader/opacité/émission/cutoff/tiling/custom.
+  `.mat` : `_Color` (alpha = opacité), `_Glossiness`, `_Metallic`,
+  `_Cutoff`, `_EmissionColor` HDR, tiling `_MainTex` ; référence
+  shader = fileID built-in vérifié, GUID du `.shader` custom exporté
+  dans `Assets/Shaders/`, sinon commentaire « Shader visé : … » +
+  marche à suivre + Standard en attendant (aucun GUID inventé).
+  README du zip : section matériaux/shaders.
+- Import (`projectZip.ts:parseMaterial`) : shader reconnu par
+  commentaire « Shader visé/custom », fileID built-in, ou GUID d'un
+  `.shader` du zip (nom + code relus) ; opacité/émission/cutoff/
+  tiling relus. Shader inconnu sans commentaire = Standard.
+- Validations (`validateVRChat`) : Quest → un avertissement agrégé
+  « Shaders non Quest » avec remplacement conseillé ; Skybox sur mesh
+  signalé ; erreurs de structure ShaderLab par objet.
+- WebMCP (compteur inchangé, 71) : `set_material` étendu (énumération
+  `SHADER_IDS` dérivée du catalogue, opacité/émission/cutoff/tiling/
+  custom, erreurs FR), `list_materials` renvoie matériaux + catalogue
+  complet, `list_objects`/`get_object` exposent le shader.
+- Tests : `bun client/test-shaders.ts` (catalogue, défauts, export
+  .mat/.shader, validations, import zip sans JSON exact).
+
+## Limites connues
+
+- Pas de Shader Graph, pas d'import de textures (slots/tiling
+  reportés, textures à brancher dans Unity), pas de compilation
+  ShaderLab dans le navigateur (contrôle de structure seulement).
+- Les GUID des shaders VRChat/Mobile dépendent du package SDK
+  installé : branchement en un clic par matériau dans Unity,
+  documenté dans chaque `.mat` concerné et le README du zip.

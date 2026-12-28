@@ -37,7 +37,8 @@ Clique sur **Builder pour VRChat** (barre d'outils, menu File, ou boutons de l'o
 
 - `Assets/Scenes/<NomDuProjet>.unity` : ta scène en **YAML texte** (Force Text) — hiérarchie, Transforms, état actif, tags, layers, primitives builtin, lumières, caméra + AudioListener, colliders, Rigidbody.
 - `Assets/Scenes/<NomDuProjet>.unity.meta` : le GUID stable de la scène.
-- `Assets/Materials/Mat_….mat` (+ `.meta`) : un matériau Standard par combinaison couleur / roughness / metalness (smoothness = 1 − roughness).
+- `Assets/Materials/Mat_….mat` (+ `.meta`) : un matériau par combinaison shader / couleur / opacité / roughness / metalness / émission / cutoff / tiling (smoothness = 1 − roughness). Standard, Standard (Specular setup) et Unlit/Color sont référencés directement ; les autres shaders (dont VRChat/Mobile) portent un commentaire « Shader visé » avec la marche à suivre dans Unity, propriétés déjà reportées — voir [Matériaux et shaders](shaders.md).
+- `Assets/Shaders/<Nom>.shader` (+ `.meta`) : les shaders custom ShaderLab, référencés par GUID depuis leurs matériaux.
 - `Assets/Scripts/<Nom>.cs` (+ `.meta`) : tes scripts, TypeScript convertis ou Udon# directs. Un script en erreur est remplacé par sa source `.source.txt` et un rapport `ERREURS.txt` — jamais de C# faux.
 - `Assets/Prefabs/<Nom>.prefab` (+ `.meta`) : les prefabs de ton projet, en YAML Unity.
 - `ProjectSettings/ProjectVersion.txt` : `m_EditorVersion: 2022.3.22f1`, et `ProjectSettings/ProjectSettings.asset` avec le nom du projet.
@@ -54,12 +55,12 @@ Exception : un Udon Behaviour **avec script attaché** référence le vrai `.cs`
 ## 3. Importer dans Unity et publier
 
 1. Installe **Unity 2022.3.22f1** et crée un projet **Worlds** via le **VRChat Creator Companion**, qui installe le **VRChat SDK Worlds 3.10.7**. N'ouvre pas le projet avec Unity 6.
-2. Copie les dossiers `Assets/Scenes`, `Assets/Materials`, `Assets/Scripts` et `Assets/Prefabs` du zip dans le dossier `Assets` de ton projet Unity, **en gardant chaque `.meta` à côté de son asset** (ils portent les GUID ; sans eux, les références cassent).
+2. Copie les dossiers `Assets/Scenes`, `Assets/Materials`, `Assets/Shaders`, `Assets/Scripts` et `Assets/Prefabs` du zip dans le dossier `Assets` de ton projet Unity, **en gardant chaque `.meta` à côté de son asset** (ils portent les GUID ; sans eux, les références cassent).
 3. Ouvre `Assets/Scenes/<NomDuProjet>.unity` dans Unity.
 4. Glisse le prefab officiel **VRCWorld** depuis `Packages/com.vrchat.worlds/Samples/UdonExampleScene/Prefabs/VRCWorld.prefab` à la place de l'objet placeholder **VRCWorld** (Transform reporté : c'est lui le spawn). Il porte déjà le **VRC Scene Descriptor** : n'ajoute pas de descriptor à la main. Vérifie **Spawns**, **Capacity** et **Respawn Height** (tes valeurs sont en commentaire dans le placeholder).
 5. Remplace de la même façon les autres placeholders (Pickup, Mirror, Station…), branche ProTV ou le VRC Video Player sur l'écran vidéo, renseigne World ID du portail et Avatar ID du piédestal si tu en as.
 6. Vérifie les **scripts** : le SDK génère chaque programme UdonSharp depuis son `.cs` ; assure-toi que chaque UdonBehaviour pointe sur le bon programme et règle ses champs publics dans l'Inspector. La compilation Udon finale se valide ici.
-7. Vérifie les **matériaux** et remplace-les par les tiens si besoin ; lance un bake Lightmapping si tu veux des lightmaps (l'éclairage exporté n'est pas baké).
+7. Vérifie les **matériaux et leurs shaders** (commentaires « Shader visé » à brancher en un clic dans le menu Shader du matériau) et remplace-les par les tiens si besoin ; lance un bake Lightmapping si tu veux des lightmaps (l'éclairage exporté n'est pas baké).
 8. Menu **VRChat SDK > Show Control Panel** : connecte ton compte, onglet Builder, **Build & Test** pour tester en local dans VRChat, puis **Build & Publish** — en privé d'abord. Un compte VRChat avec un Trust Rank suffisant est requis pour publier.
 9. Après le premier publish, note le **Blueprint ID** (`wrld_…`) attribué par le SDK dans l'onglet VRChat SDK de l'éditeur, pour le retrouver plus tard.
 

@@ -25,6 +25,10 @@ import {
   type GameObjectData, type ProjectPrefab, type SceneData,
 } from "./model";
 import type { ScriptAsset } from "./udon";
+import {
+  BUILTIN_SHADER_GUID, shaderByBuiltinFileId, shaderByName,
+  type MaterialSettings,
+} from "./shaders";
 
 export const MAX_PROJECT_ZIP_BYTES = 100 * 1024 * 1024;
 export const MAX_PROJECT_ZIP_ENTRIES = 5000;
@@ -278,19 +282,72 @@ function sceneChoices(entries: ZipEntry[]): ProjectZipSceneChoice[] {
   return scenes.map(({ path, name }) => ({ path, name }));
 }
 
-function parseMaterial(text: string): { color: string; roughness: number; metalness: number } | null {
-  const color = /- _Color: \{r: ([-\d.eE]+), g: ([-\d.eE]+), b: ([-\d.eE]+)/.exec(text)
-    ?? /_BaseColor: \{r: ([-\d.eE]+), g: ([-\d.eE]+), b: ([-\d.eE]+)/.exec(text);
+type ParsedMaterial = {
+  color: string; roughness: number; metalness: number;
+  material: Partial<MaterialSettings>;
+};
+
+// Relit un .mat Unity : couleur/opacité, glossiness/metallic, émission,
+// cutoff, tiling, et le SHADER — par le commentaire « Shader visé » de
+// notre export, par le fileID built-in connu (Standard/Unlit…), ou par
+// le GUID d'un .shader du zip (custom, code relu tel quel). Un shader
+// inconnu (GUID d'un package, ex. VRChat/Mobile sans commentaire) reste
+// Standard dans l'éditeur et est signalé par l'appelant via shaderName.
+function parseMaterial(
+  text: string,
+  customShadersByGuid: Map<string, { name: string; code: string }> = new Map(),
+): ParsedMaterial | null {
+  const color = /- _Color: \{r: ([-\d.eE]+), g: ([-\d.eE]+), b: ([-\d.eE]+)(?:, a: ([-\d.eE]+))?/.exec(text)
+    ?? /_BaseColor: \{r: ([-\d.eE]+), g: ([-\d.eE]+), b: ([-\d.eE]+)(?:, a: ([-\d.eE]+))?/.exec(text);
   if (!color) return null;
   const chan = (v: string | undefined) => Math.max(0, Math.min(255, Math.round(Number(v ?? 1) * 255)))
     .toString(16).padStart(2, "0");
   const gloss = /- _Glossiness: ([-\d.eE]+)/.exec(text)?.[1]
     ?? /- _Smoothness: ([-\d.eE]+)/.exec(text)?.[1];
   const metallic = /- _Metallic: ([-\d.eE]+)/.exec(text)?.[1];
+  const material: Partial<MaterialSettings> = {};
+  if (color[4] !== undefined) material.opacity = Math.max(0, Math.min(1, Number(color[4])));
+  const emission = /- _EmissionColor: \{r: ([-\d.eE]+), g: ([-\d.eE]+), b: ([-\d.eE]+)/.exec(text);
+  if (emission) {
+    const rgb = [Number(emission[1]), Number(emission[2]), Number(emission[3])];
+    const intensity = Math.max(...rgb, 0);
+    if (intensity > 0) {
+      material.emissionIntensity = Math.min(8, intensity);
+      material.emissionColor = `#${rgb.map((v) => chan(String(v / intensity))).join("")}`;
+    }
+  }
+  const cutoff = /- _Cutoff: ([-\d.eE]+)/.exec(text)?.[1];
+  if (cutoff !== undefined) material.cutoff = Math.max(0, Math.min(1, Number(cutoff)));
+  const tiling = /- _MainTex:\s*\n\s*m_Texture: \{[^}]*\}\s*\n\s*m_Scale: \{x: ([-\d.eE]+), y: ([-\d.eE]+)\}/.exec(text);
+  if (tiling) {
+    material.tilingX = Number(tiling[1]);
+    material.tilingY = Number(tiling[2]);
+  }
+  // Shader : commentaire de notre export d'abord (nom exact du catalogue
+  // ou nom custom), puis référence m_Shader.
+  const aimed = /# Shader (?:visé|custom) : (.+?)(?: \(|\s*$)/m.exec(text)?.[1]?.trim();
+  const aimedSpec = aimed ? shaderByName(aimed) : undefined;
+  const ref = /m_Shader: \{fileID: (\d+), guid: ([0-9a-fA-F]{32})/.exec(text);
+  const custom = ref ? customShadersByGuid.get((ref[2] ?? "").toLowerCase()) : undefined;
+  if (custom) {
+    material.shaderId = "custom";
+    material.customShaderName = custom.name;
+    material.customShaderCode = custom.code;
+  } else if (aimedSpec) {
+    material.shaderId = aimedSpec.id;
+  } else if (aimed) {
+    // Nom custom sans .shader dans le zip : gardé comme custom à recréer.
+    material.shaderId = "custom";
+    material.customShaderName = aimed;
+  } else if (ref && (ref[2] ?? "").toLowerCase() === BUILTIN_SHADER_GUID) {
+    const spec = shaderByBuiltinFileId(Number(ref[1]));
+    if (spec) material.shaderId = spec.id;
+  }
   return {
     color: `#${chan(color[1])}${chan(color[2])}${chan(color[3])}`,
     roughness: gloss !== undefined ? Math.max(0, Math.min(1, 1 - Number(gloss))) : 0.5,
     metalness: metallic !== undefined ? Math.max(0, Math.min(1, Number(metallic))) : 0,
+    material,
   };
 }
 
@@ -415,10 +472,22 @@ export async function importProjectZip(
     }
   }
 
+  // --- Shaders custom (.shader + GUID des .meta) ---
+  const customShadersByGuid = new Map<string, { name: string; code: string }>();
+  for (const entry of entries.filter((e) => inProject(e) && /\.shader$/i.test(e.path))) {
+    const code = await readText(entry);
+    const name = /Shader\s+"([^"]+)"/.exec(code)?.[1] ?? stripExt(baseName(entry.path));
+    const meta = byPath.get(`${entry.path}.meta`);
+    const guid = meta
+      ? /^guid: ([0-9a-fA-F]{32})/m.exec(await readText(meta))?.[1]?.toLowerCase()
+      : undefined;
+    if (guid) customShadersByGuid.set(guid, { name, code });
+  }
+
   // --- Matériaux (.mat + GUID des .meta) ---
-  const materialsByGuid = new Map<string, { color: string; roughness: number; metalness: number }>();
+  const materialsByGuid = new Map<string, ParsedMaterial>();
   for (const entry of entries.filter((e) => inProject(e) && /\.mat$/i.test(e.path))) {
-    const material = parseMaterial(await readText(entry));
+    const material = parseMaterial(await readText(entry), customShadersByGuid);
     if (!material) continue;
     const meta = byPath.get(`${entry.path}.meta`);
     const guid = meta

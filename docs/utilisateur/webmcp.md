@@ -30,7 +30,7 @@ Les identifiants et le mot de passe **TURN ne transitent jamais par WebMCP**, ni
 | `validate_vrchat` | Validations VRChat et budgets (PC ou Quest) |
 | `list_prefabs` | Prefabs personnels du projet courant |
 | `list_sdk_prefabs` | Prefabs officiels du SDK VRChat Worlds (9 fichiers, recherche optionnelle) |
-| `list_materials` | Matériaux utilisés et objets concernés |
+| `list_materials` | Matériaux utilisés (shader, plateforme Quest/PC) + catalogue complet des 31 shaders Unity/VRChat |
 | `get_preferences` | Préférences non secrètes |
 | `get_room_state` | Room, code, lien d'invitation, signalisation, joueurs, vocal |
 | `get_room_link` | Lien d'invitation de la room active (`?room=CODE`, sans pseudo) |
@@ -68,7 +68,7 @@ Les identifiants et le mot de passe **TURN ne transitent jamais par WebMCP**, ni
 
 | Outil | Rôle |
 | --- | --- |
-| `set_material` | Couleur, roughness, metalness |
+| `set_material` | Shader Unity/VRChat (catalogue), couleur, opacité, roughness, metalness, émission, cutoff, tiling, code ShaderLab custom |
 | `set_collider` | Box / Sphere / Capsule / aucun, Is Trigger |
 | `set_rigidbody` | Activation, masse, gravité, kinematic |
 | `set_light` | Couleur, intensité, portée, angle |

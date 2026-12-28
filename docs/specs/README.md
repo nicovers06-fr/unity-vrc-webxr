@@ -20,6 +20,7 @@ Ces specs décrivent le comportement **réel** du code source, pas un idéal : c
 | 08 | CI/CD alwaysdata (tests, bundle, SCP, restart API) | [08-ci-cd-alwaysdata.md](08-ci-cd-alwaysdata.md) |
 | 09 | Agentification multi-orchestrateurs (source unique, skills, spécialistes, MCP local) | [09-agentification.md](09-agentification.md) |
 | 10 | PWA installable et frame custom (Window Controls Overlay, service worker, installation standalone) | [10-pwa-frame-custom.md](10-pwa-frame-custom.md) |
+| 11 | Rendu sans clignotement (resize dans la frame rAF) et shaders Unity/VRChat (catalogue, export .mat, custom ShaderLab) | [11-rendu-shaders.md](11-rendu-shaders.md) |
 
 ## Vue d'ensemble du système
 

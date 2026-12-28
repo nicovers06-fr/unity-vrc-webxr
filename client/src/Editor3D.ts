@@ -8,6 +8,8 @@ import * as THREE from "three";
 import { TransformControls } from "three/addons/controls/TransformControls.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { isLightKind, isMeshKind, type GameObjectData, type SceneData, type Vec3 } from "./model";
+import { normalizeMaterial, shaderSpec } from "./shaders";
+import { ViewportResizeGate } from "./viewportResize";
 import type { InteractableInfo } from "./playSim";
 
 export type ToolMode = "hand" | "translate" | "rotate" | "scale";
@@ -504,12 +506,20 @@ export class Editor3D {
   private playPointer: { x: number; y: number } | null = null;
   private playClick: { x: number; y: number; at: number; pointerId: number } | null = null;
   private lastHoverCheck = 0;
+  // Anti-clignotement : resize coalescé appliqué dans la boucle rAF
+  // (voir viewportResize.ts) + compteur de frames (diagnostic/preuve).
+  private resizeGate = new ViewportResizeGate();
+  frameCount = 0;
+  get resizeAppliedCount(): number { return this.resizeGate.appliedCount; }
 
   constructor(container: HTMLElement, cb: Callbacks) {
     this.container = container;
     this.cb = cb;
-    this.renderer = new THREE.WebGLRenderer({ antialias: true });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    // alpha:false + clearColor opaque : même si un buffer fraîchement
+    // réalloué était présenté, il montrerait le fond de la scène, pas
+    // un flash transparent/blanc. powerPreference : GPU discret si dispo.
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: "high-performance" });
+    this.renderer.setClearColor(new THREE.Color("#54687e"), 1);
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -518,6 +528,8 @@ export class Editor3D {
     this.renderer.xr.setReferenceSpaceType("local-floor");
     container.appendChild(this.renderer.domElement);
     this.renderer.domElement.style.display = "block";
+    this.renderer.domElement.style.width = "100%";
+    this.renderer.domElement.style.height = "100%";
     this.renderer.domElement.style.touchAction = "none";
 
     const pmrem = new THREE.PMREMGenerator(this.renderer);
@@ -574,6 +586,10 @@ export class Editor3D {
     window.addEventListener("pointercancel", this.onPointerUp);
     window.addEventListener("blur", this.onBlur);
     this.resize();
+    this.applyPendingResize();
+    // Boucle UNIQUE : setAnimationLoop = requestAnimationFrame fenêtre
+    // hors VR, rAF XR en session immersive. Jamais de second rAF ni de
+    // setInterval de rendu ; annulée dans dispose().
     this.renderer.setAnimationLoop(this.tick);
   }
 
@@ -986,7 +1002,9 @@ export class Editor3D {
       seen.add(o.id);
       let group = this.objects.get(o.id);
       const panelText = panelTextOf(o);
-      if (!group || group.userData.kind !== o.kind || group.userData.panelText !== panelText) {
+      const previewFamily = shaderSpec(normalizeMaterial(o.material, o.kind).shaderId).preview;
+      if (!group || group.userData.kind !== o.kind || group.userData.panelText !== panelText
+        || group.userData.previewFamily !== previewFamily) {
         if (group) { group.parent?.remove(group); }
         group = this.buildObject(o);
         this.objects.set(o.id, group);
@@ -1043,18 +1061,28 @@ export class Editor3D {
     this.selectionBoxTarget = null;
   }
 
+  // Matériau d'aperçu selon la famille du shader choisi (shaders.ts) :
+  // lit/custom = PBR approché, unlit/toon/transparent/cutout/additive =
+  // couleur plate. Approximation honnête : le vrai shader Unity/VRChat
+  // ne tourne pas dans le navigateur, il s'applique à l'export .mat.
+  private previewMaterial(o: GameObjectData): THREE.MeshStandardMaterial | THREE.MeshBasicMaterial {
+    const family = shaderSpec(normalizeMaterial(o.material, o.kind).shaderId).preview;
+    if (family === "lit" || family === "custom") {
+      return new THREE.MeshStandardMaterial({ color: o.color, roughness: o.roughness, metalness: o.metalness, side: THREE.DoubleSide });
+    }
+    return new THREE.MeshBasicMaterial({ color: o.color, side: THREE.DoubleSide });
+  }
+
   private buildObject(o: GameObjectData): THREE.Group {
     const group = new THREE.Group();
     group.userData.goId = o.id;
     group.userData.kind = o.kind;
     group.userData.panelText = panelTextOf(o);
+    group.userData.previewFamily = shaderSpec(normalizeMaterial(o.material, o.kind).shaderId).preview;
     const parts = COMPOSITE_PARTS[o.kind];
     if (parts) {
       for (const part of parts) {
-        const piece = new THREE.Mesh(
-          new THREE.BoxGeometry(...part.size),
-          new THREE.MeshStandardMaterial({ color: o.color, roughness: o.roughness, metalness: o.metalness }),
-        );
+        const piece = new THREE.Mesh(new THREE.BoxGeometry(...part.size), this.previewMaterial(o));
         piece.position.set(...part.at);
         piece.castShadow = true; piece.receiveShadow = true;
         piece.name = "mesh-part";
@@ -1062,27 +1090,16 @@ export class Editor3D {
         group.add(piece);
       }
     } else if (isMeshKind(o.kind)) {
-      const mesh = new THREE.Mesh(
-        geometryFor(o.kind),
-        new THREE.MeshStandardMaterial({ color: o.color, roughness: o.roughness, metalness: o.metalness, side: THREE.DoubleSide }),
-      );
+      const mesh = new THREE.Mesh(geometryFor(o.kind), this.previewMaterial(o));
       mesh.castShadow = o.kind !== "plane" && o.kind !== "floor" && o.kind !== "ceiling";
       mesh.receiveShadow = true;
       if (o.kind === "plane" || o.kind === "floor" || o.kind === "ceiling") mesh.rotation.x = -Math.PI / 2;
-      const mat = mesh.material as THREE.MeshStandardMaterial;
-      if (o.kind === "video" || o.kind === "bigVideoScreen") mat.emissive = new THREE.Color("#1d4ed8");
-      if (["teleportPad", "teleportDestination", "launchPad", "interactButton"].includes(o.kind)) {
-        mat.emissive = new THREE.Color(o.color); mat.emissiveIntensity = 0.35;
-      }
-      if (["respawnZone", "audioZone", "placementZoneBox"].includes(o.kind)) {
-        mat.transparent = true; mat.opacity = 0.22; mat.depthWrite = false;
-        mesh.castShadow = false;
-      }
+      // Émission/transparence par défaut des kinds (écrans, pads, zones)
+      // vivent dans MaterialSettings (defaultMaterial) et sont appliquées
+      // par updateObjectVisual, réglables dans l'Inspector.
+      if (["respawnZone", "audioZone", "placementZoneBox"].includes(o.kind)) mesh.castShadow = false;
       const label = panelTextOf(o);
       if (label) group.add(textSprite(label));
-      if (o.kind === "uiCanvas" || o.kind === "uiPanel" || o.kind === "uiScrollView") {
-        mat.transparent = true; mat.opacity = 0.85;
-      }
       if (o.kind === "uiToggle") {
         const box = new THREE.Mesh(
           new THREE.BoxGeometry(0.14, 0.5, 0.05),
@@ -1106,10 +1123,6 @@ export class Editor3D {
         );
         handle.position.set(-0.45 + ratio * 0.9, 0, -0.06);
         group.add(track, handle);
-      }
-      if (o.kind === "mirror") {
-        const m = mesh.material as THREE.MeshStandardMaterial;
-        m.metalness = 1; m.roughness = 0.05;
       }
       mesh.name = "mesh";
       group.add(mesh);
@@ -1182,14 +1195,39 @@ export class Editor3D {
   }
 
   private updateObjectVisual(group: THREE.Group, o: GameObjectData) {
+    const material = normalizeMaterial(o.material, o.kind);
+    const spec = shaderSpec(material.shaderId);
     group.traverse((child) => {
       if (!(child instanceof THREE.Mesh)) return;
       if (child.name !== "mesh" && child.name !== "mesh-part") return;
-      const mat = child.material as THREE.MeshStandardMaterial;
+      const mat = child.material as THREE.MeshStandardMaterial | THREE.MeshBasicMaterial;
       const shade = typeof child.userData.shade === "number" ? child.userData.shade : 1;
       mat.color.set(o.color).multiplyScalar(shade);
-      mat.roughness = o.roughness;
-      mat.metalness = o.metalness;
+      // Transparence / cutout / additif selon la famille du shader.
+      const transparent = spec.preview === "transparent" || spec.preview === "additive"
+        || material.opacity < 1;
+      mat.transparent = transparent && spec.preview !== "cutout";
+      mat.opacity = spec.preview === "cutout" ? 1 : material.opacity;
+      const nextAlphaTest = spec.preview === "cutout" ? material.cutoff : 0;
+      if ((mat.alphaTest > 0) !== (nextAlphaTest > 0)) mat.needsUpdate = true;
+      mat.alphaTest = nextAlphaTest;
+      mat.depthWrite = !mat.transparent;
+      mat.blending = spec.preview === "additive" ? THREE.AdditiveBlending : THREE.NormalBlending;
+      if (mat instanceof THREE.MeshStandardMaterial) {
+        mat.roughness = o.roughness;
+        mat.metalness = o.metalness;
+        // Émission : couleur réglée, ou couleur de l'objet si intensité
+        // posée sans couleur (défaut historique des pads/boutons).
+        const emission = material.emissionColor !== "#000000" ? material.emissionColor : o.color;
+        mat.emissive.set(emission);
+        mat.emissiveIntensity = material.emissionIntensity;
+      } else if (material.emissionIntensity > 0) {
+        // Unlit/toon émissif : couleur poussée hors tone mapping.
+        mat.toneMapped = false;
+        mat.color.multiplyScalar(1 + material.emissionIntensity * 0.6);
+      } else {
+        mat.toneMapped = true;
+      }
     });
     const light = group.getObjectByName("light") as THREE.Light | undefined;
     if (light) {
@@ -1796,6 +1834,11 @@ export class Editor3D {
 
   private tick = () => {
     if (this.disposed) return;
+    // Resize appliqué ICI, dans la frame, juste avant le rendu : la
+    // réallocation du buffer et le dessin sont présentés ensemble,
+    // aucun buffer effacé ne clignote entre deux frames.
+    this.applyPendingResize();
+    this.frameCount += 1;
     const now = performance.now();
     const dt = Math.min(0.05, (now - this.lastTime) / 1000);
     this.lastTime = now;
@@ -1893,11 +1936,30 @@ export class Editor3D {
     return { pos: [t.x, Math.max(t.y, 0.4) + 1.2, t.z], yaw: Math.atan2(dir.x, dir.z) + Math.PI };
   }
 
+  /**
+   * Demande de resize (ResizeObserver, sortie VR…) : enregistrée et
+   * dédupliquée/coalescée par le gate, appliquée à la prochaine frame
+   * dans tick() — jamais de setSize() immédiat hors frame, qui
+   * effaçait le buffer présenté et faisait clignoter la vue.
+   */
   resize() {
-    const w = this.container.clientWidth || 1;
-    const h = this.container.clientHeight || 1;
-    this.renderer.setSize(w, h);
-    this.camera.aspect = w / h;
+    if (this.disposed) return;
+    this.resizeGate.request(
+      this.container.clientWidth || 1,
+      this.container.clientHeight || 1,
+      window.devicePixelRatio || 1,
+    );
+  }
+
+  private applyPendingResize() {
+    const size = this.resizeGate.take();
+    if (!size) return;
+    // updateStyle=false : la taille CSS du canvas suit le conteneur
+    // (100%), seuls le buffer et l'aspect changent — pas de relayout
+    // qui redéclencherait le ResizeObserver en boucle.
+    this.renderer.setPixelRatio(size.pixelRatio);
+    this.renderer.setSize(size.width, size.height, false);
+    this.camera.aspect = size.width / size.height;
     this.camera.updateProjectionMatrix();
   }
 
