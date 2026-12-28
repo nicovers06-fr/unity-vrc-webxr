@@ -3134,6 +3134,18 @@ export function parseUnityYamlDetailed(
     if (rendererGuids.length) {
       const slots: MaterialSlotSettings[] = rendererGuids.map((guid) => {
         const parsed = opts.materialsByGuid?.get(guid);
+        // Matériau built-in Unity (Default-Material, guid
+        // f000…/e000…) : il n'est dans aucun zip, ce n'est pas un
+        // .mat absent — le traiter en unresolved peignait en
+        // filaire orange tous les objets au matériau par défaut
+        // (capture v46, ADR-0047).
+        if (!parsed && (guid === "0000000000000000f000000000000000"
+          || guid === "0000000000000000e000000000000000")) {
+          return {
+            color: "#ffffff", roughness: 0.5, metalness: 0,
+            settings: normalizeMaterial({}, kind),
+          };
+        }
         if (!parsed) {
           return {
             color: "#ffffff", roughness: 0.5, metalness: 0,
@@ -3343,6 +3355,22 @@ export function parseUnityYamlDetailed(
       else if (kind === "empty" && vrc.scrollRect.enabled) o.kind = "uiScrollView";
       else if (kind === "empty" && spriteByGo.has(fileId)) o.kind = "imageFrame";
       else if (kind === "empty" && textMeshByGo.has(fileId)) o.kind = "textPanel";
+    }
+    // Kind déduit après makeObject("empty") : la couleur par défaut
+    // de l'empty (gris clair) ne doit pas devenir le fond blanc du
+    // plan UI — reprendre la couleur du kind déduit si intacte
+    // (ADR-0047, « textes en blanc »).
+    if (kind === "empty" && o.kind !== "empty"
+      && o.color === "#c8ccd4") {
+      const kindColors: Partial<Record<Kind, string>> = {
+        uiCanvas: "#1e293b", uiPanel: "#1e293b", uiText: "#1e293b",
+        textPanel: "#1e293b", uiButton: "#2c5d8a", uiToggle: "#334155",
+        uiSlider: "#475569", uiInputField: "#0f172a",
+        uiDropdown: "#334155", uiScrollView: "#273449",
+        uiImage: "#7db4e8", imageFrame: "#334155",
+      };
+      const c = kindColors[o.kind];
+      if (c) o.color = c;
     }
     const meshRef = meshRefByGo.get(fileId);
     const terrainRef = terrainRefByGo.get(fileId);

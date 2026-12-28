@@ -26,6 +26,10 @@ import {
 } from "./importedAssetStore";
 import { ViewportResizeGate } from "./viewportResize";
 import {
+  placeholderLabelTransform, placeholderMinCompensation,
+  rectObjectHasBackground, worldScaleOf, type ScaleTuple,
+} from "./previewScale";
+import {
   alignedSceneView, orthoHalfHeight, projectCompassAxes, SCENE_VIEW_SPECS,
   toggleSceneProjection,
   type ProjectedCompassAxis, type SceneAxisView, type SceneProjection, type Vec3Tuple,
@@ -598,13 +602,21 @@ function nametagSprite(label: string, color: string): THREE.Sprite {
 /**
  * Étiquette du nom d'un placeholder (modèle/matériau/texture non
  * résolu) : orange nommé dans la vue, pas une boîte blanche anonyme
- * (ADR-0044). Taille bornée par rapport aux bounds de l'objet.
+ * (ADR-0044). Taille bornée en unités MONDE (≤ 3 m, ADR-0047) :
+ * l'échelle locale du sprite est contre-échelonnée par
+ * updateObjectVisual avec l'échelle monde de l'objet — sans cela un
+ * nœud glTF à échelle 67,5 portait un texte de 162 m (capture v46
+ * « textes en blanc »). Ici, pose initiale à échelle monde 1.
  */
-function placeholderLabel(name: string, size: Vec3): THREE.Sprite {
+function placeholderLabel(
+  name: string, size: Vec3, boundsCenterLocalY = 0,
+): THREE.Sprite {
   const label = nametagSprite(name, "#ff7a1a");
-  const width = Math.min(3, Math.max(0.8, Math.max(size[0], size[2]) * 1.2));
-  label.scale.set(width, width / 4, 1);
-  label.position.y = size[1] / 2 + width / 8 + 0.05;
+  const t = placeholderLabelTransform(size, boundsCenterLocalY, [1, 1, 1]);
+  label.scale.set(t.scale[0], t.scale[1], 1);
+  label.position.y = t.yLocal;
+  label.userData.placeholderBoundsSize = size;
+  label.userData.placeholderBoundsCenterY = boundsCenterLocalY;
   label.name = "placeholder-label";
   label.renderOrder = 16;
   return label;
@@ -1454,7 +1466,10 @@ export class Editor3D {
         group.scale.set(...o.scale);
       }
       group.visible = o.active || placeholderVisibleIds.has(o.id);
-      this.updateObjectVisual(group, o);
+      // Échelle monde (ancêtres compris) : les aides d'aperçu
+      // (étiquettes, placeholders) sont bornées en monde, pas en
+      // local (ADR-0047).
+      this.updateObjectVisual(group, o, worldScaleOf(o, byId));
     }
     for (const [id, group] of this.objects) {
       if (!seen.has(id)) { group.parent?.remove(group); this.objects.delete(id); }
@@ -1627,7 +1642,9 @@ export class Editor3D {
       // buildObject.
       return new THREE.MeshBasicMaterial({
         color: "#ff7a1a", wireframe: true, transparent: true,
-        opacity: 0.9, depthTest: false, side: THREE.DoubleSide,
+        // Profondeur normale (ADR-0047) : pas de filaire x-ray
+        // géant à travers la scène.
+        opacity: 0.9, depthTest: true, side: THREE.DoubleSide,
       });
     }
     if (family === "lit" || family === "custom") {
@@ -1776,9 +1793,8 @@ export class Editor3D {
             Math.max(0.05, maxX - minX),
             Math.max(0.05, maxY - minY),
             Math.max(0.05, maxZ - minZ),
-          ]);
+          ], (minY + maxY) / 2);
           label.position.x = (minX + maxX) / 2;
-          label.position.y += (minY + maxY) / 2;
           label.position.z = -(minZ + maxZ) / 2;
           group.add(label);
         }
@@ -1793,10 +1809,12 @@ export class Editor3D {
           new THREE.BoxGeometry(...size),
           new THREE.MeshBasicMaterial({
             color: "#ff7a1a", wireframe: true, transparent: true, opacity: 0.9,
-            // Toujours visible (ADR-0041) : le filaire traverse les
-            // autres meshes comme un gizmo d'éditeur, pour retrouver
-            // un modèle manquant même noyé dans la map.
-            depthTest: false,
+            // Profondeur normale (ADR-0047) : le filaire x-ray
+            // (depthTest false, ADR-0041) dessinait les bounds
+            // géants du terrain/montagnes à travers toute la scène
+            // (capture v46). L'étiquette bornée reste le repère
+            // toujours visible pour retrouver le modèle manquant.
+            depthTest: true,
           }),
         );
         // Centre des bounds Unity converti (Z nié) ; taille inchangée.
@@ -1815,9 +1833,8 @@ export class Editor3D {
         fill.name = "mesh-placeholder-fill";
         fill.userData.placeholderSize = size;
         group.add(fill);
-        const label = placeholderLabel(o.name, size);
+        const label = placeholderLabel(o.name, size, box.position.y);
         label.position.x = box.position.x;
-        label.position.y += box.position.y;
         label.position.z = box.position.z;
         group.add(label);
       }
@@ -1850,6 +1867,17 @@ export class Editor3D {
       const textSpec = panelTextSpecOf(o);
       if (textSpec) {
         group.add(rectSize ? textPlane(textSpec, rectSize) : textSprite(textSpec));
+      }
+      // Canvas / texte pur importés (RectTransform) : aucun fond
+      // dans Unity, seul le texte s'affiche. Le plan de base gris
+      // clair du kind créait d'immenses rectangles blancs derrière
+      // chaque texte (capture v46, ADR-0047).
+      if (!rectObjectHasBackground(
+        o.kind, !!rectSize, !!textSpec,
+        normalizeVrc(o.vrc).uiImage.enabled,
+      )) {
+        mesh.userData.hideBaseMesh = true;
+        mesh.visible = false;
       }
       if (objectMaterialSlots(o).some((slot) => slot.settings.unresolved)) {
         group.add(placeholderLabel(o.name, rectSize
@@ -1959,7 +1987,10 @@ export class Editor3D {
     return group;
   }
 
-  private updateObjectVisual(group: THREE.Group, o: GameObjectData) {
+  private updateObjectVisual(
+    group: THREE.Group, o: GameObjectData,
+    worldScale: ScaleTuple = [Math.abs(o.scale[0]) || 1, Math.abs(o.scale[1]) || 1, Math.abs(o.scale[2]) || 1],
+  ) {
     const slots = objectMaterialSlots(o);
     // MeshRenderer/Image désactivé (m_Enabled: 0, ADR-0040) : seul le
     // mesh direct de l'objet est masqué, enfants et gizmo restent —
@@ -1970,23 +2001,34 @@ export class Editor3D {
     for (const child of group.children) {
       if (child.name === "placeholder-label") {
         child.visible = true;
+        // Contre-échelle monde (ADR-0047) : étiquette ≤ 3 m monde
+        // quelle que soit l'échelle de l'objet/ancêtres.
+        const size = child.userData.placeholderBoundsSize as Vec3 | undefined;
+        if (size) {
+          const t = placeholderLabelTransform(
+            size,
+            (child.userData.placeholderBoundsCenterY as number | undefined) ?? 0,
+            worldScale,
+          );
+          child.scale.set(t.scale[0], t.scale[1], 1);
+          child.position.y = t.yLocal;
+        }
       } else if (child.name === "mesh-placeholder" || child.name === "mesh-placeholder-fill") {
         child.visible = true;
-        // Taille minimale lisible : bounds minuscules ou échelle
-        // quasi nulle ne doivent pas rendre le placeholder invisible
-        // ni insélectionnable (compensation locale, scène intacte).
+        // Taille minimale lisible en MONDE (ADR-0047) : bounds
+        // minuscules ou échelle quasi nulle ne doivent pas rendre
+        // le placeholder invisible, mais la compensation tient
+        // compte des ancêtres — sous un ancêtre immense, un
+        // placeholder déjà grand en monde n'est pas regonflé ×200.
         const size = child.userData.placeholderSize as Vec3 | undefined;
         if (size) {
-          child.scale.set(
-            Math.min(200, Math.max(1, 0.3 / Math.max(size[0] * Math.abs(o.scale[0]), 1e-6))),
-            Math.min(200, Math.max(1, 0.3 / Math.max(size[1] * Math.abs(o.scale[1]), 1e-6))),
-            Math.min(200, Math.max(1, 0.3 / Math.max(size[2] * Math.abs(o.scale[2]), 1e-6))),
-          );
+          child.scale.set(...placeholderMinCompensation(size, worldScale));
         }
       } else if (child.name === "mesh" || child.name === "mesh-part"
         || child.name === "panel-text") {
         child.visible = o.active && o.rendererEnabled !== false
-          && o.lodPreviewHidden !== true;
+          && o.lodPreviewHidden !== true
+          && child.userData.hideBaseMesh !== true;
       }
     }
     group.traverse((child) => {
@@ -2018,7 +2060,8 @@ export class Editor3D {
           if (!mat.wireframe) { mat.wireframe = true; mat.needsUpdate = true; }
           mat.transparent = true;
           mat.opacity = 0.9;
-          mat.depthTest = false;
+          // Profondeur normale (ADR-0047), pas de x-ray géant.
+          mat.depthTest = true;
           mat.depthWrite = false;
           return;
         }

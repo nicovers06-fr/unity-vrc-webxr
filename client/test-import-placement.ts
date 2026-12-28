@@ -1376,6 +1376,85 @@ ${instance(9001, G.bench, 0, rootMods(100000, 400000, G.bench, "Banc", [0, 0, 0]
 }
 
 
+// ---- ADR-0047 : matériau built-in + sous-asset matériau glTF ----
+// Capture v46 « textes en blanc » / filaires oranges géants : le
+// Default-Material built-in (guid f000…) et les sous-assets matériau
+// d'un modèle glTF (GUID du modèle, pas de .mat dans le zip)
+// étaient traités en « .mat absent du zip » = filaire orange
+// unresolved sur des objets pourtant résolus.
+{
+  const gltfGuid = "47".repeat(16);
+  const gltf = JSON.stringify({
+    asset: { version: "2.0" },
+    scene: 0,
+    scenes: [{ nodes: [0] }],
+    nodes: [{ name: "PancarteTexte", mesh: 0, scale: [67.5, 67.5, 67.5] }],
+    meshes: [{ name: "PancarteTexte", primitives: [{ attributes: { POSITION: 0 }, material: 0 }] }],
+    materials: [{
+      name: "BoisPancarte",
+      pbrMetallicRoughness: { baseColorFactor: [1, 0, 0, 1] },
+    }],
+    accessors: [{ bufferView: 0, componentType: 5126, count: 3, type: "VEC3" }],
+    bufferViews: [{ buffer: 0, byteLength: 36 }],
+    buffers: [{
+      byteLength: 36,
+      uri: "data:application/octet-stream;base64,"
+        + Buffer.from(new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]).buffer)
+          .toString("base64"),
+    }],
+  });
+  const go = (id: number, name: string, meshRef: string, matRef: string) => `--- !u!1 &${id}
+GameObject:
+  m_Component:
+  - component: {fileID: ${id + 1}}
+  - component: {fileID: ${id + 2}}
+  - component: {fileID: ${id + 3}}
+  m_Name: ${name}
+  m_IsActive: 1
+--- !u!4 &${id + 1}
+Transform:
+  m_GameObject: {fileID: ${id}}
+  m_LocalPosition: {x: 0, y: 0, z: 0}
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_Children: []
+  m_Father: {fileID: 0}
+--- !u!33 &${id + 2}
+MeshFilter:
+  m_GameObject: {fileID: ${id}}
+  m_Mesh: ${meshRef}
+--- !u!23 &${id + 3}
+MeshRenderer:
+  m_GameObject: {fileID: ${id}}
+  m_Enabled: 1
+  m_Materials:
+  - ${matRef}
+`;
+  const scene = `%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+${go(100, "CubeDefaut",
+    "{fileID: 10202, guid: 0000000000000000e000000000000000, type: 0}",
+    "{fileID: 10303, guid: 0000000000000000f000000000000000, type: 0}")}
+${go(200, "PancarteTexte",
+    `{fileID: 4300000, guid: ${gltfGuid}, type: 3}`,
+    `{fileID: 2100000, guid: ${gltfGuid}, type: 3}`)}`;
+  const imported = await importProjectZip(await zipOf([
+    { path: "Assets/Scenes/Test.unity", content: scene },
+    { path: "Assets/Models/vallee.gltf", content: gltf },
+    { path: "Assets/Models/vallee.gltf.meta", content: meta(gltfGuid) },
+  ]));
+  const cube = imported.scene.objects.find((o) => o.name === "CubeDefaut");
+  check("ADR-0047 matériau built-in Unity : pas unresolved orange",
+    Boolean(cube) && !cube?.material.unresolved,
+    JSON.stringify(cube?.material));
+  const pancarte = imported.scene.objects.find((o) => o.name === "PancarteTexte");
+  check("ADR-0047 sous-asset matériau glTF résolu depuis l'embarqué (rouge)",
+    Boolean(pancarte) && !pancarte?.material.unresolved
+    && pancarte?.color === "#ff0000",
+    JSON.stringify({ color: pancarte?.color, material: pancarte?.material }));
+}
+
+
 if (failed) {
   console.error("test-import-placement : ÉCHECS");
   process.exit(1);

@@ -38,6 +38,7 @@ compteurs).
 | `client/src/unityTransform.ts` | Algèbre de transform Unity pure (ADR-0039) + conversion Unity gaucher -> Three.js droitier anti-miroir (ADR-0041 : Z nié, euler (-x,-y,z), géométrie enroulement inversé) : Euler ZXY/YXZ, quaternion, matrices 4×4, décomposition — source unique import/aperçu/gizmo/reparentage/prefabs |
 | `client/src/Editor3D.ts` | Rendu Three.js (boucle rAF unique, resize coalescé dans la frame : `viewportResize.ts`, anti-clignotement), gizmos, WebXR, avatars, aperçu matériau par famille de shader, rotation YXZ, multi-matériaux par groupe, normal/émission, terrain multi-couches alphamap |
 | `client/src/unityYaml.ts`, `textLayout.ts` | Scalaires YAML façon Unity (décodage/encodage `\xE9`, ADR-0044) + mise en page texte pancartes TMP/UI pure (wrap, auto-size borné, ellipsis, alignements) |
+| `client/src/previewScale.ts` | Échelles d'aperçu bornées en monde (ADR-0047) : étiquette placeholder ≤ 3 m, compensation minimale monde ancêtres compris, fond Canvas/texte pur |
 | `client/src/groundTexture.ts` | Texture procédurale du sol par défaut et du preset Floor (damier gris Udon/TypeScript alternés, ADR-0031/0032) : même raster aperçu Scene + PNG export Unity, aucun binaire source ; Ground des nouveaux projets + Floor (anciens Floor au défaut exact migrés à la relecture, matériau personnalisé intact) |
 | `client/src/shaders.ts`, `viewportResize.ts` | Catalogue des 31 shaders Unity/VRChat (source unique Inspector/aperçu/export/import/validations/WebMCP) + gate de resize anti-clignotement |
 | `client/src/udon.ts`, `udonAssist.ts`, `highlight.ts`, `ScriptEditor.tsx` | Sous-ensemble TS → UdonSharp, aide à l'écriture, coloration syntaxique |
@@ -354,6 +355,20 @@ ci-dessus font foi.
     portails tombaient à l'opposé des interactions (diagnostic
     positions monde vallée : rose vs spawn, karaoké vs écran ProTV).
     FBX/OBJ gardent leur miroir Z d'import Unity natif.
+
+29. **Aides d'aperçu bornées en monde + fonds UI** (ADR-0047) :
+    étiquette de placeholder ≤ 3 m monde et compensation de taille
+    minimale calculées avec l'échelle monde (ancêtres compris,
+    `previewScale.ts`) — jamais dimensionnées en local puis
+    multipliées par l'échelle du nœud (glTF 67,5 = texte de 162 m,
+    « textes en blanc » v46) ; filaire placeholder/unresolved en
+    profondeur normale (pas de x-ray géant, étiquette bornée seule
+    toujours visible) ; Canvas et texte pur RectTransform sans fond
+    (aucun rectangle blanc derrière le texte, Image/bouton gardent
+    le leur) ; matériau built-in Unity (guid f000…/e000…) et
+    sous-assets matériau d'un modèle FBX/OBJ/glTF (GUID du modèle)
+    résolus (défaut/embarqué), jamais « .mat absent du zip » orange
+    sur un objet résolu.
 
 ## Workflow de changement
 

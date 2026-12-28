@@ -1638,12 +1638,21 @@ async function importProjectZipInner(
     return promise;
   };
 
-  /** Pose un matériau .mat sur un slot du renderer (modification prefab). */
-  const applyMaterialSlot = (
+  /**
+   * Pose un matériau sur un slot du renderer (modification prefab) :
+   * .mat du zip, matériau built-in Unity (Default-Material, jamais
+   * « absent du zip »), ou sous-asset matériau d'un modèle
+   * FBX/OBJ/glTF (GUID du modèle, fileID du .meta — glTFast/FBX
+   * créent ces sous-assets, ils n'ont pas de .mat dans le zip :
+   * les traiter en unresolved peignait le modèle en filaire orange
+   * alors que son matériau embarqué est connu, ADR-0047).
+   */
+  const applyMaterialSlot = async (
     o: GameObjectData, slotIndex: number, guid: string,
-  ): void => {
+    fileId?: number,
+  ): Promise<void> => {
     const material = materialsByGuid.get(guid);
-    const slot: MaterialSlotSettings = material
+    let slot: MaterialSlotSettings | undefined = material
       ? {
         color: material.color,
         roughness: material.roughness,
@@ -1652,13 +1661,47 @@ async function importProjectZipInner(
           { ...o.material, ...material.material }, o.kind,
         ),
       }
-      : {
-        color: "#ffffff", roughness: 0.5, metalness: 0,
-        settings: normalizeMaterial({
-          sourceMaterialGuid: guid,
-          unresolved: "matériau .mat absent du zip (placeholder orange dans l'aperçu, référence GUID conservée pour Unity)",
-        }, o.kind),
-      };
+      : guid === "0000000000000000f000000000000000"
+        || guid === "0000000000000000e000000000000000"
+        ? {
+          color: "#ffffff", roughness: 0.5, metalness: 0,
+          settings: normalizeMaterial({}, o.kind),
+        }
+        : undefined;
+    if (!slot) {
+      const modelPath = pathByGuid.get(guid);
+      if (modelPath && ["fbx", "obj", "gltf", "glb"].includes(extOf(modelPath))) {
+        const model = await loadModel(guid);
+        if (model?.materials?.length) {
+          const subName = fileId !== undefined
+            ? modelFileIdNamesByGuid.get(guid)?.get(fileId)?.name
+            : undefined;
+          let index = subName
+            ? model.materials.findIndex((m) => m.name === subName)
+            : -1;
+          if (index < 0) index = Math.min(slotIndex, model.materials.length - 1);
+          const embedded = await embeddedMaterialSlots(model, [index], modelPath);
+          const first = embedded[0];
+          if (first) {
+            slot = {
+              ...first,
+              settings: normalizeMaterial({
+                ...first.settings,
+                sourceMaterialGuid: guid,
+                sourceMaterialName: model.materials[index]?.name ?? first.settings.sourceMaterialName,
+              }, o.kind),
+            };
+          }
+        }
+      }
+    }
+    slot ??= {
+      color: "#ffffff", roughness: 0.5, metalness: 0,
+      settings: normalizeMaterial({
+        sourceMaterialGuid: guid,
+        unresolved: "matériau .mat absent du zip (placeholder orange dans l'aperçu, référence GUID conservée pour Unity)",
+      }, o.kind),
+    };
     const slots = o.materials ? [...o.materials] : [{
       color: o.color, roughness: o.roughness, metalness: o.metalness,
       settings: o.material,
@@ -2174,7 +2217,7 @@ async function importProjectZipInner(
         const slotIndex = Number(
           /^m_Materials\.Array\.data\[(\d+)\]$/.exec(mod.propertyPath)?.[1] ?? 0,
         );
-        applyMaterialSlot(target, slotIndex, ref.guid);
+        await applyMaterialSlot(target, slotIndex, ref.guid, ref.fileId);
         apply();
       } else if (mod.propertyPath === "m_Materials.Array.size" && Number.isFinite(value)) {
         const size = Math.max(0, Math.floor(value));
@@ -2327,7 +2370,7 @@ async function importProjectZipInner(
           ignore("textures référencées absentes du zip", rootField);
         }
       } else if (ref?.guid && rootField === "m_Material") {
-        applyMaterialSlot(target, 0, ref.guid);
+        await applyMaterialSlot(target, 0, ref.guid, ref.fileId);
         apply();
       } else if (ref?.guid) {
         ignore(
@@ -2666,9 +2709,12 @@ async function importProjectZipInner(
           }, false);
         }
       } else if (doc.cls === 23 || doc.cls === 137) {
-        const guids = [...body.matchAll(/- \{fileID: \d+, guid: ([0-9a-fA-F]{32})/g)]
-          .map((m) => (m[1] ?? "").toLowerCase());
-        guids.forEach((guid, i) => applyMaterialSlot(target, i, guid));
+        const refs = [...body.matchAll(/- \{fileID: (-?\d+), guid: ([0-9a-fA-F]{32})/g)];
+        for (const [i, m] of refs.entries()) {
+          await applyMaterialSlot(
+            target, i, (m[2] ?? "").toLowerCase(), Number(m[1] ?? 0),
+          );
+        }
         target.rendererEnabled = enabled ? undefined : false;
       } else if (doc.cls === 212) {
         const spriteRef = /m_Sprite: \{fileID: (-?\d+)(?:, guid: ([0-9a-fA-F]{32}))?/.exec(body);
@@ -2782,6 +2828,26 @@ async function importProjectZipInner(
           ...o.material,
           unresolved: `sprite/texture absent du zip (GUID …${ref.guid.slice(-6)}) — placeholder orange dans l'aperçu, référence conservée pour Unity`,
         };
+      }
+    }
+    // Matériaux unresolved dont le GUID est en fait un modèle du
+    // zip (sous-asset glTFast/FBX) ou le built-in Unity : résolus
+    // depuis le matériau embarqué / par défaut, pas en filaire
+    // orange sur un objet résolu (ADR-0047).
+    for (const o of objects) {
+      const slots = o.materials ?? [{
+        color: o.color, roughness: o.roughness, metalness: o.metalness,
+        settings: o.material,
+      }];
+      for (const [i, slot] of slots.entries()) {
+        const guid = slot.settings.sourceMaterialGuid;
+        if (!slot.settings.unresolved || !guid) continue;
+        const path = pathByGuid.get(guid);
+        if (guid === "0000000000000000f000000000000000"
+          || guid === "0000000000000000e000000000000000"
+          || (path && ["fbx", "obj", "gltf", "glb"].includes(extOf(path)))) {
+          await applyMaterialSlot(o, i, guid);
+        }
       }
     }
     // Layout RectTransform final (ADR-0042) : après dépliage et
