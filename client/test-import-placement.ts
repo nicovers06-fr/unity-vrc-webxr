@@ -25,7 +25,11 @@ import {
   buildUnityExport, layoutRectTransforms, parseUnityYaml, zipFiles,
   type GameObjectData,
 } from "./src/model";
-import { importProjectZip } from "./src/projectZip";
+import { decodeZipEntryName, importProjectZip } from "./src/projectZip";
+import {
+  decodeUnityYamlScalar, encodeUnityYamlScalar,
+} from "./src/unityYaml";
+import { alignedLineX, layoutPanelText } from "./src/textLayout";
 import {
   eulerDegFromQuatUnity, localMatrixUnity, multiplyMat4,
   quatFromEulerDegUnity, transformPoint,
@@ -855,7 +859,7 @@ ${instance(9001, G.bench, 0,
     && near(worldPos(imported.scene.objects, assise as GameObjectData)[2], -3),
     JSON.stringify({ root: root?.pos, assise: assise && worldPos(imported.scene.objects, assise) }));
   check("ADR-0043 diagnostic : positions monde listées avec chemin Hierarchy",
-    imported.worldPositionsText.includes("Banc (1) / Banc / Assise\tmonde=(7, 0.6, -3)"),
+    imported.worldPositionsText.includes("Banc (1) / Assise\tmonde=(7, 0.6, -3)"),
     imported.worldPositionsText);
 }
 
@@ -1013,6 +1017,362 @@ RectTransform:
     && near(root?.scale[0] ?? 0, 0.01)
     && near(w[0] ?? NaN, 5) && near(w[1] ?? NaN, 2) && near(w[2] ?? NaN, -6),
     JSON.stringify({ root: root && { pos: root.pos, rot: root.rot, scale: root.scale }, w }));
+}
+
+
+// ---- ADR-0044 : capture vallée (titre xE9, pancarte tronquée,
+// bancs éclatés, placeholders blancs) ----
+
+// (a) Scalaires YAML Unity : \xE9 décodé, encodage aller-retour.
+{
+  check("ADR-0044 YAML : \"Vall\\xE9e\" décodé en Vallée",
+    decodeUnityYamlScalar('"Portfolio XR - Vall\\xE9e alpine"')
+      === "Portfolio XR - Vallée alpine");
+  check("ADR-0044 YAML : \\n, \\u, simple-quoté et plain",
+    decodeUnityYamlScalar('"Ligne 1\\nLigne 2 \\u00e0"') === "Ligne 1\nLigne 2 à"
+    && decodeUnityYamlScalar("'l''entr\\u00e9e'") === "l'entr\\u00e9e"
+    && decodeUnityYamlScalar("Banc") === "Banc");
+  const encoded = encodeUnityYamlScalar("Pancarte à l'entrée");
+  check("ADR-0044 YAML : encodage façon Unity + aller-retour",
+    encoded === '"Pancarte \\xE0 l\'entr\\xE9e"'
+    && decodeUnityYamlScalar(encoded) === "Pancarte à l'entrée"
+    && encodeUnityYamlScalar("Banc") === "Banc",
+    encoded);
+}
+
+// (b) Noms d'entrées zip : flag UTF-8, CP437 sans flag, champ 0x7075.
+{
+  const cp437 = new Uint8Array([... "Assets/Vall"].map((c) => c.charCodeAt(0))
+    .concat([0x82], [..."e.unity"].map((c) => c.charCodeAt(0))));
+  check("ADR-0044 zip : nom CP437 sans flag UTF-8 décodé",
+    decodeZipEntryName(cp437, 0) === "Assets/Vallée.unity",
+    decodeZipEntryName(cp437, 0));
+  const utf8 = new TextEncoder().encode("Assets/Vallée.unity");
+  check("ADR-0044 zip : nom UTF-8 avec ou sans flag",
+    decodeZipEntryName(utf8, 0x800) === "Assets/Vallée.unity"
+    && decodeZipEntryName(utf8, 0) === "Assets/Vallée.unity");
+  const unicodeName = new TextEncoder().encode("Assets/Vallée.unity");
+  const extra = new Uint8Array(4 + 5 + unicodeName.length);
+  extra[0] = 0x75; extra[1] = 0x70;
+  const fieldSize = 5 + unicodeName.length;
+  extra[2] = fieldSize & 0xff; extra[3] = fieldSize >> 8;
+  extra[4] = 1;
+  extra.set(unicodeName, 9);
+  check("ADR-0044 zip : champ extra 0x7075 prioritaire",
+    decodeZipEntryName(cp437, 0, extra) === "Assets/Vallée.unity");
+}
+
+// (c) Mise en page texte : wrap, auto-size borné, ellipsis, alignement.
+{
+  const measure = (line: string, fontSize: number) => line.length * fontSize * 0.5;
+  const spec = {
+    text: "Portfolio XR Expériences", alignment: "Left" as const,
+    verticalAlignment: "Middle" as const, fontSize: 40,
+    autoSizing: false, fontSizeMin: 0, fontSizeMax: 0,
+    overflowMode: "Overflow" as const, color: "#ffffff", wrap: true,
+  };
+  const wrapped = layoutPanelText(spec, 300, 200, measure);
+  check("ADR-0044 texte : retour à la ligne dans le rect",
+    wrapped.lines.length === 2
+    && wrapped.lines.every((l) => measure(l, wrapped.fontSize) <= 300),
+    JSON.stringify(wrapped));
+  const auto = layoutPanelText(
+    { ...spec, autoSizing: true, fontSizeMin: 10, fontSizeMax: 80 },
+    300, 60, measure,
+  );
+  check("ADR-0044 texte : auto-size réduit pour tenir en hauteur",
+    auto.fontSize < 80 && auto.fontSize >= 10
+    && auto.lines.length * auto.lineHeight <= 60 + 1e-6,
+    JSON.stringify(auto));
+  const ellipsis = layoutPanelText(
+    { ...spec, text: "Portfolio XR", wrap: false, overflowMode: "Ellipsis" },
+    120, 60, measure,
+  );
+  check("ADR-0044 texte : débordement Ellipsis tronqué proprement",
+    ellipsis.truncated && (ellipsis.lines[0] ?? "").endsWith("…")
+    && measure(ellipsis.lines[0] ?? "", ellipsis.fontSize) <= 120,
+    JSON.stringify(ellipsis));
+  check("ADR-0044 texte : alignement gauche/centre/droite",
+    alignedLineX("Left", 300, 100) === 0
+    && alignedLineX("Center", 300, 100) === 100
+    && alignedLineX("Right", 300, 100) === 200);
+}
+
+// (d) Projet réel : productName \xE9, nom d'objet et texte TMP décodés,
+// alignement/auto-size/débordement relus, matériau absent marqué.
+{
+  const G = { mat: "ab".repeat(16), sprite: "cd".repeat(16) };
+  const scene = `%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!1 &1000
+GameObject:
+  m_Name: "Pancarte \\xE0 l'entr\\xE9e"
+  m_TagString: Untagged
+  m_Layer: 5
+  m_IsActive: 1
+--- !u!224 &1001
+RectTransform:
+  m_GameObject: {fileID: 1000}
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 0, y: 2, z: 0}
+  m_LocalScale: {x: 0.01, y: 0.01, z: 0.01}
+  m_Children: []
+  m_Father: {fileID: 0}
+  m_AnchorMin: {x: 0.5, y: 0.5}
+  m_AnchorMax: {x: 0.5, y: 0.5}
+  m_AnchoredPosition: {x: 0, y: 0}
+  m_SizeDelta: {x: 400, y: 100}
+  m_Pivot: {x: 0.5, y: 0.5}
+--- !u!114 &1002
+MonoBehaviour:
+  m_GameObject: {fileID: 1000}
+  m_Enabled: 1
+  m_Script: {fileID: 11500000, guid: ${"00".repeat(16)}, type: 3}
+  m_Name:
+  m_EditorClassIdentifier: Unity.TextMeshPro::TMPro.TextMeshProUGUI
+  m_text: "Portfolio XR\\nExp\\xE9riences XR"
+  m_fontSize: 36
+  m_enableAutoSizing: 1
+  m_fontSizeMin: 18
+  m_fontSizeMax: 72
+  m_horizontalAlignment: 1
+  m_verticalAlignment: 2
+  m_overflowMode: 1
+  m_fontColor: {r: 1, g: 0.5, b: 0, a: 1}
+--- !u!1 &2000
+GameObject:
+  m_Name: BoiteBlanche
+  m_TagString: Untagged
+  m_Layer: 0
+  m_IsActive: 1
+--- !u!4 &2001
+Transform:
+  m_GameObject: {fileID: 2000}
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 3, y: 0.5, z: -2}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_Children: []
+  m_Father: {fileID: 0}
+--- !u!33 &2002
+MeshFilter:
+  m_GameObject: {fileID: 2000}
+  m_Mesh: {fileID: 10202, guid: 0000000000000000e000000000000000, type: 0}
+--- !u!23 &2003
+MeshRenderer:
+  m_GameObject: {fileID: 2000}
+  m_Enabled: 1
+  m_Materials:
+  - {fileID: 2100000, guid: ${G.mat}, type: 2}
+--- !u!1 &3000
+GameObject:
+  m_Name: ImageSansSprite
+  m_TagString: Untagged
+  m_Layer: 5
+  m_IsActive: 1
+--- !u!224 &3001
+RectTransform:
+  m_GameObject: {fileID: 3000}
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 1, y: 1, z: 0}
+  m_LocalScale: {x: 0.01, y: 0.01, z: 0.01}
+  m_Children: []
+  m_Father: {fileID: 0}
+  m_AnchorMin: {x: 0.5, y: 0.5}
+  m_AnchorMax: {x: 0.5, y: 0.5}
+  m_AnchoredPosition: {x: 0, y: 0}
+  m_SizeDelta: {x: 100, y: 100}
+  m_Pivot: {x: 0.5, y: 0.5}
+--- !u!114 &3002
+MonoBehaviour:
+  m_GameObject: {fileID: 3000}
+  m_Enabled: 1
+  m_Script: {fileID: 11500000, guid: ${"00".repeat(16)}, type: 3}
+  m_Name:
+  m_EditorClassIdentifier: UnityEngine.UI::UnityEngine.UI.Image
+  m_Sprite: {fileID: 21300000, guid: ${G.sprite}, type: 3}
+  m_PreserveAspect: 1
+  m_Color: {r: 1, g: 1, b: 1, a: 1}
+`;
+  const settings = `%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!129 &1
+PlayerSettings:
+  productName: "Portfolio XR - Vall\\xE9e alpine"
+`;
+  const imported = await importProjectZip(await zipOf([
+    { path: "Assets/Scenes/Vallée.unity", content: scene },
+    { path: "ProjectSettings/ProjectSettings.asset", content: settings },
+  ]));
+  check("ADR-0044 titre : productName \\xE9 décodé (plus de « Vall xE9e »)",
+    imported.projectName === "Portfolio XR - Vallée alpine",
+    imported.projectName);
+  const pancarte = imported.scene.objects.find((o) => o.name.startsWith("Pancarte"));
+  const tmp = pancarte?.vrc.textMeshPro;
+  check("ADR-0044 pancarte : nom/texte décodés, alignement gauche, auto-size, ellipsis",
+    pancarte?.name === "Pancarte à l'entrée"
+    && tmp?.text === "Portfolio XR\nExpériences XR"
+    && tmp?.alignment === "Left" && tmp?.verticalAlignment === "Middle"
+    && tmp?.autoSizing === true && tmp?.fontSizeMin === 18
+    && tmp?.fontSizeMax === 72 && tmp?.overflowMode === "Ellipsis"
+    && tmp?.color === "#ff8000",
+    JSON.stringify({ name: pancarte?.name, tmp }));
+  const boite = imported.scene.objects.find((o) => o.name === "BoiteBlanche");
+  const image = imported.scene.objects.find((o) => o.name === "ImageSansSprite");
+  check("ADR-0044 placeholders : .mat/sprite absents marqués non résolus (orange nommé)",
+    Boolean(boite?.material.unresolved) && Boolean(image?.material.unresolved),
+    JSON.stringify({
+      boite: boite?.material.unresolved, image: image?.material.unresolved,
+    }));
+}
+
+// (e) Banc FBX racine unique tournée : les mods d'instance remplacent
+// le transform du nœud racine (pré-rotation comprise), pas de double
+// rotation par racine synthétique.
+{
+  const G = { bench: "ef".repeat(16) };
+  const fbx = `FBXHeaderExtension:  {
+  FBXVersion: 7400
+}
+GlobalSettings:  {
+  Properties70:  {
+    P: "UnitScaleFactor", "double", "Number", "",100
+  }
+}
+Objects:  {
+  Geometry: 1001, "Geometry::Assise", "Mesh" {
+    Vertices: *9 {
+      a: 0,0,0, 1,0,0, 0,1,0
+    }
+    PolygonVertexIndex: *3 {
+      a: 0,1,-3
+    }
+  }
+  Model: 2001, "Model::Banc", "Null" {
+    Properties70:  {
+      P: "Lcl Translation", "Lcl Translation", "", "A",0,0,0
+      P: "Lcl Rotation", "Lcl Rotation", "", "A",-90,0,0
+    }
+  }
+  Model: 2002, "Model::Assise", "Mesh" {
+    Properties70:  {
+      P: "Lcl Translation", "Lcl Translation", "", "A",0,0.45,0
+    }
+  }
+}
+Connections:  {
+  C: "OO",1001,2002
+  C: "OO",2002,2001
+  C: "OO",2001,0
+}
+`;
+  // Rotation d'instance Unity : base du nœud racine convertie
+  // (Rx +90 après conjugaison miroir Z) puis yaw +30 dans Unity.
+  const q = quatFromEulerDegUnity([90, 30, 0]);
+  const scene = `%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+${instance(9001, G.bench, 0,
+    mod(100000, G.bench, "m_Name", "Banc tourné")
+    + mod(400000, G.bench, "m_LocalPosition.x", 10)
+    + mod(400000, G.bench, "m_LocalPosition.y", 0)
+    + mod(400000, G.bench, "m_LocalPosition.z", 5)
+    + mod(400000, G.bench, "m_LocalRotation.x", q[0])
+    + mod(400000, G.bench, "m_LocalRotation.y", q[1])
+    + mod(400000, G.bench, "m_LocalRotation.z", q[2])
+    + mod(400000, G.bench, "m_LocalRotation.w", q[3])
+    + mod(400000, G.bench, "m_LocalScale.x", 1)
+    + mod(400000, G.bench, "m_LocalScale.y", 1)
+    + mod(400000, G.bench, "m_LocalScale.z", 1))}`;
+  const metaTable = `ModelImporter:
+  internalIDToNameTable:
+  - first: {1: 100000}
+    second: Banc
+  - first: {4: 400000}
+    second: Banc
+  - first: {1: 555001}
+    second: Assise
+  - first: {4: 555002}
+    second: Assise
+`;
+  const imported = await importProjectZip(await zipOf([
+    { path: "Assets/Scenes/Test.unity", content: scene },
+    { path: "Assets/Models/Banc.fbx", content: fbx },
+    { path: "Assets/Models/Banc.fbx.meta", content: meta(G.bench, metaTable) },
+  ]));
+  const root = imported.scene.objects.find((o) => o.name === "Banc tourné");
+  const assise = imported.scene.objects.find((o) => o.name === "Assise");
+  const w = assise ? worldPos(imported.scene.objects, assise) : [NaN, NaN, NaN];
+  // R = Ry(30)·Rx(90) appliquée à (0, 0.45, 0) = (0.225, 0, 0.3897).
+  check("ADR-0044 banc tourné : racine unique fusionnée, assise monde (10.225, 0, 5.39)",
+    Boolean(root) && root?.parentId === null
+    && assise?.parentId === root?.id
+    && near(w[0] ?? NaN, 10.225, 1e-3) && near(w[1] ?? NaN, 0, 1e-3)
+    && near(w[2] ?? NaN, 5.3897, 1e-3),
+    JSON.stringify({ root: root && { pos: root.pos, rot: root.rot }, w }));
+}
+
+// (f) Géométries homonymes : assetId distincts, pas de pièce partagée.
+{
+  const G = { bench: "98".repeat(16) };
+  const geo = (id: number, x: number) => `  Geometry: ${id}, "Geometry::Cube", "Mesh" {
+    Vertices: *9 {
+      a: ${x},0,0, ${x + 1},0,0, ${x},1,0
+    }
+    PolygonVertexIndex: *3 {
+      a: 0,1,-3
+    }
+  }
+`;
+  const fbx = `FBXHeaderExtension:  {
+  FBXVersion: 7400
+}
+GlobalSettings:  {
+  Properties70:  {
+    P: "UnitScaleFactor", "double", "Number", "",100
+  }
+}
+Objects:  {
+${geo(1001, 0)}${geo(1002, 5)}  Model: 2001, "Model::Banc", "Null" {
+    Properties70:  {
+      P: "Lcl Translation", "Lcl Translation", "", "A",0,0,0
+    }
+  }
+  Model: 2002, "Model::PiedGauche", "Mesh" {
+    Properties70:  {
+      P: "Lcl Translation", "Lcl Translation", "", "A",-0.8,0,0
+    }
+  }
+  Model: 2003, "Model::PiedDroit", "Mesh" {
+    Properties70:  {
+      P: "Lcl Translation", "Lcl Translation", "", "A",0.8,0,0
+    }
+  }
+}
+Connections:  {
+  C: "OO",1001,2002
+  C: "OO",1002,2003
+  C: "OO",2002,2001
+  C: "OO",2003,2001
+  C: "OO",2001,0
+}
+`;
+  const scene = `%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+${instance(9001, G.bench, 0, rootMods(100000, 400000, G.bench, "Banc", [0, 0, 0]))}`;
+  const imported = await importProjectZip(await zipOf([
+    { path: "Assets/Scenes/Test.unity", content: scene },
+    { path: "Assets/Models/Banc.fbx", content: fbx },
+    { path: "Assets/Models/Banc.fbx.meta", content: meta(G.bench) },
+  ]));
+  const gauche = imported.scene.objects.find((o) => o.name === "PiedGauche");
+  const droit = imported.scene.objects.find((o) => o.name === "PiedDroit");
+  check("ADR-0044 pièces homonymes : géométries distinctes (assetId + bounds)",
+    Boolean(gauche?.meshAsset?.assetId) && Boolean(droit?.meshAsset?.assetId)
+    && gauche?.meshAsset?.assetId !== droit?.meshAsset?.assetId
+    && near(gauche?.meshAsset?.boundsMin[0] ?? NaN, 0)
+    && near(droit?.meshAsset?.boundsMin[0] ?? NaN, 5),
+    JSON.stringify({
+      gauche: gauche?.meshAsset, droit: droit?.meshAsset,
+    }));
 }
 
 

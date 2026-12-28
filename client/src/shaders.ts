@@ -303,6 +303,13 @@ export interface MaterialSettings {
   sourceMaterialGuid: string;
   sourceMaterialName: string;
   sourceShaderName: string;
+  /**
+   * Raison honnête si le matériau/texture n'a pas pu être résolu à
+   * l'import (.mat ou sprite absent du zip) : l'aperçu montre un
+   * placeholder orange nommé au lieu d'un mesh/plan blanc silencieux
+   * (ADR-0044). Absent = matériau résolu ou créé dans l'éditeur.
+   */
+  unresolved?: string;
   // Terrain Unity importé : couches + alphamap de mélange (aperçu).
   terrainLayers?: TerrainLayerSettings[];
   terrainAlphamapTextureId?: string;
@@ -498,6 +505,8 @@ export function normalizeMaterial(raw: unknown, kind?: string): MaterialSettings
       && /^[0-9a-f]{32}$/.test(o.sourceMaterialGuid) ? o.sourceMaterialGuid : "",
     sourceMaterialName: shortText(o.sourceMaterialName),
     sourceShaderName: shortText(o.sourceShaderName),
+    ...(typeof o.unresolved === "string" && o.unresolved.trim()
+      ? { unresolved: o.unresolved.trim().slice(0, 240) } : {}),
     ...(terrainLayers.length ? { terrainLayers } : {}),
     ...(importedTexId(o.terrainAlphamapTextureId)
       ? { terrainAlphamapTextureId: importedTexId(o.terrainAlphamapTextureId) }

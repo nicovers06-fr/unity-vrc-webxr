@@ -8,9 +8,14 @@ import * as THREE from "three";
 import { TransformControls } from "three/addons/controls/TransformControls.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import {
-  isLightKind, isMeshKind, layoutRectTransforms, objectMaterialSlots,
+  isLightKind, isMeshKind, layoutRectTransforms, normalizeVrc,
+  objectMaterialSlots,
   type GameObjectData, type SceneData, type Vec3,
 } from "./model";
+import {
+  alignedBlockY, alignedLineX, layoutPanelText,
+  type PanelTextSpec,
+} from "./textLayout";
 import {
   normalizeMaterial, shaderSpec, type MaterialSlotSettings,
 } from "./shaders";
@@ -427,35 +432,133 @@ const COMPOSITE_PARTS: Partial<Record<GameObjectData["kind"], {
 };
 
 // Libellé affiché sur les panneaux/éléments UI dans la vue Scene.
-function panelTextOf(o: GameObjectData): string {
-  const v = o.vrc;
-  if (!v) return "";
-  if (v.textMeshPro?.enabled && v.textMeshPro.text) return v.textMeshPro.text;
-  if (v.uiText?.enabled && v.uiText.text) return v.uiText.text;
-  if (v.uiButton?.enabled && v.uiButton.text) return v.uiButton.text;
-  if (v.uiToggle?.enabled && v.uiToggle.label) return v.uiToggle.label;
-  if (v.uiInputField?.enabled) return v.uiInputField.text || v.uiInputField.placeholder;
-  if (v.uiDropdown?.enabled) {
-    const options = v.uiDropdown.options.split(",").map((x) => x.trim()).filter(Boolean);
-    return `${options[v.uiDropdown.value] ?? ""} ▾`;
+// Spec complète (ADR-0044) : alignement, taille de police du rect,
+// auto-size TMP et débordement — l'ancien sprite centré à police fixe
+// condensée décalait/tronquait les pancartes (« tfolio XR »).
+function panelTextSpecOf(o: GameObjectData): PanelTextSpec | null {
+  const v = normalizeVrc(o.vrc);
+  const base: PanelTextSpec = {
+    text: "", alignment: "Center", verticalAlignment: "Middle",
+    fontSize: 0, autoSizing: true, fontSizeMin: 0, fontSizeMax: 0,
+    overflowMode: "Overflow", color: "#ffffff", wrap: true,
+  };
+  if (v.textMeshPro.enabled && v.textMeshPro.text) {
+    return {
+      ...base, text: v.textMeshPro.text,
+      alignment: v.textMeshPro.alignment,
+      verticalAlignment: v.textMeshPro.verticalAlignment,
+      fontSize: v.textMeshPro.fontSize,
+      autoSizing: v.textMeshPro.autoSizing,
+      fontSizeMin: v.textMeshPro.fontSizeMin,
+      fontSizeMax: v.textMeshPro.fontSizeMax,
+      overflowMode: v.textMeshPro.overflowMode,
+      color: v.textMeshPro.color,
+    };
   }
-  if (v.urlInputField) return "https://…";
-  return "";
+  if (v.uiText.enabled && v.uiText.text) {
+    return {
+      ...base, text: v.uiText.text,
+      alignment: v.uiText.alignment,
+      verticalAlignment: v.uiText.verticalAlignment,
+      fontSize: v.uiText.fontSize,
+      autoSizing: false,
+      overflowMode: v.uiText.overflowMode,
+      color: v.uiText.color,
+      wrap: v.uiText.overflowMode !== "Overflow",
+    };
+  }
+  if (v.uiButton.enabled && v.uiButton.text) return { ...base, text: v.uiButton.text };
+  if (v.uiToggle.enabled && v.uiToggle.label) {
+    return { ...base, text: v.uiToggle.label, alignment: "Left" };
+  }
+  if (v.uiInputField.enabled) {
+    const text = v.uiInputField.text || v.uiInputField.placeholder;
+    return text ? { ...base, text, alignment: "Left" } : null;
+  }
+  if (v.uiDropdown.enabled) {
+    const options = v.uiDropdown.options.split(",").map((x) => x.trim()).filter(Boolean);
+    return { ...base, text: `${options[v.uiDropdown.value] ?? ""} ▾`, alignment: "Left" };
+  }
+  if (v.urlInputField) return { ...base, text: "https://…", alignment: "Left" };
+  return null;
 }
 
-function textSprite(text: string, width = 0.92, height = 0.23): THREE.Sprite {
+/** Dessine le texte disposé (textLayout) dans un canvas W×H px. */
+function drawPanelText(
+  canvas: HTMLCanvasElement,
+  spec: PanelTextSpec,
+  rectWidth: number,
+): void {
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  const pxPerUnit = canvas.width / Math.max(1, Math.abs(rectWidth));
+  const specPx: PanelTextSpec = {
+    ...spec,
+    fontSize: spec.fontSize * pxPerUnit,
+    fontSizeMin: spec.fontSizeMin * pxPerUnit,
+    fontSizeMax: spec.fontSizeMax * pxPerUnit,
+  };
+  const measure = (line: string, fontSize: number): number => {
+    ctx.font = `bold ${Math.max(1, fontSize)}px system-ui, sans-serif`;
+    return ctx.measureText(line).width;
+  };
+  const laid = layoutPanelText(specPx, canvas.width, canvas.height, measure);
+  ctx.fillStyle = spec.color;
+  ctx.font = `bold ${Math.max(1, laid.fontSize)}px system-ui, sans-serif`;
+  ctx.textAlign = "left";
+  ctx.textBaseline = "middle";
+  const blockY = alignedBlockY(
+    spec.verticalAlignment, canvas.height, laid.lines.length * laid.lineHeight,
+  );
+  laid.lines.forEach((line, i) => {
+    const x = alignedLineX(spec.alignment, canvas.width, measure(line, laid.fontSize));
+    ctx.fillText(line, x, blockY + (i + 0.5) * laid.lineHeight);
+  });
+}
+
+/**
+ * Texte de pancarte RectTransform : un plan exactement à la taille du
+ * rect (ancrage/pivot déjà dans la position de l'objet), texte disposé
+ * dedans comme TMP — plus de sprite centré qui déborde du panneau.
+ */
+function textPlane(spec: PanelTextSpec, rectSize: [number, number]): THREE.Mesh {
+  const width = Math.max(0.01, Math.abs(rectSize[0]));
+  const height = Math.max(0.01, Math.abs(rectSize[1]));
+  const canvas = document.createElement("canvas");
+  const longSide = 1024;
+  if (width >= height) {
+    canvas.width = longSide;
+    canvas.height = Math.max(64, Math.round(longSide * height / width));
+  } else {
+    canvas.height = longSide;
+    canvas.width = Math.max(64, Math.round(longSide * width / height));
+  }
+  drawPanelText(canvas, spec, width);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  const mesh = new THREE.Mesh(
+    new THREE.PlaneGeometry(width, height),
+    new THREE.MeshBasicMaterial({
+      map: tex, transparent: true, side: THREE.DoubleSide, depthWrite: false,
+    }),
+  );
+  mesh.name = "panel-text";
+  mesh.position.z = 0.06;
+  mesh.renderOrder = 5;
+  return mesh;
+}
+
+/** Texte sans RectTransform (panneau prêt à poser) : sprite ajusté. */
+function textSprite(spec: PanelTextSpec, width = 0.92, height = 0.23): THREE.Sprite {
   const canvas = document.createElement("canvas");
   canvas.width = 1024; canvas.height = 256;
-  const ctx = canvas.getContext("2d");
-  if (ctx) {
-    ctx.fillStyle = "#ffffff";
-    ctx.font = "bold 92px system-ui, sans-serif";
-    ctx.textAlign = "center"; ctx.textBaseline = "middle";
-    const lines = text.split("\n").slice(0, 3);
-    lines.forEach((line, i) => {
-      ctx.fillText(line, 512, 128 + (i - (lines.length - 1) / 2) * 100, 980);
-    });
-  }
+  drawPanelText(canvas, {
+    ...spec,
+    fontSize: spec.fontSize > 0 && spec.fontSize <= 4
+      ? spec.fontSize * 64 : 92,
+    autoSizing: true, fontSizeMin: 24, fontSizeMax: 110,
+  }, 1024);
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false }));
@@ -490,6 +593,21 @@ function nametagSprite(label: string, color: string): THREE.Sprite {
   sprite.scale.set(1.5, 0.375, 1);
   sprite.renderOrder = 10;
   return sprite;
+}
+
+/**
+ * Étiquette du nom d'un placeholder (modèle/matériau/texture non
+ * résolu) : orange nommé dans la vue, pas une boîte blanche anonyme
+ * (ADR-0044). Taille bornée par rapport aux bounds de l'objet.
+ */
+function placeholderLabel(name: string, size: Vec3): THREE.Sprite {
+  const label = nametagSprite(name, "#ff7a1a");
+  const width = Math.min(3, Math.max(0.8, Math.max(size[0], size[2]) * 1.2));
+  label.scale.set(width, width / 4, 1);
+  label.position.y = size[1] / 2 + width / 8 + 0.05;
+  label.name = "placeholder-label";
+  label.renderOrder = 16;
+  return label;
 }
 
 function makeAvatar(p: Presence): THREE.Group {
@@ -1297,7 +1415,7 @@ export class Editor3D {
     for (const o of sceneData.objects) {
       seen.add(o.id);
       let group = this.objects.get(o.id);
-      const panelText = panelTextOf(o);
+      const panelText = JSON.stringify(panelTextSpecOf(o));
       const previewFamily = shaderSpec(normalizeMaterial(o.material, o.kind).shaderId).preview;
       const meshAssetKey = o.meshAsset
         ? `${o.meshAsset.assetId}|${o.meshAsset.assetId && cachedImportedMesh(o.meshAsset.assetId) ? "geo" : "bounds"}|${o.meshAsset.boundsMin.join(",")}|${o.meshAsset.boundsMax.join(",")}`
@@ -1410,6 +1528,7 @@ export class Editor3D {
     const parts: string[] = [];
     for (const slot of objectMaterialSlots(o)) {
       const m = slot.settings;
+      if (m.unresolved) parts.push(`unresolved:${m.unresolved}`);
       const ids = [
         m.textureId, m.normalTextureId, m.emissionTextureId,
         ...(m.extraTextureSlots ?? []).map((x) => x.textureId),
@@ -1501,6 +1620,16 @@ export class Editor3D {
         material.offsetX, material.offsetY,
       );
     const color = slot?.color ?? o.color;
+    if (material.unresolved && !map) {
+      // Matériau/texture absent du zip : placeholder orange filaire
+      // toujours visible, jamais le blanc silencieux du slot par
+      // défaut (ADR-0044). L'étiquette du nom est posée par
+      // buildObject.
+      return new THREE.MeshBasicMaterial({
+        color: "#ff7a1a", wireframe: true, transparent: true,
+        opacity: 0.9, depthTest: false, side: THREE.DoubleSide,
+      });
+    }
     if (family === "lit" || family === "custom") {
       const normalMap = this.slotTexture(
         material.normalTextureId, material.tilingX, material.tilingY,
@@ -1612,7 +1741,7 @@ export class Editor3D {
     const group = new THREE.Group();
     group.userData.goId = o.id;
     group.userData.kind = o.kind;
-    group.userData.panelText = panelTextOf(o);
+    group.userData.panelText = JSON.stringify(panelTextSpecOf(o));
     group.userData.previewFamily = shaderSpec(normalizeMaterial(o.material, o.kind).shaderId).preview;
     group.userData.textureId = this.textureKeyOf(o);
     group.userData.meshAssetKey = o.meshAsset
@@ -1640,6 +1769,19 @@ export class Editor3D {
         mesh.receiveShadow = true;
         mesh.name = "mesh";
         group.add(mesh);
+        if (objectMaterialSlots(o).some((slot) => slot.settings.unresolved)) {
+          const [minX, minY, minZ] = o.meshAsset.boundsMin;
+          const [maxX, maxY, maxZ] = o.meshAsset.boundsMax;
+          const label = placeholderLabel(o.name, [
+            Math.max(0.05, maxX - minX),
+            Math.max(0.05, maxY - minY),
+            Math.max(0.05, maxZ - minZ),
+          ]);
+          label.position.x = (minX + maxX) / 2;
+          label.position.y += (minY + maxY) / 2;
+          label.position.z = -(minZ + maxZ) / 2;
+          group.add(label);
+        }
       } else {
         if (assetId) ensureImportedMesh(assetId);
         const [minX, minY, minZ] = o.meshAsset.boundsMin;
@@ -1666,13 +1808,18 @@ export class Editor3D {
         const fill = new THREE.Mesh(
           new THREE.BoxGeometry(...size),
           new THREE.MeshBasicMaterial({
-            color: o.color, transparent: true, opacity: 0.18, depthWrite: false,
+            color: "#ff7a1a", transparent: true, opacity: 0.18, depthWrite: false,
           }),
         );
         fill.position.copy(box.position);
         fill.name = "mesh-placeholder-fill";
         fill.userData.placeholderSize = size;
         group.add(fill);
+        const label = placeholderLabel(o.name, size);
+        label.position.x = box.position.x;
+        label.position.y += box.position.y;
+        label.position.z = box.position.z;
+        group.add(label);
       }
       return group;
     }
@@ -1700,15 +1847,14 @@ export class Editor3D {
       // vivent dans MaterialSettings (defaultMaterial) et sont appliquées
       // par updateObjectVisual, réglables dans l'Inspector.
       if (["respawnZone", "audioZone", "placementZoneBox"].includes(o.kind)) mesh.castShadow = false;
-      const label = panelTextOf(o);
-      if (label) {
-        group.add(rectSize
-          ? textSprite(
-            label,
-            Math.abs(rectSize[0]) * 0.92,
-            Math.min(Math.abs(rectSize[1]) * 0.8, Math.abs(rectSize[0]) * 0.23),
-          )
-          : textSprite(label));
+      const textSpec = panelTextSpecOf(o);
+      if (textSpec) {
+        group.add(rectSize ? textPlane(textSpec, rectSize) : textSprite(textSpec));
+      }
+      if (objectMaterialSlots(o).some((slot) => slot.settings.unresolved)) {
+        group.add(placeholderLabel(o.name, rectSize
+          ? [Math.abs(rectSize[0]), Math.abs(rectSize[1]), 0.1]
+          : [1, 1, 1]));
       }
       if (o.kind === "uiToggle") {
         const box = new THREE.Mesh(
@@ -1822,7 +1968,9 @@ export class Editor3D {
     // désactivé ou objet inactif), et les LOD au-delà du plus fin
     // sont masqués dans l'aperçu seulement (lodPreviewHidden).
     for (const child of group.children) {
-      if (child.name === "mesh-placeholder" || child.name === "mesh-placeholder-fill") {
+      if (child.name === "placeholder-label") {
+        child.visible = true;
+      } else if (child.name === "mesh-placeholder" || child.name === "mesh-placeholder-fill") {
         child.visible = true;
         // Taille minimale lisible : bounds minuscules ou échelle
         // quasi nulle ne doivent pas rendre le placeholder invisible
@@ -1835,7 +1983,8 @@ export class Editor3D {
             Math.min(200, Math.max(1, 0.3 / Math.max(size[2] * Math.abs(o.scale[2]), 1e-6))),
           );
         }
-      } else if (child.name === "mesh" || child.name === "mesh-part") {
+      } else if (child.name === "mesh" || child.name === "mesh-part"
+        || child.name === "panel-text") {
         child.visible = o.active && o.rendererEnabled !== false
           && o.lodPreviewHidden !== true;
       }
@@ -1864,6 +2013,20 @@ export class Editor3D {
           tex.repeat.set(material.tilingX, signY * material.tilingY);
           tex.offset.set(material.offsetX, material.offsetY);
         }
+        if (material.unresolved && !mat.map) {
+          mat.color.set("#ff7a1a");
+          if (!mat.wireframe) { mat.wireframe = true; mat.needsUpdate = true; }
+          mat.transparent = true;
+          mat.opacity = 0.9;
+          mat.depthTest = false;
+          mat.depthWrite = false;
+          return;
+        }
+        if (mat.wireframe && o.kind !== "camera") {
+          mat.wireframe = false;
+          mat.needsUpdate = true;
+        }
+        mat.depthTest = true;
         const shade = typeof child.userData.shade === "number" ? child.userData.shade : 1;
         mat.color.set(slot?.color ?? o.color).multiplyScalar(shade);
         // Transparence / cutout / additif : famille du shader et mode

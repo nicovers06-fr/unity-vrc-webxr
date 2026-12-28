@@ -37,6 +37,7 @@ compteurs).
 | `client/src/model.ts` | Modèle de scène, catalogues (42 prêts à poser, 42 composants, 9 prefabs SDK), validations/budgets VRChat, export `.unity` YAML (multi-matériaux par slot, `.mat` source réutilisé si non édité) |
 | `client/src/unityTransform.ts` | Algèbre de transform Unity pure (ADR-0039) + conversion Unity gaucher -> Three.js droitier anti-miroir (ADR-0041 : Z nié, euler (-x,-y,z), géométrie enroulement inversé) : Euler ZXY/YXZ, quaternion, matrices 4×4, décomposition — source unique import/aperçu/gizmo/reparentage/prefabs |
 | `client/src/Editor3D.ts` | Rendu Three.js (boucle rAF unique, resize coalescé dans la frame : `viewportResize.ts`, anti-clignotement), gizmos, WebXR, avatars, aperçu matériau par famille de shader, rotation YXZ, multi-matériaux par groupe, normal/émission, terrain multi-couches alphamap |
+| `client/src/unityYaml.ts`, `textLayout.ts` | Scalaires YAML façon Unity (décodage/encodage `\xE9`, ADR-0044) + mise en page texte pancartes TMP/UI pure (wrap, auto-size borné, ellipsis, alignements) |
 | `client/src/groundTexture.ts` | Texture procédurale du sol par défaut et du preset Floor (damier gris Udon/TypeScript alternés, ADR-0031/0032) : même raster aperçu Scene + PNG export Unity, aucun binaire source ; Ground des nouveaux projets + Floor (anciens Floor au défaut exact migrés à la relecture, matériau personnalisé intact) |
 | `client/src/shaders.ts`, `viewportResize.ts` | Catalogue des 31 shaders Unity/VRChat (source unique Inspector/aperçu/export/import/validations/WebMCP) + gate de resize anti-clignotement |
 | `client/src/udon.ts`, `udonAssist.ts`, `highlight.ts`, `ScriptEditor.tsx` | Sous-ensemble TS → UdonSharp, aide à l'écriture, coloration syntaxique |
@@ -304,6 +305,23 @@ ci-dessus font foi.
     du rapport d'import (chemin Hierarchy + monde Unity calculé,
     fichier téléchargeable) + `get_object.worldPos` WebMCP
     (compteur 71 inchangé).
+
+26. **Encodage + racine modèle + pancartes + placeholders orange**
+    (ADR-0044) : chaînes YAML Unity décodées/encodées par
+    `unityYaml.ts` (`\xE9` = é : productName, noms, textes, mods —
+    jamais relire un scalaire brut), noms d'entrées zip par
+    `decodeZipEntryName` (0x7075 > flag UTF-8 > UTF-8 strict >
+    CP437). FBX/OBJ à un seul nœud de tête : ce nœud EST la racine
+    d'instance (mods en remplacement ; racine synthétique seulement
+    multi-têtes/glTF — la composer doublait la pré-rotation d'axe,
+    bancs éclatés) ; géométries homonymes = assetId suffixé par
+    l'index. Pancartes TMP/UI : alignement/auto-size/débordement/
+    couleur relus + mods, rendu plan au rect par `textLayout.ts`
+    (wrap, auto-size borné, ellipsis ; rich-text retiré, pas
+    interprété). `.mat`/sprite absent du zip =
+    `MaterialSettings.unresolved` -> filaire orange nommé dans
+    l'aperçu, jamais un blanc silencieux ; étiquette du nom aussi
+    sur les placeholders de mesh.
 
 ## Workflow de changement
 

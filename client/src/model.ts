@@ -25,6 +25,12 @@ import {
   eulerDegFromQuatUnity, quatFromEulerDegUnity,
 } from "./unityTransform";
 import {
+  decodeUnityYamlScalar, encodeUnityYamlScalar,
+} from "./unityYaml";
+import type {
+  TextHorizontalAlignment, TextOverflowMode, TextVerticalAlignment,
+} from "./textLayout";
+import {
   DEFAULT_FLOOR_TILING, DEFAULT_GROUND_COLOR, DEFAULT_GROUND_TEXTURE_FILE,
   DEFAULT_GROUND_TEXTURE_ID, DEFAULT_GROUND_TILING, defaultGroundPngBytes,
 } from "./groundTexture";
@@ -102,7 +108,15 @@ export interface VrcComponents {
   constraint: { enabled: boolean; type: ConstraintType; weight: number };
   // --- Unity (allowlistés en world) ---
   canvas: boolean;
-  textMeshPro: { enabled: boolean; text: string; fontSize: number };
+  textMeshPro: {
+    enabled: boolean; text: string; fontSize: number;
+    // Alignement/auto-size/débordement TMP (ADR-0044) : sans eux la
+    // pancarte d'arche sortait décalée/tronquée dans l'aperçu.
+    alignment: TextHorizontalAlignment;
+    verticalAlignment: TextVerticalAlignment;
+    autoSizing: boolean; fontSizeMin: number; fontSizeMax: number;
+    overflowMode: TextOverflowMode; color: string;
+  };
   animator: { enabled: boolean; controller: string };
   particleSystem: { enabled: boolean; rate: number; maxParticles: number };
   // --- UI Unity (Canvas World Space, interactif via VRC UI Shape) ---
@@ -124,7 +138,9 @@ export interface VrcComponents {
   };
   uiText: {
     enabled: boolean; text: string; fontSize: number;
-    alignment: "Left" | "Center" | "Right"; color: string;
+    alignment: "Left" | "Center" | "Right";
+    verticalAlignment: TextVerticalAlignment;
+    overflowMode: TextOverflowMode; color: string;
   };
   uiImage: { enabled: boolean; color: string; preserveAspect: boolean; raycastTarget: boolean };
   layoutGroup: {
@@ -164,7 +180,11 @@ export const defaultVrc = (): VrcComponents => ({
   contactReceiver: { enabled: false, shape: "Sphere", radius: 0.25, tags: "Hand" },
   constraint: { enabled: false, type: "Position", weight: 1 },
   canvas: false,
-  textMeshPro: { enabled: false, text: "Texte", fontSize: 1 },
+  textMeshPro: {
+    enabled: false, text: "Texte", fontSize: 1, alignment: "Center",
+    verticalAlignment: "Middle", autoSizing: false, fontSizeMin: 0,
+    fontSizeMax: 0, overflowMode: "Overflow", color: "#ffffff",
+  },
   animator: { enabled: false, controller: "" },
   particleSystem: { enabled: false, rate: 20, maxParticles: 200 },
   canvasScaler: {
@@ -176,7 +196,10 @@ export const defaultVrc = (): VrcComponents => ({
   uiToggle: { enabled: false, label: "Option", isOn: false, interactable: true },
   uiSlider: { enabled: false, minValue: 0, maxValue: 1, value: 0.5, wholeNumbers: false, interactable: true },
   uiInputField: { enabled: false, placeholder: "Saisir un texte…", text: "", characterLimit: 0, interactable: true },
-  uiText: { enabled: false, text: "Texte UI", fontSize: 24, alignment: "Center", color: "#ffffff" },
+  uiText: {
+    enabled: false, text: "Texte UI", fontSize: 24, alignment: "Center",
+    verticalAlignment: "Middle", overflowMode: "Overflow", color: "#ffffff",
+  },
   uiImage: { enabled: false, color: "#ffffff", preserveAspect: false, raycastTarget: true },
   layoutGroup: { enabled: false, type: "Vertical", spacing: 8, padding: 12 },
   contentSizeFitter: { enabled: false, horizontalFit: "PreferredSize", verticalFit: "PreferredSize" },
@@ -400,10 +423,17 @@ export const VRC_COMPONENT_CATALOG: VrcComponentSpec[] = [
   { key: "textMeshPro", label: "TextMesh Pro", group: "UI (Unity + VRChat)",
     description: "Texte haute qualité (TextMeshPro, allowlisté en world) : panneaux, enseignes, compteurs.",
     exportName: "TextMeshPro (Unity)",
-    exportNote: "Texte et taille reportés ; police/alignement à régler dans Unity.",
+    exportNote: "Texte, taille, alignement, auto-size et débordement reportés ; police à régler dans Unity.",
     fields: [
       { key: "text", label: "Text", type: "text" },
       { key: "fontSize", label: "Font Size", type: "number", step: 0.1, min: 0 },
+      { key: "alignment", label: "Alignment", type: "select", options: ["Left", "Center", "Right", "Justified"] },
+      { key: "verticalAlignment", label: "Vertical Alignment", type: "select", options: ["Top", "Middle", "Bottom"] },
+      { key: "autoSizing", label: "Auto Size", type: "boolean" },
+      { key: "fontSizeMin", label: "Font Size Min", type: "number", step: 0.1, min: 0 },
+      { key: "fontSizeMax", label: "Font Size Max", type: "number", step: 0.1, min: 0 },
+      { key: "overflowMode", label: "Overflow", type: "select", options: ["Overflow", "Ellipsis", "Truncate", "Masking"] },
+      { key: "color", label: "Color", type: "text" },
     ] },
   { key: "animator", label: "Animator", group: "Unity",
     description: "Animator Unity : portes, plateformes, mécanismes animés (contrôleur à créer dans Unity, pilotable depuis Udon).",
@@ -480,6 +510,8 @@ export const VRC_COMPONENT_CATALOG: VrcComponentSpec[] = [
       { key: "text", label: "Text", type: "text" },
       { key: "fontSize", label: "Font Size", type: "number", step: 1, min: 0 },
       { key: "alignment", label: "Alignment", type: "select", options: ["Left", "Center", "Right"] },
+      { key: "verticalAlignment", label: "Vertical Alignment", type: "select", options: ["Top", "Middle", "Bottom"] },
+      { key: "overflowMode", label: "Overflow", type: "select", options: ["Overflow", "Ellipsis", "Truncate", "Masking"] },
       { key: "color", label: "Color", type: "text" },
     ] },
   { key: "uiImage", label: "Image (UI)", group: "UI (Unity + VRChat)",
@@ -1919,8 +1951,8 @@ GameObject:
   m_Component:
 ${components.map((c) => `  - component: {fileID: ${c.fileID}}`).join("\n")}
   m_Layer: ${layerIndex}
-  m_Name: ${o.name}
-  m_TagString: ${o.tag}
+  m_Name: ${encodeUnityYamlScalar(o.name)}
+  m_TagString: ${encodeUnityYamlScalar(o.tag)}
   m_Icon: {fileID: 0}
   m_NavMeshLayer: 0
   m_StaticEditorFlags: 0
@@ -2159,7 +2191,7 @@ Material:
   m_CorrespondingSourceObject: {fileID: 0}
   m_PrefabInstance: {fileID: 0}
   m_PrefabAsset: {fileID: 0}
-  m_Name: ${name}
+  m_Name: ${encodeUnityYamlScalar(name)}
 ${shaderComment}${textureComment}  m_Shader: ${shaderRef}
   m_Parent: {fileID: 0}
   m_ModifiedSerializedProperties: 0
@@ -2669,6 +2701,9 @@ export const UNITY_CLASS_TO_COMPONENT: Record<string, VrcComponentKey> = {
 export const UNITY_FIELD_ALIASES: Record<string, string[]> = {
   text: ["m_text", "m_Text"],
   fontSize: ["m_fontSize", "m_FontSize"],
+  autoSizing: ["m_enableAutoSizing"],
+  fontSizeMin: ["m_fontSizeMin"],
+  fontSizeMax: ["m_fontSizeMax"],
   interactable: ["m_Interactable"],
   isOn: ["m_IsOn"],
   minValue: ["m_MinValue"],
@@ -2728,6 +2763,12 @@ export function parseUnityYamlDetailed(
   // serializationData… » du rapport d'import réel (ADR-0040).
   const field = (body: string, name: string) =>
     new RegExp(`^[ \\t]*${name}:[ \\t]*(.*)$`, "m").exec(body)?.[1]?.trim();
+  // Valeur chaîne décodée façon Unity (\xE9 -> é, \n, guillemets) :
+  // relire le scalaire brut donnait « Vall xE9e » (ADR-0044).
+  const fieldString = (body: string, name: string): string | undefined => {
+    const raw = field(body, name);
+    return raw === undefined ? undefined : decodeUnityYamlScalar(raw);
+  };
   const num = (body: string, name: string): number | undefined => {
     const raw = field(body, name);
     if (raw === undefined) return undefined;
@@ -2790,8 +2831,7 @@ export function parseUnityYamlDetailed(
   // serializationData/programSource, Selectable UI = m_Navigation…),
   // sinon nom du script du zip par GUID, sinon « script de package ».
   const monoClassName = (body: string): string => {
-    const classId = (field(body, "m_EditorClassIdentifier") ?? "")
-      .replace(/^['"]|['"]$/g, "");
+    const classId = fieldString(body, "m_EditorClassIdentifier") ?? "";
     const fromId = classId.split("::").pop()?.split(".").filter(Boolean).pop() ?? "";
     if (/^[A-Za-z_]\w*$/.test(fromId)) return fromId;
     const has = (name: string): boolean =>
@@ -2890,9 +2930,8 @@ export function parseUnityYamlDetailed(
       });
     }
     if (d.cls === 102) { // TextMesh
-      const rawText = field(d.body, "m_Text") ?? "";
       textMeshByGo.set(goRef, {
-        text: rawText.replace(/^"|"$/g, "").replace(/\\n/g, "\n"),
+        text: fieldString(d.body, "m_Text") ?? "",
         fontSize: num(d.body, "m_FontSize") ?? 0,
         color: rgbToHex(d.body, "m_Color"),
       });
@@ -3042,9 +3081,9 @@ export function parseUnityYamlDetailed(
       ?? (cameraByGo.has(fileId) ? "camera" : "empty");
     const o = makeObject(kind, scene);
     o.id = idByGo.get(fileId) ?? o.id;
-    o.name = field(doc.body, "m_Name") ?? o.name;
+    o.name = fieldString(doc.body, "m_Name") || o.name;
     o.active = field(doc.body, "m_IsActive") !== "0";
-    o.tag = field(doc.body, "m_TagString") ?? "Untagged";
+    o.tag = fieldString(doc.body, "m_TagString") || "Untagged";
     const layerIdx = Number(field(doc.body, "m_Layer") ?? 0);
     o.layer = LAYERS[layerIdx] ?? "Default";
     const collider = colliderByGo.get(fileId);
@@ -3084,7 +3123,10 @@ export function parseUnityYamlDetailed(
           return {
             color: "#ffffff", roughness: 0.5, metalness: 0,
             settings: normalizeMaterial(
-              { sourceMaterialGuid: guid }, kind,
+              {
+                sourceMaterialGuid: guid,
+                unresolved: "matériau .mat absent du zip (placeholder orange dans l'aperçu, référence GUID conservée pour Unity)",
+              }, kind,
             ),
           };
         }
@@ -3174,7 +3216,7 @@ export function parseUnityYamlDetailed(
             const parsed: unknown = JSON.parse(raw);
             fields[m[1] ?? ""] = typeof parsed === "string" ? parsed : raw;
           } catch {
-            fields[m[1] ?? ""] = raw.replace(/^"|"$/g, "");
+            fields[m[1] ?? ""] = decodeUnityYamlScalar(raw);
           }
         }
         if (attachedScriptId) {
@@ -3187,7 +3229,9 @@ export function parseUnityYamlDetailed(
             if (fieldName.startsWith("m_")
               || ["interactionText", "proximity", "serializationData",
                 "programSource", "blueprintId"].includes(fieldName)) continue;
-            if (!(fieldName in fields)) fields[fieldName] = (m[2] ?? "").trim();
+            if (!(fieldName in fields)) {
+              fields[fieldName] = decodeUnityYamlScalar((m[2] ?? "").trim());
+            }
           }
         }
         if (Object.keys(fields).length) o.scriptFields = fields;
@@ -3209,8 +3253,48 @@ export function parseUnityYamlDetailed(
           } else if (fSpec.type === "boolean") {
             target[fSpec.key] = raw === "true" || raw === "1";
           } else {
-            target[fSpec.key] = raw.replace(/^"|"$/g, "").replace(/ #.*$/, "");
+            target[fSpec.key] = decodeUnityYamlScalar(raw);
           }
+        }
+        // Alignements/débordement TMP et UI Text : enums numériques
+        // Unity (m_horizontalAlignment 1/2/4/8, m_verticalAlignment
+        // 1/2/4, m_overflowMode, m_Alignment TextAnchor 0..8) relus
+        // en valeurs du catalogue (ADR-0044) ; la boucle générique
+        // ci-dessus ne sait lire que les chaînes/booléens/nombres.
+        if (key === "textMeshPro") {
+          const h = num(mono.body, "m_horizontalAlignment");
+          if (h !== undefined) {
+            target.alignment = h === 1 ? "Left" : h === 4 ? "Right"
+              : h === 8 ? "Justified" : "Center";
+          }
+          const vAlign = num(mono.body, "m_verticalAlignment");
+          if (vAlign !== undefined) {
+            target.verticalAlignment = vAlign === 1 ? "Top"
+              : vAlign === 4 ? "Bottom" : "Middle";
+          }
+          const overflow = num(mono.body, "m_overflowMode");
+          if (overflow !== undefined) {
+            target.overflowMode = overflow === 1 ? "Ellipsis"
+              : overflow === 2 ? "Masking" : overflow === 3 ? "Truncate"
+              : "Overflow";
+          }
+          const fontColor = rgbToHex(mono.body, "m_fontColor");
+          if (fontColor) target.color = fontColor;
+        }
+        if (key === "uiText") {
+          const anchor = num(mono.body, "m_Alignment");
+          if (anchor !== undefined) {
+            target.alignment = anchor % 3 === 0 ? "Left"
+              : anchor % 3 === 2 ? "Right" : "Center";
+            target.verticalAlignment = anchor < 3 ? "Top"
+              : anchor > 5 ? "Bottom" : "Middle";
+          }
+          const hOverflow = num(mono.body, "m_HorizontalOverflow");
+          if (hOverflow !== undefined) {
+            target.overflowMode = hOverflow === 1 ? "Overflow" : "Truncate";
+          }
+          const textColor = rgbToHex(mono.body, "m_Color");
+          if (textColor) target.color = textColor;
         }
         if (key === "sceneDescriptor") {
           const capacity = num(mono.body, "capacity");
@@ -3340,7 +3424,7 @@ export function parseUnityYamlDetailed(
         targetFileId: Number(m[1]),
         targetGuid: (m[2] ?? "").toLowerCase(),
         propertyPath: (m[3] ?? "").trim(),
-        value: (m[4] ?? "").trim(),
+        value: decodeUnityYamlScalar((m[4] ?? "").trim()),
         objectReference: m[6]
           ? { fileId: Number(m[5] ?? 0), guid: m[6].toLowerCase() }
           : undefined,

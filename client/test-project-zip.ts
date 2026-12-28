@@ -1101,18 +1101,22 @@ Terrain:
     const byName = (name: string) =>
       imported.scene.objects.find((o) => o.name === name);
     const root = byName("Rocher placé");
-    const node = imported.scene.objects.find(
-      (o) => o.name === "Rocher" && o.parentId === root?.id,
-    );
-    check("instance modèle : racine synthétique au transform d'instance (pos + Euler Unity combiné)",
+    // ADR-0044 : FBX à un seul nœud de tête = ce nœud EST la racine
+    // d'instance Unity (mesh + matériau embarqué sur la racine, mods
+    // d'instance en remplacement, pas de double pré-rotation).
+    const node = root;
+    check("instance modèle : racine unique fusionnée au transform d'instance (pos + Euler Unity combiné)",
       Boolean(root) && root?.pos.join(",") === "10,1,-4"
       && Math.abs((root?.rot[0] ?? 0) - 30) < 1e-3
       && Math.abs((root?.rot[1] ?? 0) - 50) < 1e-3
       && Math.abs((root?.rot[2] ?? 0) - 70) < 1e-3,
       JSON.stringify(root && { pos: root.pos, rot: root.rot }));
-    check("instance modèle : nœud FBX enfant, PreRotation conservée (rot X 90)",
-      Boolean(node) && Math.abs((node?.rot[0] ?? 0) - 90) < 1e-4,
-      JSON.stringify(node && { pos: node.pos, rot: node.rot }));
+    check("instance modèle : racine = nœud FBX porteur du mesh (pas d'enfant doublon)",
+      Boolean(node?.meshAsset?.assetId)
+      && !imported.scene.objects.some(
+        (o) => o.name === "Rocher" && o.parentId === root?.id,
+      ),
+      JSON.stringify(node && { pos: node.pos, rot: node.rot, mesh: node.meshAsset?.name }));
     check("instance modèle : matériau embarqué + texture du zip (aucun .mat YAML)",
       node?.material.textureId === `imported:tex:${G.modelTex}`
       && node?.material.textureName === "pierre.png",

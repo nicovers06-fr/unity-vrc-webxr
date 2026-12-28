@@ -57,6 +57,7 @@ import {
   type ImportedModel,
 } from "./importedAssets";
 import { eulerDegFromQuatUnity, quatFromEulerDegUnity } from "./unityTransform";
+import { decodeUnityYamlScalar } from "./unityYaml";
 import { formatWorldPositionsDiagnostic } from "./hierarchy";
 import {
   meshRecord, type StoredImportedAsset,
@@ -125,6 +126,51 @@ export interface ImportedProject {
    * par objet (chemin Hierarchy), téléchargeable depuis le rapport
    * d'import pour comparer avec Unity et chiffrer les écarts. */
   worldPositionsText: string;
+}
+
+// Table CP437 (octets 0x80-0xFF) : encodage historique des noms
+// d'entrées zip quand le flag UTF-8 (bit 11) est absent — les zips
+// créés par de vieux outils Windows y écrivent « Vallée » en
+// 0x82 pour le é. Décoder ces noms en UTF-8 donnait des caractères
+// de remplacement / noms de scène cassés (ADR-0044).
+const CP437_HIGH = "ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■\u00a0";
+
+/**
+ * Décode le nom d'une entrée zip : champ extra 0x7075 (nom Unicode,
+ * prioritaire), sinon UTF-8 si le flag bit 11 est posé, sinon UTF-8
+ * strict quand les octets le sont vraiment (outils qui oublient le
+ * flag), sinon CP437 (spécification ZIP).
+ */
+export function decodeZipEntryName(
+  nameBytes: Uint8Array,
+  flags: number,
+  extraBytes?: Uint8Array,
+): string {
+  if (extraBytes) {
+    let pos = 0;
+    while (pos + 4 <= extraBytes.length) {
+      const headerId = (extraBytes[pos] ?? 0) | ((extraBytes[pos + 1] ?? 0) << 8);
+      const fieldSize = (extraBytes[pos + 2] ?? 0) | ((extraBytes[pos + 3] ?? 0) << 8);
+      const fieldStart = pos + 4;
+      if (fieldStart + fieldSize > extraBytes.length) break;
+      // 0x7075 : version (1 octet) + CRC32 du nom d'origine (4) + nom UTF-8.
+      if (headerId === 0x7075 && fieldSize > 5) {
+        try {
+          return new TextDecoder("utf-8", { fatal: true })
+            .decode(extraBytes.subarray(fieldStart + 5, fieldStart + fieldSize));
+        } catch { /* champ illisible : repli sur le nom principal */ }
+      }
+      pos = fieldStart + fieldSize;
+    }
+  }
+  if (flags & 0x800) return new TextDecoder("utf-8").decode(nameBytes);
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(nameBytes);
+  } catch {
+    return [...nameBytes].map((byte) =>
+      byte < 0x80 ? String.fromCharCode(byte) : CP437_HIGH[byte - 0x80] ?? "?",
+    ).join("");
+  }
 }
 
 interface ZipEntry {
@@ -294,7 +340,6 @@ async function readCentralDirectory(
   // Répertoire central lu en flux : les entrées sont parsées au fur et à
   // mesure, le tampon consommé est jeté (un répertoire de millions
   // d'entrées ne tient jamais en entier en mémoire).
-  const decoder = new TextDecoder("utf-8");
   const entries: ZipEntry[] = [];
   let buffer = new Uint8Array(0);
   let readBytes = 0;
@@ -351,7 +396,11 @@ async function readCentralDirectory(
         }
         extraPos = fieldStart + fieldSize;
       }
-      const path = decoder.decode(buffer.subarray(pos + 46, pos + 46 + nameLen)).replace(/\\/g, "/");
+      const path = decodeZipEntryName(
+        buffer.subarray(pos + 46, pos + 46 + nameLen),
+        flags,
+        buffer.subarray(pos + 46 + nameLen, pos + 46 + nameLen + extraLen),
+      ).replace(/\\/g, "/");
       pos += recordLen;
       parsed++;
       if (diskStart !== 0) {
@@ -1477,20 +1526,20 @@ async function importProjectZipInner(
     for (const m of metaText.matchAll(
       /- first: \{(\d+): (-?\d+)\}\s*\n\s*second: (.+)/g,
     )) {
-      const name = (m[3] ?? "").trim().replace(/^"|"$/g, "");
+      const name = decodeUnityYamlScalar((m[3] ?? "").trim());
       if (name) names.set(Number(m[2] ?? 0), { cls: Number(m[1] ?? 0), name });
     }
     // Ancien format toléré (fileID seul, classe inconnue = 0).
     for (const m of metaText.matchAll(
       /- first: \{fileID: (-?\d+)\}\s*\n\s*second: (.+)/g,
     )) {
-      const name = (m[2] ?? "").trim().replace(/^"|"$/g, "");
+      const name = decodeUnityYamlScalar((m[2] ?? "").trim());
       const fileId = Number(m[1] ?? 0);
       if (name && !names.has(fileId)) names.set(fileId, { cls: 0, name });
     }
     const recycle = /fileIDToRecycleName:\s*\n((?:\s+-?\d+: .+\n?)+)/.exec(metaText)?.[1] ?? "";
     for (const m of recycle.matchAll(/^\s+(-?\d+): (.+)$/gm)) {
-      const name = (m[2] ?? "").trim().replace(/^"|"$/g, "");
+      const name = decodeUnityYamlScalar((m[2] ?? "").trim());
       const fileId = Number(m[1] ?? 0);
       if (name && !names.has(fileId)) names.set(fileId, { cls: 0, name });
     }
@@ -1604,7 +1653,10 @@ async function importProjectZipInner(
       }
       : {
         color: "#ffffff", roughness: 0.5, metalness: 0,
-        settings: normalizeMaterial({ sourceMaterialGuid: guid }, o.kind),
+        settings: normalizeMaterial({
+          sourceMaterialGuid: guid,
+          unresolved: "matériau .mat absent du zip (placeholder orange dans l'aperçu, référence GUID conservée pour Unity)",
+        }, o.kind),
       };
     const slots = o.materials ? [...o.materials] : [{
       color: o.color, roughness: o.roughness, metalness: o.metalness,
@@ -1638,6 +1690,19 @@ async function importProjectZipInner(
       o.metalness = first.metalness;
       o.material = first.settings;
     }
+  };
+
+  /**
+   * Id IndexedDB d'une géométrie de modèle : nom seul quand il est
+   * unique dans le modèle, suffixé par l'index sinon — les pièces
+   * homonymes d'un banc FBX (« Cube », « Cube »…) partageaient la
+   * première géométrie enregistrée et le banc partait en éclats
+   * (ADR-0044).
+   */
+  const meshAssetId = (guid: string, model: ImportedModel, index: number): string => {
+    const name = model.geometries[index]?.name ?? "";
+    const duplicated = model.geometries.filter((g) => g.name === name).length > 1;
+    return duplicated ? `mesh:${guid}:${name}#${index}` : `mesh:${guid}:${name}`;
   };
 
   /**
@@ -1835,7 +1900,7 @@ async function importProjectZipInner(
         `« ${o.name} » -> « ${picked.name} »`,
       );
     }
-    const assetId = `mesh:${ref.guid}:${picked.name}`;
+    const assetId = meshAssetId(ref.guid, model, pick.index);
     if (!importedAssets.has(assetId)) {
       importedAssets.set(assetId, meshRecord(
         assetId, picked.name, relProjectPath(path), ref.guid, picked.geometry,
@@ -2161,7 +2226,7 @@ async function importProjectZipInner(
         } else {
           ignore("activation de composant non identifié", className || "m_Enabled");
         }
-      } else if (/^m_(Color|BackGroundColor)\.[rgba]$/.test(mod.propertyPath)
+      } else if (/^m_(Color|BackGroundColor|fontColor)\.[rgba]$/.test(mod.propertyPath)
         && Number.isFinite(value)) {
         const channel = mod.propertyPath.endsWith(".r") ? 0
           : mod.propertyPath.endsWith(".g") ? 1
@@ -2175,6 +2240,15 @@ async function importProjectZipInner(
         };
         if (cls === 108 || /Light$/.test(target.kind)) {
           target.light = { ...target.light, color: setChannel(target.light.color) };
+        } else if (rootField === "m_fontColor") {
+          const vrc = normalizeVrc(target.vrc);
+          target.vrc = {
+            ...vrc,
+            textMeshPro: {
+              ...vrc.textMeshPro, enabled: true,
+              color: setChannel(vrc.textMeshPro.color),
+            },
+          };
         } else {
           target.color = setChannel(target.color);
           if (channel === 3) {
@@ -2237,13 +2311,18 @@ async function importProjectZipInner(
         apply();
       } else if (ref?.guid && /^(m_Sprite|m_Texture|m_MainTex|m_AlbedoMap|m_BaseMap)$/.test(rootField)) {
         if (await resolveTexture(ref.guid, `« ${target.name} »`)) {
+          const { unresolved: _cleared, ...material } = target.material;
           target.material = {
-            ...target.material,
+            ...material,
             textureId: `imported:tex:${ref.guid}`,
             textureName: textureNameByGuid.get(ref.guid) ?? "",
           };
           apply();
         } else {
+          target.material = {
+            ...target.material,
+            unresolved: `sprite/texture absent du zip (GUID …${ref.guid.slice(-6)}) — placeholder orange dans l'aperçu, référence conservée pour Unity`,
+          };
           ignore("textures référencées absentes du zip", rootField);
         }
       } else if (ref?.guid && rootField === "m_Material") {
@@ -2271,6 +2350,46 @@ async function importProjectZipInner(
         } else {
           ignore("références d'objets internes non résolues", rootField);
         }
+      } else if (/^(m_horizontalAlignment|m_verticalAlignment|m_overflowMode|m_Alignment)$/.test(rootField)
+        && Number.isFinite(value)) {
+        // Enums numériques TMP/UI Text (ADR-0044) : alignement et
+        // débordement de la pancarte, pas des champs du catalogue.
+        const vrc = normalizeVrc(target.vrc);
+        if (rootField === "m_Alignment") {
+          target.vrc = {
+            ...vrc,
+            uiText: {
+              ...vrc.uiText, enabled: true,
+              alignment: value % 3 === 0 ? "Left"
+                : value % 3 === 2 ? "Right" : "Center",
+              verticalAlignment: value < 3 ? "Top"
+                : value > 5 ? "Bottom" : "Middle",
+            },
+          };
+        } else {
+          target.vrc = {
+            ...vrc,
+            textMeshPro: {
+              ...vrc.textMeshPro, enabled: true,
+              ...(rootField === "m_horizontalAlignment"
+                ? {
+                  alignment: (value === 1 ? "Left" : value === 4 ? "Right"
+                    : value === 8 ? "Justified" : "Center") as typeof vrc.textMeshPro.alignment,
+                }
+                : rootField === "m_verticalAlignment"
+                  ? {
+                    verticalAlignment: (value === 1 ? "Top"
+                      : value === 4 ? "Bottom" : "Middle") as typeof vrc.textMeshPro.verticalAlignment,
+                  }
+                  : {
+                    overflowMode: (value === 1 ? "Ellipsis"
+                      : value === 2 ? "Masking" : value === 3 ? "Truncate"
+                      : "Overflow") as typeof vrc.textMeshPro.overflowMode,
+                  }),
+            },
+          };
+        }
+        apply();
       } else if (catalogFieldFor(target, mod.propertyPath, className)) {
         const found = catalogFieldFor(target, mod.propertyPath, className)!;
         const vrc = normalizeVrc(target.vrc);
@@ -2574,8 +2693,9 @@ async function importProjectZipInner(
           };
         }
       } else if (doc.cls === 102) {
-        const text = (/^\s*m_Text:\s*(.*)$/m.exec(body)?.[1] ?? "")
-          .replace(/^"|"$/g, "");
+        const text = decodeUnityYamlScalar(
+          /^\s*m_Text:\s*(.*)$/m.exec(body)?.[1] ?? "",
+        );
         const vrc = normalizeVrc(target.vrc);
         target.vrc = {
           ...vrc,
@@ -2598,8 +2718,9 @@ async function importProjectZipInner(
             else if (classKey === "uiText" || classKey === "textMeshPro") target.kind = "uiText";
             else if (classKey === "uiButton") target.kind = "uiButton";
           }
-          const text = /^\s*m_(?:text|Text):\s*(.*)$/m.exec(body)?.[1]
-            ?.replace(/^"|"$/g, "");
+          const rawText = /^\s*m_(?:text|Text):\s*(.*)$/m.exec(body)?.[1];
+          const text = rawText === undefined
+            ? undefined : decodeUnityYamlScalar(rawText);
           if (text && (classKey === "textMeshPro" || classKey === "uiText")) {
             const vrc = normalizeVrc(target.vrc);
             target.vrc = classKey === "textMeshPro"
@@ -2608,13 +2729,21 @@ async function importProjectZipInner(
           }
           if (classKey === "uiImage") {
             const spriteRef = /m_(?:Sprite|Texture): \{fileID: -?\d+, guid: ([0-9a-fA-F]{32})/.exec(body);
-            if (spriteRef?.[1]
-              && await resolveTexture(spriteRef[1].toLowerCase(), `« ${target.name} »`)) {
-              target.material = {
-                ...target.material,
-                textureId: `imported:tex:${spriteRef[1].toLowerCase()}`,
-                textureName: textureNameByGuid.get(spriteRef[1].toLowerCase()) ?? "",
-              };
+            if (spriteRef?.[1]) {
+              const spriteGuid = spriteRef[1].toLowerCase();
+              if (await resolveTexture(spriteGuid, `« ${target.name} »`)) {
+                const { unresolved: _cleared, ...material } = target.material;
+                target.material = {
+                  ...material,
+                  textureId: `imported:tex:${spriteGuid}`,
+                  textureName: textureNameByGuid.get(spriteGuid) ?? "",
+                };
+              } else {
+                target.material = {
+                  ...target.material,
+                  unresolved: `sprite/texture absent du zip (GUID …${spriteGuid.slice(-6)}) — placeholder orange dans l'aperçu, référence conservée pour Unity`,
+                };
+              }
             }
           }
         }
@@ -2639,10 +2768,18 @@ async function importProjectZipInner(
       const o = objects.find((candidate) => candidate.id === objectId);
       if (!o || !ref.guid) continue;
       if (await resolveTexture(ref.guid, `« ${o.name} »`)) {
+        const { unresolved: _cleared, ...material } = o.material;
         o.material = {
-          ...o.material,
+          ...material,
           textureId: `imported:tex:${ref.guid}`,
           textureName: textureNameByGuid.get(ref.guid) ?? "",
+        };
+      } else {
+        // Sprite/texture absent du zip : placeholder orange nommé
+        // dans l'aperçu, pas un plan blanc silencieux (ADR-0044).
+        o.material = {
+          ...o.material,
+          unresolved: `sprite/texture absent du zip (GUID …${ref.guid.slice(-6)}) — placeholder orange dans l'aperçu, référence conservée pour Unity`,
         };
       }
     }
@@ -2728,13 +2865,17 @@ async function importProjectZipInner(
         };
       }
       if (["fbx", "obj", "gltf", "glb"].includes(ext)) {
-        // Prefab de modèle : Unity crée une racine d'instance identité
-        // au-dessus des nœuds du fichier 3D ; les modifications de
-        // l'instance (position/rotation/échelle) s'appliquent à cette
-        // racine, pas au nœud racine du modèle (qui porte souvent la
-        // pré-rotation d'axe Blender). Sans racine synthétique, le
-        // transform d'instance écrasait celui du modèle : objets très
-        // loin de leur emplacement.
+        // Prefab de modèle : quand le fichier a PLUSIEURS nœuds de
+        // tête (ou glTF, importé par glTFast), Unity crée une racine
+        // d'instance identité au-dessus des nœuds. Quand un FBX/OBJ a
+        // UN seul nœud de tête, ce nœud EST la racine d'instance
+        // Unity (fileID 100000/400000, renommée au nom du fichier) :
+        // les modifications d'instance remplacent ses composantes de
+        // transform. L'ancienne racine synthétique systématique
+        // composait le quaternion d'instance (qui contient déjà la
+        // pré-rotation d'axe du nœud racine, ex. -90° X Blender) AVEC
+        // celle du nœud enfant : bancs/clôtures tournés deux fois,
+        // pièces éclatées autour du pivot (ADR-0044, capture vallée).
         const model = await loadModel(guid);
         if (!model) {
           templateErrorByGuid.set(
@@ -2743,9 +2884,7 @@ async function importProjectZipInner(
           return null;
         }
         const templateScene: SceneData = { name: baseName(path), objects: [], scripts: [] };
-        const root = makeObject("empty", templateScene);
-        root.name = stripExt(baseName(path));
-        const objects: GameObjectData[] = [root];
+        const nodeObjects: GameObjectData[] = [];
         for (const node of model.nodes) {
           const o = makeObject(node.geometryIndex >= 0 ? "cube" : "empty", templateScene);
           o.name = node.name;
@@ -2766,7 +2905,7 @@ async function importProjectZipInner(
               triangleCount: 0, unresolved: reason,
             };
           } else if (picked) {
-            const assetId = `mesh:${guid}:${picked.name}`;
+            const assetId = meshAssetId(guid, model, node.geometryIndex);
             if (!importedAssets.has(assetId)) {
               importedAssets.set(assetId, meshRecord(
                 assetId, picked.name, relProjectPath(path), guid, picked.geometry,
@@ -2789,16 +2928,45 @@ async function importProjectZipInner(
               );
             }
           }
-          objects.push(o);
+          nodeObjects.push(o);
         }
-        model.nodes.forEach((node, i) => {
-          const o = objects[i + 1];
-          if (o) {
-            o.parentId = node.parentIndex >= 0
-              ? objects[node.parentIndex + 1]?.id ?? root.id
-              : root.id;
-          }
-        });
+        const topIndices = model.nodes
+          .map((node, i) => (node.parentIndex < 0 ? i : -1))
+          .filter((i) => i >= 0);
+        const mergeSingleRoot = (ext === "fbx" || ext === "obj")
+          && topIndices.length === 1;
+        let root: GameObjectData;
+        let objects: GameObjectData[];
+        if (mergeSingleRoot) {
+          // Le nœud de tête unique devient la racine d'instance, au
+          // nom du fichier comme dans Unity ; son transform local
+          // (pré-rotation d'axe comprise) est celui que les mods
+          // d'instance remplacent composante par composante.
+          root = nodeObjects[topIndices[0] ?? 0] ?? nodeObjects[0]!;
+          root.name = stripExt(baseName(path));
+          root.parentId = null;
+          objects = nodeObjects;
+          model.nodes.forEach((node, i) => {
+            const o = nodeObjects[i];
+            if (o && o !== root) {
+              o.parentId = node.parentIndex >= 0
+                ? nodeObjects[node.parentIndex]?.id ?? root.id
+                : root.id;
+            }
+          });
+        } else {
+          root = makeObject("empty", templateScene);
+          root.name = stripExt(baseName(path));
+          objects = [root, ...nodeObjects];
+          model.nodes.forEach((node, i) => {
+            const o = nodeObjects[i];
+            if (o) {
+              o.parentId = node.parentIndex >= 0
+                ? nodeObjects[node.parentIndex]?.id ?? root.id
+                : root.id;
+            }
+          });
+        }
         // Mapping fileID -> nœud par la table du .meta (ADR-0042) :
         // les overrides d'enfant (dossier de banc déplacé, arche
         // tournée) visent enfin le bon nœud. Nom de géométrie -> nœud
@@ -2810,17 +2978,18 @@ async function importProjectZipInner(
           for (const [fileId, { cls, name }] of fileIdNames) {
             // Racine du modèle importé : fileID conventionnels Unity
             // 100000 (GameObject) / 400000 (Transform) — ils visent la
-            // racine synthétique, jamais un nœud enfant du même nom
-            // (FBX « Banc » contenant un nœud « Banc » : la position
-            // d'instance partait sur l'enfant, banc décalé, ADR-0043).
+            // racine d'instance (nœud de tête unique fusionné, ou
+            // racine synthétique multi-têtes), jamais un nœud enfant
+            // du même nom (ADR-0043/0044).
             if (fileId === 100000 || fileId === 400000) {
               fileIdToObjectId.set(fileId, root.id);
               guidFileIdToObjectId.set(`${guid}:${fileId}`, root.id);
               continue;
             }
-            const candidates = objects.slice(1).filter((o) => cls === 213
+            const candidates = nodeObjects.filter((o, i) => cls === 213
               ? o.meshAsset?.name === name
-              : o.name === name || o.meshAsset?.name === name);
+              : o.name === name || model.nodes[i]?.name === name
+                || o.meshAsset?.name === name);
             // Nom porté par plusieurs nœuds (pièces « Cube » répétées
             // d'un banc) : cible indécidable, non mappée — l'override
             // sera signalé plutôt qu'appliqué au mauvais nœud.
@@ -2977,7 +3146,9 @@ async function importProjectZipInner(
     } else if (/\.(asset|txt)$/i.test(entry.path)) {
       const text = await readText(entry);
       if (!productName) {
-        productName = /^\s*productName:\s*(.+)$/m.exec(text)?.[1]?.trim().replace(/^"|"$/g, "") ?? "";
+        productName = decodeUnityYamlScalar(
+          /^\s*productName:\s*(.+)$/m.exec(text)?.[1] ?? "",
+        );
       }
       if (!blueprintId) blueprintId = BLUEPRINT_RE.exec(text)?.[0] ?? "";
     }
