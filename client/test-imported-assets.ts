@@ -6,6 +6,7 @@
 import {
   decodePsd, decodeTga, encodeBmp32, inflateFbxArrays, parseFbx,
   parseGltf, parseObj, parseTerrainDataYaml, parseUnityMeshAssetYaml,
+  parseUnityRenderTextureYaml, parseUnityTextureAssetYaml,
   pickGeometry, unityMeshAssetBounds,
 } from "./src/importedAssets";
 
@@ -627,5 +628,180 @@ Kd 0.1 0.1 0.9
 }
 
 
-console.log(failed ? "TEST ASSETS IMPORTÉS : ÉCHEC" : "TEST ASSETS IMPORTÉS : OK (OBJ+MTL, glTF/GLB matériaux, FBX PreRotation/pivot/géométrique/Z-haut/matériaux, TGA/PSD, terrain, mesh .asset)");
+// ---- ADR-0040 : blendshapes « Phase », lignes, points, média embarqué ----
+{
+  // CascadeEcume-like : mesh de base + 3 cibles Shape « Phase 01-03 »
+  // (sommets épars + Indexes, sans PolygonVertexIndex), une géométrie
+  // en lignes (Edges), un nuage de points, texture PNG embarquée.
+  const png1x1 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+  const fbx = `; FBX 7.4.0 project file
+FBXHeaderExtension:  {
+  FBXVersion: 7400
+}
+GlobalSettings:  {
+  Properties70:  {
+    P: "UnitScaleFactor", "double", "Number", "",100
+  }
+}
+Objects:  {
+  Geometry: 1001, "Geometry::Ecume", "Mesh" {
+    Vertices: *9 {
+      a: 0,0,0, 100,0,0, 0,100,0
+    }
+    PolygonVertexIndex: *3 {
+      a: 0,1,-3
+    }
+  }
+  Geometry: 1002, "Geometry::Phase 01", "Shape" {
+    Vertices: *6 {
+      a: 0,10,0, 50,10,0
+    }
+    Indexes: *2 {
+      a: 0,1
+    }
+  }
+  Geometry: 1003, "Geometry::Phase 02", "Shape" {
+    Vertices: *3 {
+      a: 0,20,0
+    }
+    Indexes: *1 {
+      a: 0
+    }
+  }
+  Geometry: 1004, "Geometry::Phase 03", "Shape" {
+    Vertices: *3 {
+      a: 0,30,0
+    }
+    Indexes: *1 {
+      a: 2
+    }
+  }
+  Geometry: 1005, "Geometry::Filet", "Mesh" {
+    Vertices: *6 {
+      a: 0,0,0, 100,0,0, 100,100,0
+    }
+    Edges: *4 {
+      a: 0,1, 1,2
+    }
+  }
+  Geometry: 1006, "Geometry::Gouttes", "Mesh" {
+    Vertices: *9 {
+      a: 0,0,0, 50,50,0, 100,0,0
+    }
+  }
+  Material: 3001, "Material::EcumeMat", "" {
+    Properties70:  {
+      P: "DiffuseColor", "Color", "", "A",1,1,1
+    }
+  }
+  Texture: 4001, "Texture::ecume", "" {
+    RelativeFilename: "vallee.fbm\\ecume.png"
+  }
+  Video: 5001, "Video::ecume", "Clip" {
+    Filename: "C:\\Users\\nicolas\\vallee.fbm\\ecume.png"
+    RelativeFilename: "vallee.fbm\\ecume.png"
+    Content: "${png1x1}"
+  }
+  Model: 2001, "Model::Ecume", "Mesh" {
+  }
+  Model: 2002, "Model::Filet", "Mesh" {
+  }
+  Model: 2003, "Model::Gouttes", "Mesh" {
+  }
+}
+Connections:  {
+  C: "OO",1001,2001
+  C: "OO",1005,2002
+  C: "OO",1006,2003
+  C: "OO",3001,2001
+  C: "OP",4001,3001, "DiffuseColor"
+  C: "OO",5001,4001
+  C: "OO",2001,0
+  C: "OO",2002,0
+  C: "OO",2003,0
+}
+`;
+  const model = parseFbx(new TextEncoder().encode(fbx), "CascadeEcume.fbx");
+  check("FBX Phase : mesh de base chargé, cibles Shape exclues des géométries",
+    model.geometries.some((g) => g.name === "Ecume")
+    && !model.geometries.some((g) => g.name.startsWith("Phase")),
+    model.geometries.map((g) => g.name).join(","));
+  const blendWarnings = model.warnings.filter((w) => w.includes("blendshape"));
+  check("FBX Phase : 1 seul avertissement blendshape regroupé (3 cibles nommées)",
+    blendWarnings.length === 1
+    && blendWarnings[0]!.includes("3 cible(s)")
+    && blendWarnings[0]!.includes("Phase 01")
+    && blendWarnings[0]!.includes("Phase 03"),
+    JSON.stringify(model.warnings));
+  const filet = model.geometries.find((g) => g.name === "Filet")?.geometry;
+  check("FBX lignes (Edges) : rubans triangulés non vides",
+    (filet?.triangleCount ?? 0) >= 4, `tri=${filet?.triangleCount}`);
+  const gouttes = model.geometries.find((g) => g.name === "Gouttes")?.geometry;
+  check("FBX points sans faces : marqueurs octaédriques (3 points)",
+    (gouttes?.triangleCount ?? 0) === 24, `tri=${gouttes?.triangleCount}`);
+  check("FBX média embarqué .fbm : image PNG extraite et liée au matériau",
+    model.images?.length === 1
+    && model.images[0]?.mime === "image/png"
+    && model.materials?.[0]?.albedoImageIndex === 0,
+    JSON.stringify(model.images?.map((i) => [i.name, i.mime])));
+}
+
+// ---- ADR-0040 : Texture2D .asset YAML + RenderTexture ----
+{
+  // RGBA32 2×2 : Unity stocke la ligne du bas d'abord.
+  const rgba32 = `%YAML 1.1
+--- !u!28 &2800000
+Texture2D:
+  m_Name: damier
+  m_Width: 2
+  m_Height: 2
+  m_TextureFormat: 4
+  image data: 8
+  _typelessdata: 00ff00ff0000ffff ff0000ff ffffffff
+`;
+  const img = parseUnityTextureAssetYaml(rgba32, "damier.asset");
+  check("Texture2D .asset RGBA32 : pixels exacts, ligne du haut d'abord",
+    img.width === 2 && img.height === 2
+    && img.rgba[0] === 255 && img.rgba[1] === 0
+    && img.rgba[4] === 255 && img.rgba[5] === 255
+    && img.rgba[8] === 0 && img.rgba[9] === 255,
+    JSON.stringify([...img.rgba]));
+  // DXT1 4×4 tout rouge : color0=0xF800, indices 0.
+  const dxt1 = `%YAML 1.1
+--- !u!28 &2800000
+Texture2D:
+  m_Name: rouge
+  m_Width: 4
+  m_Height: 4
+  m_TextureFormat: 10
+  _typelessdata: 00f8000000000000
+`;
+  const dxt = parseUnityTextureAssetYaml(dxt1, "rouge.asset");
+  check("Texture2D .asset DXT1 : bloc décodé rouge opaque",
+    dxt.width === 4 && dxt.rgba[0] === 255 && dxt.rgba[1] === 0
+    && dxt.rgba[3] === 255,
+    JSON.stringify([...dxt.rgba.slice(0, 4)]));
+  let bc7Error = "";
+  try {
+    parseUnityTextureAssetYaml(
+      rgba32.replace("m_TextureFormat: 4", "m_TextureFormat: 26"),
+      "bc7.asset",
+    );
+  } catch (err) { bc7Error = err instanceof Error ? err.message : String(err); }
+  check("Texture2D .asset BC7 : refus français nommant le format",
+    bc7Error.includes("BC7"), bc7Error);
+  const rt = parseUnityRenderTextureYaml(`%YAML 1.1
+--- !u!84 &8400000
+RenderTexture:
+  m_Name: EcranVideo
+  m_Width: 1280
+  m_Height: 720
+`);
+  check("RenderTexture YAML : nom + dimensions relus",
+    rt?.name === "EcranVideo" && rt.width === 1280 && rt.height === 720,
+    JSON.stringify(rt));
+}
+
+
+console.log(failed ? "TEST ASSETS IMPORTÉS : ÉCHEC" : "TEST ASSETS IMPORTÉS : OK (OBJ+MTL, glTF/GLB matériaux, FBX PreRotation/pivot/géométrique/Z-haut/matériaux, TGA/PSD, terrain, mesh .asset, blendshapes/lignes/points/média embarqué + Texture2D .asset/RenderTexture ADR-0040)");
 process.exit(failed ? 1 : 0);

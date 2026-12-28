@@ -82,6 +82,7 @@ import {
   importProjectZip, ProjectZipError,
   type ImportedProject,
 } from "./projectZip";
+import { classifyProjectDrop, dragHasFiles } from "./projectDrop";
 import {
   loadImportedSourceFiles, saveImportedAssets,
 } from "./importedAssetStore";
@@ -535,6 +536,11 @@ export function App() {
   } | null>(null);
   const [importingProject, setImportingProject] = useState(false);
   const [importProjectError, setImportProjectError] = useState("");
+  // Dropzone géante de la vue Scene : overlay pendant un drag de
+  // fichier externe (compteur dragenter/dragleave, les enfants de la
+  // vue émettent aussi ces événements).
+  const [sceneDropActive, setSceneDropActive] = useState(false);
+  const sceneDropDepthRef = useRef(0);
   // Loader de chargement de map (gros zip/scène, construction de la
   // scène, sauvegarde locale, envoi/récupération room) : overlay plein
   // écran dès que l'opération dépasse un court seuil (250 ms, pas de
@@ -2234,6 +2240,7 @@ export function App() {
         return;
       }
       const mod = e.ctrlKey || e.metaKey;
+      if (mod && e.code === "KeyO") { e.preventDefault(); projectZipInputRef.current?.click(); return; }
       if (mod && e.code === "KeyS") { e.preventDefault(); void saveLocal(); return; }
       if (mod && e.code === "KeyZ" && !e.shiftKey) { e.preventDefault(); undo(); return; }
       if ((mod && e.code === "KeyY") || (mod && e.shiftKey && e.code === "KeyZ")) { e.preventDefault(); redo(); return; }
@@ -3627,7 +3634,9 @@ export function App() {
     const summary = (o: GameObjectData, sceneOverride?: SceneData) => ({
       id: o.id, name: o.name, kind: o.kind, kindLabel: kindLabel(o.kind),
       parentId: o.parentId, siblingIndex: siblingIndex(sceneOverride ?? A().scene, o.id),
-      active: o.active, pos: o.pos, rot: o.rot, scale: o.scale,
+      active: o.active, rendererEnabled: o.rendererEnabled !== false,
+      scriptFields: o.scriptFields ?? {},
+      pos: o.pos, rot: o.rot, scale: o.scale,
       shader: isMeshKind(o.kind) ? shaderSpec(normalizeMaterial(o.material, o.kind).shaderId).name : null,
       childIds: (sceneOverride ?? A().scene).objects.filter((x) => x.parentId === o.id).map((x) => x.id),
       components: VRC_COMPONENT_CATALOG
@@ -4029,13 +4038,31 @@ export function App() {
       },
       {
         name: "set_object_active",
-        description: "Active ou désactive un GameObject (case de l'Inspector / œil de la Hierarchy). Un objet inactif n'est ni rendu, ni compté dans les budgets VRChat.",
-        inputSchema: schema({ object: objProp, active: { type: "boolean", description: "true = actif, false = inactif." } }, ["active"]),
+        description: "Active ou désactive un GameObject (case de l'Inspector / œil de la Hierarchy), et/ou son Mesh Renderer (rendererEnabled : mesh direct masqué, enfants conservés, comme Unity). Un objet inactif n'est ni rendu, ni compté dans les budgets VRChat.",
+        inputSchema: schema({
+          object: objProp,
+          active: { type: "boolean", description: "true = actif, false = inactif." },
+          rendererEnabled: { type: "boolean", description: "Mesh Renderer activé (défaut) ou désactivé : seul le mesh direct est masqué." },
+        }),
         execute: (args) => {
           const obj = resolveObject(args);
-          const active = reqBool(args, "active");
-          A().updateObject(obj.id, { active });
-          return toolOk({ object: { ...summary(obj), active } });
+          const active = asBool(args, "active");
+          const rendererEnabled = asBool(args, "rendererEnabled");
+          if (active === undefined && rendererEnabled === undefined) {
+            fail("Fournis « active » et/ou « rendererEnabled » (true/false).");
+          }
+          A().updateObject(obj.id, {
+            ...(active !== undefined ? { active } : {}),
+            ...(rendererEnabled !== undefined
+              ? { rendererEnabled: rendererEnabled ? undefined : false } : {}),
+          });
+          return toolOk({
+            object: {
+              ...summary(obj),
+              ...(active !== undefined ? { active } : {}),
+              ...(rendererEnabled !== undefined ? { rendererEnabled } : {}),
+            },
+          });
         },
       },
       {
@@ -4402,6 +4429,11 @@ export function App() {
           respawnHeight: { type: "number", description: "Scene Descriptor : hauteur Y de respawn (alias de settings.respawnHeight)." },
           proximity: { type: "number", minimum: 0, description: "Pickup : distance de saisie en mètres (alias de settings.proximity)." },
           orientation: { type: "string", enum: ["Any", "Grip", "Gun"], description: "Pickup : orientation de saisie (alias de settings.orientation)." },
+          scriptFields: {
+            type: "object",
+            additionalProperties: { type: "string" },
+            description: "udonBehaviour uniquement : valeurs des champs publics du script (relues d'Unity à l'import, éditables dans l'Inspector Udon, réexportées en scriptField.<nom>). Remplace l'ensemble des champs.",
+          },
         }, ["component"]),
         execute: (args) => {
           const obj = resolveObject(args);
@@ -4422,8 +4454,29 @@ export function App() {
           if (proximity !== undefined) settings.proximity = proximity;
           if (orientation !== undefined) settings.orientation = orientation;
           const hasSettings = Object.keys(settings).length > 0;
-          const enabled = asBool(args, "enabled") ?? (hasSettings ? true : undefined);
-          if (enabled === undefined) fail("Fournis « enabled » (true/false) ou un réglage du composant dans « settings ».");
+          let scriptFields: Record<string, string> | undefined;
+          if (args.scriptFields !== undefined) {
+            if (component !== "udonBehaviour") {
+              fail("« scriptFields » ne concerne que le composant udonBehaviour.");
+            }
+            if (!args.scriptFields || typeof args.scriptFields !== "object"
+              || Array.isArray(args.scriptFields)) {
+              fail("Paramètre « scriptFields » : un objet { champ: valeur texte } est attendu.");
+            }
+            scriptFields = {};
+            for (const [key, val] of Object.entries(
+              args.scriptFields as Record<string, unknown>,
+            )) {
+              if (typeof val !== "string") {
+                fail(`scriptFields.${key} : une valeur texte est attendue.`);
+              } else {
+                scriptFields[key] = val;
+              }
+            }
+          }
+          const enabled = asBool(args, "enabled")
+            ?? (hasSettings || scriptFields ? true : undefined);
+          if (enabled === undefined) fail("Fournis « enabled » (true/false), un réglage du composant dans « settings », ou « scriptFields » pour udonBehaviour.");
           let vrc = normalizeVrc(obj.vrc);
           try {
             if (hasSettings) vrc = applyVrcSettings(vrc, component, settings);
@@ -4433,12 +4486,14 @@ export function App() {
           }
           A().updateObject(obj.id, {
             vrc,
+            ...(scriptFields ? { scriptFields } : {}),
             ...(component === "mirror" && enabled ? { layer: "MirrorReflection" } : {}),
           });
           return toolOk({
             object: {
               id: obj.id, name: obj.name, component, enabled,
               state: vrc[component],
+              ...(scriptFields ? { scriptFields } : {}),
               ...(component === "mirror" && enabled ? { layer: "MirrorReflection" } : {}),
             },
           });
@@ -5344,7 +5399,7 @@ export function App() {
   const menus: Record<string, MenuItem[]> = {
     File: [
       { label: "New Project…", action: openNewProject },
-      { label: "Open Project… (.zip VRChat/Unity)", action: () => projectZipInputRef.current?.click() },
+      { label: "Open Project… (.zip VRChat/Unity)", shortcut: "Ctrl+O", action: () => projectZipInputRef.current?.click() },
       {
         label: "New Scene",
         action: () => { setScene(defaultScene(), { undo: true }); setSelectedId(null); log("Nouvelle scène SampleScene."); },
@@ -5879,8 +5934,63 @@ export function App() {
     }
     return (
       <>
-                <div className="relative flex-1 min-h-0">
+                <div
+                  className="relative flex-1 min-h-0"
+                  data-scene-dropzone={tab === "scene" ? "true" : undefined}
+                  onDragEnter={(e) => {
+                    if (tab !== "scene" || isPhone || playState !== "edit") return;
+                    if (!dragHasFiles(e.dataTransfer.types)) return;
+                    e.preventDefault();
+                    sceneDropDepthRef.current++;
+                    setSceneDropActive(true);
+                  }}
+                  onDragOver={(e) => {
+                    if (tab !== "scene" || isPhone || playState !== "edit") return;
+                    if (!dragHasFiles(e.dataTransfer.types)) return;
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = "copy";
+                  }}
+                  onDragLeave={(e) => {
+                    if (!dragHasFiles(e.dataTransfer.types)) return;
+                    sceneDropDepthRef.current = Math.max(0, sceneDropDepthRef.current - 1);
+                    if (sceneDropDepthRef.current === 0) setSceneDropActive(false);
+                  }}
+                  onDrop={(e) => {
+                    if (tab !== "scene" || isPhone || playState !== "edit") return;
+                    if (!dragHasFiles(e.dataTransfer.types)) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    sceneDropDepthRef.current = 0;
+                    setSceneDropActive(false);
+                    const files = Array.from(e.dataTransfer.files);
+                    const classified = classifyProjectDrop(files);
+                    if (classified.kind === "refused") {
+                      log(`Dépôt sur la vue Scene refusé : ${classified.message}`, "error");
+                      setNotice(classified.message);
+                      activateTab("console");
+                      return;
+                    }
+                    const file = files.find((f) => f.name === classified.file.name) ?? files[0];
+                    if (!file) return;
+                    if (classified.extraCount > 0) {
+                      log(`Dépôt sur la vue Scene : « ${file.name} » ouvert, ${classified.extraCount} autre(s) fichier(s) ignoré(s).`);
+                    }
+                    void openProjectZipFile(file);
+                  }}
+                >
                   <div ref={attachViewport} className="absolute inset-0" />
+                  {sceneDropActive && tab === "scene" && (
+                    <div
+                      aria-hidden="true"
+                      className="absolute inset-2 z-30 pointer-events-none flex flex-col items-center justify-center gap-2 rounded-lg border-[3px] border-dashed border-[var(--accent)] bg-black/60 text-center px-6"
+                    >
+                      <Upload size={40} className="text-[var(--accent)]" />
+                      <span className="text-white text-lg font-semibold">Dépose ton projet VRChat (.zip)</span>
+                      <span className="text-white/80 text-xs max-w-[420px]">
+                        Même flux que File &gt; Open Project… (Ctrl+O) : loader, résumé et confirmation avant de remplacer le projet courant — en solo, tout reste local dans ce navigateur.
+                      </span>
+                    </div>
+                  )}
                   {tab === "scene" && playState === "edit" && !isPhone && (
                     <SceneCompass editorRef={editorRef} />
                   )}
@@ -7927,6 +8037,7 @@ export function App() {
                 ["Q / W / E / R", "Hand / Move / Rotate / Scale Tool"],
                 ["Ctrl+D", "Duplicate"],
                 ["Ctrl+Z / Ctrl+Y", "Undo / Redo"],
+                ["Ctrl+O", "Open Project… : ouvrir un projet VRChat/Unity en .zip (ou glisser-déposer le .zip directement sur la vue Scene)"],
                 ["Ctrl+S", "Save (projet du contexte courant : solo dans l'espace, ou projet de la room côté serveur)"],
                 ["Ctrl+Shift+N", "Create Empty"],
                 ["F", "Cadrer la sélection (ou la map entière si rien n'est sélectionné)"],
@@ -8176,6 +8287,22 @@ function InspectorBody(props: {
             </select>
           </label>
         </div>
+        {isMeshKind(obj.kind) && row("Mesh Renderer", (
+          <label className="flex items-center gap-1.5 text-xs text-[var(--dim)]">
+            <input
+              aria-label="Mesh Renderer activé"
+              type="checkbox"
+              className="w-4 h-4"
+              checked={obj.rendererEnabled !== false}
+              onChange={(e) => update({
+                rendererEnabled: e.target.checked ? undefined : false,
+              })}
+            />
+            {obj.rendererEnabled === false
+              ? "désactivé : mesh direct masqué, enfants conservés (comme Unity)"
+              : "activé"}
+          </label>
+        ))}
         {row("Parent", (
           <select
             aria-label="Parent"
@@ -8745,6 +8872,32 @@ function InspectorBody(props: {
               </div>
             );
           })()}
+          {obj.scriptFields && Object.keys(obj.scriptFields).length > 0 && (
+            <div className="mt-2 border-t border-[var(--border)] pt-2">
+              <p className="text-xs font-semibold mb-1">Champs du script (valeurs Unity)</p>
+              {Object.entries(obj.scriptFields).map(([fieldName, fieldValue]) => (
+                <div key={fieldName} className="field-row flex items-center gap-2 py-0.5">
+                  <span className="field-row-label mono text-[11px] text-[var(--dim)] w-[110px] flex-none break-all">{fieldName}</span>
+                  <input
+                    aria-label={`Champ du script ${fieldName}`}
+                    className="field flex-1 min-w-0 mono text-[11.5px]"
+                    defaultValue={fieldValue}
+                    onBlur={(e) => {
+                      if (e.target.value !== fieldValue) {
+                        update({
+                          scriptFields: { ...obj.scriptFields, [fieldName]: e.target.value },
+                        });
+                      }
+                    }}
+                    onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); }}
+                  />
+                </div>
+              ))}
+              <p className="text-[11.5px] text-[var(--dim)] mt-1">
+                Relus à l'import du projet Unity (modifications d'instance de prefab comprises), réexportés avec le placeholder Udon — à rebrancher sur les champs publics du script dans Unity.
+              </p>
+            </div>
+          )}
           <button type="button" className="btn !py-0.5 !px-2 text-[11px] mt-1" onClick={() => props.openScripts(obj.scriptId)}>
             Ouvrir l'onglet Scripts
           </button>

@@ -1707,6 +1707,15 @@ export class Editor3D {
 
   private updateObjectVisual(group: THREE.Group, o: GameObjectData) {
     const slots = objectMaterialSlots(o);
+    // MeshRenderer/Image désactivé (m_Enabled: 0, ADR-0040) : seul le
+    // mesh direct de l'objet est masqué, enfants et gizmo restent —
+    // comme Unity. La sélection reste possible via la Hierarchy.
+    for (const child of group.children) {
+      if (["mesh", "mesh-part", "mesh-placeholder", "mesh-placeholder-fill"]
+        .includes(child.name)) {
+        child.visible = o.rendererEnabled !== false;
+      }
+    }
     group.traverse((child) => {
       if (!(child instanceof THREE.Mesh)) return;
       if (child.name !== "mesh" && child.name !== "mesh-part") return;

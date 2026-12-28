@@ -1162,5 +1162,377 @@ Terrain:
       && files.some((f) => f.path.endsWith("rocher.fbx")));
   }
 
-console.log(failed ? "TEST ZIP PROJET : ÉCHEC" : "TEST ZIP PROJET : OK (round-trip exact, générique Unity, prefabs/meshes/terrain/textures ADR-0038, placement + textures ADR-0039, refus propres, aucune limite de poids)");
+// ADR-0040 : restes d'import (rapport vallée alpine) — modifications
+// d'instance appliquées/catégorisées, MonoBehaviour lisibles, textures
+// .asset/.rendertexture/.fbm/absentes, mesh absent regroupé.
+{
+  const G = {
+    prefab: "11111111111111111111111111111111",
+    script: "22222222222222222222222222222222",
+    matAsset: "33333333333333333333333333333333",
+    texAsset: "44444444444444444444444444444444",
+    matRt: "55555555555555555555555555555555",
+    renderTex: "66666666666666666666666666666666",
+    texAbsent: "77777777777777777777777777777777",
+    matAbsent: "88888888888888888888888888888888",
+    meshAbsent: "99999999999999999999999999999999",
+    obj: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaab",
+    unknownScript: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbc",
+  };
+  const mod = (target: number, propertyPath: string, value: string) =>
+    `    - target: {fileID: ${target}, guid: ${G.prefab}, type: 3}\n`
+    + `      propertyPath: ${propertyPath}\n      value: ${value}\n`
+    + `      objectReference: {fileID: 0}\n`;
+  const prefabYaml = `%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!1 &1000
+GameObject:
+  m_Component:
+  - component: {fileID: 1001}
+  - component: {fileID: 1002}
+  m_Name: Ecran
+  m_TagString: Untagged
+  m_Layer: 0
+  m_IsActive: 1
+--- !u!4 &1001
+Transform:
+  m_GameObject: {fileID: 1000}
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 0, y: 0, z: 0}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_Children:
+  - {fileID: 2001}
+  - {fileID: 3001}
+  - {fileID: 4001}
+  m_Father: {fileID: 0}
+--- !u!114 &1002
+MonoBehaviour:
+  m_GameObject: {fileID: 1000}
+  m_Enabled: 1
+  m_Script: {fileID: 11500000, guid: ${G.script}, type: 3}
+  m_Name:
+  m_EditorClassIdentifier: Assembly-CSharp::Compteur
+  vitesse: 2
+--- !u!1 &2000
+GameObject:
+  m_Component:
+  - component: {fileID: 2001}
+  - component: {fileID: 2002}
+  m_Name: Lampe
+  m_TagString: Untagged
+  m_Layer: 0
+  m_IsActive: 1
+--- !u!4 &2001
+Transform:
+  m_GameObject: {fileID: 2000}
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 0, y: 2, z: 0}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_Children: []
+  m_Father: {fileID: 1001}
+--- !u!108 &2002
+Light:
+  m_GameObject: {fileID: 2000}
+  m_Enabled: 1
+  m_Type: 2
+  m_Color: {r: 1, g: 1, b: 1, a: 1}
+  m_Intensity: 1
+  m_Range: 8
+--- !u!1 &3000
+GameObject:
+  m_Component:
+  - component: {fileID: 3001}
+  - component: {fileID: 3002}
+  m_Name: Bouton
+  m_TagString: Untagged
+  m_Layer: 5
+  m_IsActive: 1
+--- !u!224 &3001
+RectTransform:
+  m_GameObject: {fileID: 3000}
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 0, y: 0, z: 0}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_Children: []
+  m_Father: {fileID: 1001}
+  m_AnchoredPosition: {x: 0, y: 0}
+  m_SizeDelta: {x: 160, y: 40}
+--- !u!114 &3002
+MonoBehaviour:
+  m_GameObject: {fileID: 3000}
+  m_Enabled: 1
+  m_Script: {fileID: 11500000, guid: ${G.unknownScript}, type: 3}
+  m_Name:
+  m_EditorClassIdentifier:
+  m_Navigation:
+    m_Mode: 3
+  m_Interactable: 1
+  m_OnClick:
+    m_PersistentCalls:
+      m_Calls: []
+--- !u!1 &4000
+GameObject:
+  m_Component:
+  - component: {fileID: 4001}
+  - component: {fileID: 4002}
+  - component: {fileID: 4003}
+  - component: {fileID: 4004}
+  - component: {fileID: 4005}
+  m_Name: Corps
+  m_TagString: Untagged
+  m_Layer: 0
+  m_IsActive: 1
+--- !u!4 &4001
+Transform:
+  m_GameObject: {fileID: 4000}
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 0, y: 1, z: 0}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_Children: []
+  m_Father: {fileID: 1001}
+--- !u!33 &4002
+MeshFilter:
+  m_GameObject: {fileID: 4000}
+  m_Mesh: {fileID: 10202, guid: 0000000000000000e000000000000000, type: 0}
+--- !u!23 &4003
+MeshRenderer:
+  m_GameObject: {fileID: 4000}
+  m_Enabled: 1
+  m_Materials:
+  - {fileID: 2100000, guid: ${G.matAsset}, type: 2}
+--- !u!65 &4004
+BoxCollider:
+  m_GameObject: {fileID: 4000}
+  m_IsTrigger: 0
+  m_Size: {x: 1, y: 1, z: 1}
+--- !u!54 &4005
+Rigidbody:
+  m_GameObject: {fileID: 4000}
+  m_Mass: 1
+  m_UseGravity: 1
+  m_IsKinematic: 0
+`;
+  const sceneYaml = `%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!1001 &9001
+PrefabInstance:
+  m_Modification:
+    m_TransformParent: {fileID: 0}
+    m_Modifications:
+${mod(1000, "m_Name", "Ecran principal")}${mod(1001, "m_LocalPosition.x", "10")}${mod(1001, "m_LocalEulerAnglesHint.y", "45")}${mod(1002, "vitesse", "7")}${mod(4003, "m_Enabled", "0")}${mod(2002, "m_Intensity", "3")}${mod(2002, "m_Color.r", "1")}${mod(2002, "m_Color.g", "0")}${mod(2002, "m_Color.b", "0")}${mod(4004, "m_IsTrigger", "1")}${mod(4005, "m_Mass", "5")}${mod(4005, "m_UseGravity", "0")}${mod(3002, "m_Interactable", "0")}${mod(3001, "m_AnchoredPosition.x", "12")}${mod(3001, "m_SizeDelta.x", "200")}${mod(3002, "m_Navigation.m_Mode", "0")}${mod(4003, "m_CastShadows", "0")}${mod(4000, "champInconnu", "42")}${mod(9999, "m_LocalPosition.x", "1")}    m_RemovedComponents: []
+  m_SourcePrefab: {fileID: 100100000, guid: ${G.prefab}, type: 3}
+--- !u!1 &5000
+GameObject:
+  m_Component:
+  - component: {fileID: 5001}
+  - component: {fileID: 5002}
+  - component: {fileID: 5003}
+  - component: {fileID: 5004}
+  m_Name: VideoProTV
+  m_TagString: Untagged
+  m_Layer: 0
+  m_IsActive: 1
+--- !u!4 &5001
+Transform:
+  m_GameObject: {fileID: 5000}
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 0, y: 3, z: -4}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_Children: []
+  m_Father: {fileID: 0}
+--- !u!114 &5002
+MonoBehaviour:
+  m_GameObject: {fileID: 5000}
+  m_Enabled: 1
+  m_Script: {fileID: 11500000, guid: ${G.unknownScript}, type: 3}
+  m_Name:
+  m_EditorClassIdentifier:
+  serializationData:
+    SerializedBytes: []
+  programSource: {fileID: 0}
+--- !u!114 &5003
+MonoBehaviour:
+  m_GameObject: {fileID: 5000}
+  m_Enabled: 1
+  m_Script: {fileID: 11500000, guid: ${G.unknownScript}, type: 3}
+  m_Name:
+  m_EditorClassIdentifier:
+  m_Navigation:
+    m_Mode: 3
+  m_Interactable: 1
+  m_OnClick:
+    m_PersistentCalls:
+      m_Calls: []
+--- !u!23 &5004
+MeshRenderer:
+  m_GameObject: {fileID: 5000}
+  m_Enabled: 1
+  m_Materials:
+  - {fileID: 2100000, guid: ${G.matRt}, type: 2}
+--- !u!1 &6000
+GameObject:
+  m_Component:
+  - component: {fileID: 6001}
+  - component: {fileID: 6002}
+  - component: {fileID: 6003}
+  m_Name: SansMesh
+  m_TagString: Untagged
+  m_Layer: 0
+  m_IsActive: 1
+--- !u!4 &6001
+Transform:
+  m_GameObject: {fileID: 6000}
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 5, y: 0, z: 0}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_Children: []
+  m_Father: {fileID: 0}
+--- !u!33 &6002
+MeshFilter:
+  m_GameObject: {fileID: 6000}
+  m_Mesh: {fileID: 4300000, guid: ${G.meshAbsent}, type: 3}
+--- !u!23 &6003
+MeshRenderer:
+  m_GameObject: {fileID: 6000}
+  m_Enabled: 1
+  m_Materials:
+  - {fileID: 2100000, guid: ${G.matAbsent}, type: 2}
+--- !u!1 &7000
+GameObject:
+  m_Component:
+  - component: {fileID: 7001}
+  - component: {fileID: 7002}
+  - component: {fileID: 7003}
+  m_Name: RocherFbm
+  m_TagString: Untagged
+  m_Layer: 0
+  m_IsActive: 1
+--- !u!4 &7001
+Transform:
+  m_GameObject: {fileID: 7000}
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: -5, y: 0, z: 0}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_Children: []
+  m_Father: {fileID: 0}
+--- !u!33 &7002
+MeshFilter:
+  m_GameObject: {fileID: 7000}
+  m_Mesh: {fileID: 4300000, guid: ${G.obj}, type: 3}
+--- !u!23 &7003
+MeshRenderer:
+  m_GameObject: {fileID: 7000}
+  m_Enabled: 1
+  m_Materials: []
+`;
+  const mat = (name: string, texGuid: string) => `%YAML 1.1
+--- !u!21 &2100000
+Material:
+  m_Name: ${name}
+  m_SavedProperties:
+    m_TexEnvs:
+    - _MainTex:
+        m_Texture: {fileID: 2800000, guid: ${texGuid}, type: 3}
+        m_Scale: {x: 1, y: 1}
+        m_Offset: {x: 0, y: 0}
+    m_Colors:
+    - _Color: {r: 1, g: 1, b: 1, a: 1}
+`;
+  const bytes = await makeZip([
+    { path: "Assets/Scenes/Main.unity", content: sceneYaml },
+    { path: "Assets/Prefabs/Ecran.prefab", content: prefabYaml },
+    { path: "Assets/Prefabs/Ecran.prefab.meta", content: `fileFormatVersion: 2\nguid: ${G.prefab}\n` },
+    {
+      path: "Assets/Scripts/Compteur.cs",
+      content: "using UdonSharp;\npublic class Compteur : UdonSharpBehaviour { public int vitesse = 2; }\n",
+    },
+    { path: "Assets/Scripts/Compteur.cs.meta", content: `fileFormatVersion: 2\nguid: ${G.script}\n` },
+    { path: "Assets/Materials/Damier.mat", content: mat("Damier", G.texAsset) },
+    { path: "Assets/Materials/Damier.mat.meta", content: `fileFormatVersion: 2\nguid: ${G.matAsset}\n` },
+    {
+      path: "Assets/Textures/damier.asset",
+      content: `%YAML 1.1\n--- !u!28 &2800000\nTexture2D:\n  m_Name: damier\n  m_Width: 2\n  m_Height: 2\n  m_TextureFormat: 4\n  image data: 16\n  _typelessdata: 00ff00ff0000ffffff0000ffffffffff\n`,
+    },
+    { path: "Assets/Textures/damier.asset.meta", content: `fileFormatVersion: 2\nguid: ${G.texAsset}\n` },
+    { path: "Assets/Materials/Video.mat", content: mat("Video", G.renderTex) },
+    { path: "Assets/Materials/Video.mat.meta", content: `fileFormatVersion: 2\nguid: ${G.matRt}\n` },
+    {
+      path: "Assets/Textures/EcranVideo.rendertexture",
+      content: `%YAML 1.1\n--- !u!84 &8400000\nRenderTexture:\n  m_Name: EcranVideo\n  m_Width: 1280\n  m_Height: 720\n`,
+    },
+    { path: "Assets/Textures/EcranVideo.rendertexture.meta", content: `fileFormatVersion: 2\nguid: ${G.renderTex}\n` },
+    { path: "Assets/Materials/SansTex.mat", content: mat("SansTex", G.texAbsent) },
+    { path: "Assets/Materials/SansTex.mat.meta", content: `fileFormatVersion: 2\nguid: ${G.matAbsent}\n` },
+    {
+      path: "Assets/Models/rocher.obj",
+      content: "mtllib rocher.mtl\no Rocher\nv 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 0 1\nusemtl Pierre\nf 1/1 2/2 3/3\n",
+    },
+    { path: "Assets/Models/rocher.obj.meta", content: `fileFormatVersion: 2\nguid: ${G.obj}\n` },
+    {
+      path: "Assets/Models/rocher.mtl",
+      content: "newmtl Pierre\nKd 1 1 1\nmap_Kd C:\\Users\\nicolas\\Projet\\Assets\\Models\\vallee.fbm\\pierre.png\n",
+    },
+    { path: "Assets/Models/vallee.fbm/pierre.png", content: "PNG pierre" },
+    { path: "ProjectSettings/ProjectVersion.txt", content: "m_EditorVersion: 2022.3.22f1\n" },
+  ]);
+  const imported = await importProjectZip(bytes);
+  const byName = (name: string) => imported.scene.objects.find((o) => o.name === name);
+  const ecran = byName("Ecran principal");
+  check("mods prefab : nom, position, EulerHint et champ script appliqués",
+    Boolean(ecran) && ecran?.pos[0] === 10
+    && Math.abs((ecran?.rot[1] ?? 0) - 45) < 1e-6
+    && ecran?.scriptFields?.vitesse === "7",
+    JSON.stringify(ecran && [ecran.pos, ecran.rot, ecran.scriptFields]));
+  const corps = byName("Corps");
+  check("mods prefab : renderer désactivé, trigger, rigidbody appliqués",
+    corps?.rendererEnabled === false && corps?.isTrigger === true
+    && corps?.rigidbody.mass === 5 && corps?.rigidbody.gravity === false,
+    JSON.stringify(corps && [corps.rendererEnabled, corps.isTrigger, corps.rigidbody]));
+  const lampe = byName("Lampe");
+  check("mods prefab : lumière intensité + couleur appliquées",
+    lampe?.light.intensity === 3 && lampe?.light.color === "#ff0000",
+    JSON.stringify(lampe?.light));
+  const bouton = byName("Bouton");
+  check("mods prefab : AnchoredPosition + m_Interactable appliqués",
+    bouton?.pos[0] === 12
+    && bouton?.vrc.uiButton.enabled === true
+    && bouton?.vrc.uiButton.interactable === false,
+    JSON.stringify(bouton && [bouton.pos, bouton.vrc.uiButton]));
+  const modsWarning = imported.warnings.find((w) => w.includes("Modifications d'instance"));
+  const appliedCount = Number(/(\d+) appliquée/.exec(modsWarning ?? "")?.[1] ?? 0);
+  check("mods prefab : bilan chiffré, reste catégorisé avec exemples",
+    appliedCount >= 14
+    && Boolean(modsWarning?.includes("mise en page UI"))
+    && Boolean(modsWarning?.includes("m_SizeDelta"))
+    && Boolean(modsWarning?.includes("cible introuvable"))
+    && Boolean(modsWarning?.includes("sans effet dans l'aperçu")),
+    modsWarning ?? imported.warnings.join(" | "));
+  const compWarning = imported.warnings.find((w) => w.startsWith("[Composants]"));
+  check("MonoBehaviour : noms lisibles regroupés, aucun token brut",
+    !imported.warnings.some((w) => /\[Composants\].*(serializationData|m_Navigation|×0|« 0 »|« 2 »)/.test(w)),
+    compWarning ?? "(aucun composant non modélisé)");
+  check("texture .asset : décodée et enregistrée comme asset texture",
+    imported.assets.some((a) => a.id === `tex:${G.texAsset}` && a.mime === "image/bmp"));
+  check("RenderTexture : placeholder + avertissement explicite regroupé",
+    imported.assets.some((a) => a.id === `tex:${G.renderTex}`)
+    && imported.warnings.some((w) => w.startsWith("[Textures]") && w.includes("RenderTexture")),
+    imported.warnings.filter((w) => w.startsWith("[Textures]")).join(" | "));
+  check("texture absente : regroupée avec contexte matériau",
+    imported.warnings.some((w) => w.startsWith("[Textures]")
+      && w.includes("absente") && w.includes("SansTex")),
+    imported.warnings.filter((w) => w.startsWith("[Textures]")).join(" | "));
+  check("mesh absent : regroupé, placeholder nommé, suggestion package",
+    imported.warnings.some((w) => w.startsWith("[Meshes]")
+      && w.includes("SansMesh") && w.includes("Packages/")),
+    imported.warnings.filter((w) => w.startsWith("[Meshes]")).join(" | "));
+  const rocher = byName("RocherFbm");
+  check("texture modèle .fbm : chemin absolu Windows retrouvé dans le zip",
+    rocher?.material.textureName === "pierre.png",
+    JSON.stringify(rocher?.material));
+  check("rapport : aucun avertissement en double",
+    new Set(imported.warnings).size === imported.warnings.length);
+}
+
+
+console.log(failed ? "TEST ZIP PROJET : ÉCHEC" : "TEST ZIP PROJET : OK (round-trip exact, générique Unity, prefabs/meshes/terrain/textures ADR-0038, placement + textures ADR-0039, restes d'import ADR-0040, refus propres, aucune limite de poids)");
 process.exit(failed ? 1 : 0);

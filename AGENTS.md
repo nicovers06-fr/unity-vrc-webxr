@@ -41,8 +41,8 @@ compteurs).
 | `client/src/shaders.ts`, `viewportResize.ts` | Catalogue des 31 shaders Unity/VRChat (source unique Inspector/aperçu/export/import/validations/WebMCP) + gate de resize anti-clignotement |
 | `client/src/udon.ts`, `udonAssist.ts`, `highlight.ts`, `ScriptEditor.tsx` | Sous-ensemble TS → UdonSharp, aide à l'écriture, coloration syntaxique |
 | `client/src/playSim.ts` | Simulation Play des scripts + interaction paramétrable par objet |
-| `client/src/projectZip.ts` | Import/export zip projet Unity (round-trip exact de notre export) : **aucune limite de poids** (ADR-0034), Blob lu par tranches, répertoire + extraction en flux, zip64, progression, menu Open Project unique dans File ; index GUID (.meta), dépliage des instances de prefab (racine synthétique modèle, modifications imbriquées par GUID) + résolution meshes/textures/matériaux/terrains façon Unity (ADR-0038/0039) |
-| `client/src/importedAssets.ts`, `importedAssetStore.ts` | Assets importés d'un projet réel (ADR-0038/0039) : parseurs maison FBX binaire/ASCII (transforms complets, axes, matériaux/textures, groupes), OBJ+MTL, glTF/GLB (PBR, node.matrix), TGA/PSD, TerrainData, mesh .asset clair ; persistance IndexedDB des géométries/textures/sources hors scène JSON (références + bounds dans la scène, placeholders à la bonne échelle si absent, export avec fichiers d'origine) |
+| `client/src/projectZip.ts` | Import/export zip projet Unity (round-trip exact de notre export) : **aucune limite de poids** (ADR-0034), Blob lu par tranches, répertoire + extraction en flux, zip64, progression, menu Open Project unique dans File ; index GUID (.meta), dépliage des instances de prefab (racine synthétique modèle, modifications imbriquées par GUID) + résolution meshes/textures/matériaux/terrains façon Unity (ADR-0038/0039/0040 : modifications d'instance appliquées/catégorisées chiffrées, rapport regroupé) ; `client/src/projectDrop.ts` : dropzone géante vue Scene + Ctrl+O (ADR-0040) |
+| `client/src/importedAssets.ts`, `importedAssetStore.ts` | Assets importés d'un projet réel (ADR-0038/0039) : parseurs maison FBX binaire/ASCII (transforms complets, axes, matériaux/textures, groupes), OBJ+MTL, glTF/GLB (PBR, node.matrix), TGA/PSD, TerrainData, mesh .asset clair, blendshapes/lignes/points FBX, médias embarqués `.fbm`, Texture2D `.asset` décodée/RenderTexture placeholder (ADR-0040) ; persistance IndexedDB des géométries/textures/sources hors scène JSON (références + bounds dans la scène, placeholders à la bonne échelle si absent, export avec fichiers d'origine) |
 | `client/src/network.ts`, `projectSync.ts`, `roomLink.ts`, `pseudoStorage.ts` | Mesh WebRTC P2P, ops de sync (dont op `order` du réordonnancement Hierarchy), lien `?room=CODE`, pseudo local |
 | `client/src/projectPayload.ts`, `projectBackup.ts`, `api.ts` | Gros projets (ADR-0036) : sceneJson/prefabsJson compressés gzip+base64 `gz1:` à la frontière API (stockés opaques par les deux serveurs, aucune migration), retry 502/503/504 idempotent, copie locale IndexedDB + bandeau Réessayer si la sauvegarde échoue (projet jamais perdu) |
 | `client/src/sceneCompassModel.ts`, `SceneCompass.tsx` | Boussole d'orientation Unity (ADR-0035) : modèle pur axes X/Y/Z + vues alignées + cadrage ortho, overlay SVG haut-droite de la vue Scene (clic axe = vue alignée, centre = perspective/orthographique, glisser = orbiter, boutons clavier/aria) ; caméra ortho réelle dans Editor3D, Play/VR toujours perspective ; desktop/tablette édition uniquement, jamais téléphone spectateur |
@@ -250,6 +250,25 @@ ci-dessus font foi.
     (sRGB/wrap/filtre/aniso, normal linéaire) ; `.mat` d'origine
     réutilisé tel quel tant que non édité, édition = provenance
     détachée + `.mat` régénéré.
+
+23. **Restes d'import + dropzone Scene** (ADR-0040) : blendshapes FBX
+    (« Phase… ») = déformations signalées regroupées, mesh de base au
+    repos (jamais « géométrie sans sommets ») ; lignes/points
+    représentés ; médias embarqués `.fbm` extraits, références texture
+    cherchées dans tout le zip (absolu Windows, suffixe, casse) ;
+    Texture2D `.asset` décodée (formats courants/DXT, sinon refus FR
+    nommant le format), RenderTexture = placeholder damier dit comme
+    tel ; modifications d'instance appliquées au maximum modélisable
+    (classe du composant ciblée, `scriptFields`, `rendererEnabled`),
+    bilan chiffré appliquées/sans effet aperçu/non appliquées par
+    catégorie avec exemples — jamais de no-op compté appliqué, repli
+    racine réservé aux instances de modèle ; MonoBehaviour nommés par
+    classe lisible (jamais de champ brut), rapport regroupé
+    `[Meshes]/[Prefabs]/[Textures]/[Composants]` dédoublonné. Vue Scene
+    = dropzone géante `.zip` (overlay au drag `Files` externe
+    seulement, drags internes intacts, non-zip refusé FR, jamais
+    téléphone spectateur ni Play) + **Ctrl+O** = Open Project…, même
+    flux loader/confirmation/solo local.
 
 ## Workflow de changement
 

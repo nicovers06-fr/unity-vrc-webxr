@@ -688,6 +688,17 @@ export interface GameObjectData {
   // géométrie n'est pas disponible localement, ex. autre créateur en
   // room). kind reste un kind mesh (cube) pour les catalogues/comptages.
   meshAsset?: ImportedMeshRef;
+  // MeshRenderer/Image désactivé dans Unity (m_Enabled: 0, souvent via
+  // une modification d'instance de prefab) : l'objet reste actif et ses
+  // enfants visibles, seul son rendu propre est masqué. Absent = rendu
+  // activé (défaut historique, aucun champ matérialisé).
+  rendererEnabled?: boolean;
+  // Valeurs de champs publics du script attaché, relues d'un projet
+  // Unity (modifications d'instance de prefab ou champs du
+  // MonoBehaviour) : nom du champ -> valeur sérialisée Unity (texte).
+  // Affichées/éditables dans l'Inspector Udon, reportées à l'export.
+  // Absent quand vide.
+  scriptFields?: Record<string, string>;
 }
 
 /** Référence d'un mesh importé (voir GameObjectData.meshAsset). */
@@ -1551,7 +1562,7 @@ MeshRenderer:
   m_PrefabInstance: {fileID: 0}
   m_PrefabAsset: {fileID: 0}
   m_GameObject: {fileID: ${id.go}}
-  m_Enabled: 1
+  m_Enabled: ${o.rendererEnabled === false ? 0 : 1}
   m_CastShadows: 1
   m_ReceiveShadows: 1
   m_DynamicOccludee: 1
@@ -1685,13 +1696,17 @@ AudioListener:
                   ? `  # Méthode touche ${inter.key} : dans Unity/VRChat, lis la touche dans Update() du script (Input.GetKeyDown(KeyCode.${inter.key})) en vérifiant la distance au joueur.`
                   : "  # Méthode regard/hover : dans Unity/VRChat, reproduis-la par un raycast du joueur dans Update() du script (Networking.LocalPlayer) ou un trigger de visée.",
           ];
+          const scriptFieldLines = Object.entries(o.scriptFields ?? {})
+            .map(([fieldName, value]) => `  scriptField.${fieldName}: ${JSON.stringify(value)} # valeur du champ public à reporter dans l'Inspector Unity`);
           vrcDocs.push({
             name: `UdonBehaviour — script ${compiled.fileName} (${attached.language === "typescript" ? "converti depuis TypeScript" : "Udon# direct"})`,
-            fields: `  # Script attaché dans l'éditeur : Assets/Scripts/${compiled.fileName} (GUID ci-dessous = celui de son .meta).\n  # Dans Unity, le SDK génère le programme UdonSharp depuis ce .cs : vérifie que l'UdonBehaviour pointe sur ce programme, puis règle les champs publics dans l'Inspector.\n${interLines.join("\n")}`,
+            fields: `  # Script attaché dans l'éditeur : Assets/Scripts/${compiled.fileName} (GUID ci-dessous = celui de son .meta).\n  # Dans Unity, le SDK génère le programme UdonSharp depuis ce .cs : vérifie que l'UdonBehaviour pointe sur ce programme, puis règle les champs publics dans l'Inspector.\n${[...interLines, ...scriptFieldLines].join("\n")}`,
             scriptGuid: guidFrom(`script:${compiled.className}`),
           });
         } else {
-          vrcDocs.push({ name: spec.exportName, fields: `  # Aucun script attaché dans l'éditeur : ${spec.exportNote} Aucun C# arbitraire n'est compatible VRChat.` });
+          const scriptFieldLines = Object.entries(o.scriptFields ?? {})
+            .map(([fieldName, value]) => `  scriptField.${fieldName}: ${JSON.stringify(value)} # valeur du champ public à reporter dans l'Inspector Unity`);
+          vrcDocs.push({ name: spec.exportName, fields: [`  # Aucun script attaché dans l'éditeur : ${spec.exportNote} Aucun C# arbitraire n'est compatible VRChat.`, ...scriptFieldLines].join("\n") });
         }
         continue;
       }
@@ -2193,6 +2208,18 @@ export function parseSceneJson(text: string): SceneData {
         && typeof o.meshAsset.sourceGuid === "string"
         && Array.isArray(o.meshAsset.boundsMin) && Array.isArray(o.meshAsset.boundsMax)
         ? o.meshAsset : undefined,
+      // Renderer désactivé / champs de script (ADR-0040) : relus
+      // défensivement, absents quand ils valent le défaut.
+      rendererEnabled: o.rendererEnabled === false ? false : undefined,
+      scriptFields: o.scriptFields && typeof o.scriptFields === "object"
+        && !Array.isArray(o.scriptFields)
+        && Object.keys(o.scriptFields).length
+        ? Object.fromEntries(
+          Object.entries(o.scriptFields)
+            .filter(([k, v]) => /^[A-Za-z_][\w.[\]]*$/.test(k) && typeof v === "string")
+            .map(([k, v]) => [k, v as string]),
+        )
+        : undefined,
       id: typeof o.id === "string" && o.id ? o.id : newId(),
     });
   });
@@ -2237,6 +2264,12 @@ export interface UnityYamlImportOptions {
   // prefab : pas d'avertissement « non déplié » ici.
   prefabExpansionPlanned?: boolean;
   onWarning?: (message: string) => void;
+  // Composants MonoBehaviour non modélisés, comptés par nom lisible
+  // (classe, script du zip, signature reconnue) : quand fourni,
+  // l'appelant (projectZip) regroupe scène + prefabs en UN
+  // avertissement au lieu d'une ligne par fichier. Sans lui, un
+  // avertissement compté est émis via onWarning.
+  onUnrecognizedComponents?: (counts: Map<string, number>) => void;
 }
 
 /** Une modification d'instance de prefab (m_Modifications Unity). */
@@ -2279,12 +2312,17 @@ export interface UnityYamlDetailed {
   meshRefByObjectId: Map<string, { fileId: number; guid: string }>;
   terrainRefByObjectId: Map<string, { fileId: number; guid: string }>;
   materialGuidsByObjectId: Map<string, string[]>;
+  // Classe Unity de chaque composant par fileID (23 MeshRenderer,
+  // 108 Light, 114 MonoBehaviour + nom de classe lisible…) : permet
+  // d'appliquer les modifications d'instance de prefab au bon champ
+  // (m_Enabled d'un renderer ≠ m_Enabled d'un script).
+  componentInfoByFileId: Map<number, { cls: number; className: string }>;
 }
 
 // Classes réelles du SDK/Unity (m_EditorClassIdentifier) -> composants de
 // l'éditeur. Les placeholders de notre propre export sont reconnus par leur
 // nom documenté (exportName du catalogue).
-const UNITY_CLASS_TO_COMPONENT: Record<string, VrcComponentKey> = {
+export const UNITY_CLASS_TO_COMPONENT: Record<string, VrcComponentKey> = {
   VRCSceneDescriptor: "sceneDescriptor",
   VRCObjectSync: "objectSync",
   VRCPickup: "pickup",
@@ -2316,6 +2354,59 @@ const UNITY_CLASS_TO_COMPONENT: Record<string, VrcComponentKey> = {
   VRCParentConstraint: "constraint",
   VRCAimConstraint: "constraint",
   VRCLookAtConstraint: "constraint",
+  // Unity UI / TextMeshPro (MonoBehaviours du catalogue).
+  CanvasScaler: "canvasScaler",
+  GraphicRaycaster: "graphicRaycaster",
+  Button: "uiButton",
+  Toggle: "uiToggle",
+  Slider: "uiSlider",
+  TMP_InputField: "uiInputField",
+  InputField: "uiInputField",
+  Text: "uiText",
+  TextMeshProUGUI: "textMeshPro",
+  TextMeshPro: "textMeshPro",
+  Image: "uiImage",
+  RawImage: "uiImage",
+  LayoutGroup: "layoutGroup",
+  HorizontalLayoutGroup: "layoutGroup",
+  VerticalLayoutGroup: "layoutGroup",
+  GridLayoutGroup: "layoutGroup",
+  ContentSizeFitter: "contentSizeFitter",
+  ScrollRect: "scrollRect",
+  TMP_Dropdown: "uiDropdown",
+  Dropdown: "uiDropdown",
+};
+
+// Alias de champs Unity -> champs du catalogue, pour relire les vraies
+// valeurs sérialisées (m_text, m_Interactable…) et pas seulement les
+// placeholders de notre export.
+export const UNITY_FIELD_ALIASES: Record<string, string[]> = {
+  text: ["m_text", "m_Text"],
+  fontSize: ["m_fontSize", "m_FontSize"],
+  interactable: ["m_Interactable"],
+  isOn: ["m_IsOn"],
+  minValue: ["m_MinValue"],
+  maxValue: ["m_MaxValue"],
+  value: ["m_Value"],
+  wholeNumbers: ["m_WholeNumbers"],
+  preserveAspect: ["m_PreserveAspect"],
+  raycastTarget: ["m_RaycastTarget"],
+  spacing: ["m_Spacing"],
+  horizontal: ["m_Horizontal"],
+  vertical: ["m_Vertical"],
+  scrollSensitivity: ["m_ScrollSensitivity"],
+  characterLimit: ["m_CharacterLimit"],
+  scaleFactor: ["m_ScaleFactor"],
+  capacity: ["capacity"],
+  respawnHeight: ["respawnHeightY", "respawnHeight"],
+  poolSize: ["poolSize", "m_PoolSize"],
+  proximity: ["proximity", "m_Proximity"],
+  pull: ["pull"],
+  spring: ["spring"],
+  gravity: ["gravity"],
+  radius: ["radius"],
+  height: ["height"],
+  weight: ["weight"],
 };
 
 export function parseUnityYaml(
@@ -2344,7 +2435,13 @@ export function parseUnityYamlDetailed(
       stripped: Boolean(docs[i + 2]), body: docs[i + 3] ?? "",
     });
   }
-  const field = (body: string, name: string) => new RegExp(`^\\s*${name}:\\s*(.*)$`, "m").exec(body)?.[1]?.trim();
+  // [ \t]* et jamais \s* après « : » : \s traverse les sauts de ligne,
+  // donc un champ à valeur vide (m_EditorClassIdentifier: suivi du
+  // champ suivant) capturait la ligne suivante — c'est de là que
+  // venaient les « composants non reconnus : 0, 2, m_Navigation,
+  // serializationData… » du rapport d'import réel (ADR-0040).
+  const field = (body: string, name: string) =>
+    new RegExp(`^[ \\t]*${name}:[ \\t]*(.*)$`, "m").exec(body)?.[1]?.trim();
   const num = (body: string, name: string): number | undefined => {
     const raw = field(body, name);
     if (raw === undefined) return undefined;
@@ -2381,6 +2478,44 @@ export function parseUnityYamlDetailed(
   const terrainRefByGo = new Map<number, { fileId: number; guid: string }>();
   const materialGuidsByGo = new Map<number, string[]>();
   const componentToGo = new Map<number, number>();
+  const componentInfoByFileId: UnityYamlDetailed["componentInfoByFileId"] = new Map();
+  const rendererEnabledByGo = new Map<number, boolean>();
+  // Nom de classe lisible d'un MonoBehaviour : m_EditorClassIdentifier
+  // (« Assembly::Namespace.Classe », souvent VIDE dans les vrais
+  // projets), sinon signature des champs sérialisés (UdonBehaviour =
+  // serializationData/programSource, Selectable UI = m_Navigation…),
+  // sinon nom du script du zip par GUID, sinon « script de package ».
+  const monoClassName = (body: string): string => {
+    const classId = (field(body, "m_EditorClassIdentifier") ?? "")
+      .replace(/^['"]|['"]$/g, "");
+    const fromId = classId.split("::").pop()?.split(".").filter(Boolean).pop() ?? "";
+    if (/^[A-Za-z_]\w*$/.test(fromId)) return fromId;
+    const has = (name: string): boolean =>
+      new RegExp(`^[ \\t]*${name}:`, "m").test(body);
+    if (has("serializationData") || has("programSource")) return "UdonBehaviour";
+    if (has("spawns") && has("capacity")) return "VRCSceneDescriptor";
+    if (has("m_IsOn")) return "Toggle";
+    if (has("m_MinValue") && has("m_MaxValue")) return "Slider";
+    if (has("m_Options") && has("m_Template")) return "TMP_Dropdown";
+    if (has("m_Placeholder") && has("m_TextComponent")) return "TMP_InputField";
+    if (has("m_text") || has("m_fontAsset")) return "TextMeshProUGUI";
+    if (has("m_Sprite") || has("m_PreserveAspect")) return "Image";
+    if (has("m_Texture") && has("m_UVRect")) return "RawImage";
+    if (has("m_ScrollSensitivity") || has("m_Content")) return "ScrollRect";
+    if (has("m_Padding") && has("m_Spacing")) return "LayoutGroup";
+    if (has("m_HorizontalFit") || has("m_VerticalFit")) return "ContentSizeFitter";
+    if (has("m_UiScaleMode") || has("m_ReferenceResolution")) return "CanvasScaler";
+    if (has("m_IgnoreReversedGraphics")) return "GraphicRaycaster";
+    if (has("m_OnClick")) return "Button";
+    if (has("m_Navigation") && has("m_Interactable")) return "Selectable UI (Button/Toggle/Slider)";
+    const scriptGuid = /m_Script: \{fileID: \d+, guid: ([0-9a-fA-F]{32})/.exec(body)?.[1]?.toLowerCase();
+    const sourceName = scriptGuid ? opts.sourceNameByGuid?.get(scriptGuid) : undefined;
+    if (sourceName) return sourceName.replace(/\.(cs|ts)$/i, "");
+    if (scriptGuid && scriptGuid !== "00000000000000000000000000000000") {
+      return `script de package (GUID …${scriptGuid.slice(-6)})`;
+    }
+    return "MonoBehaviour sans classe identifiable";
+  };
   const prefabDocs: Doc[] = [];
   const strippedFileIdToPrefab: UnityYamlDetailed["strippedFileIdToPrefab"] = new Map();
   for (const d of parsed) {
@@ -2402,6 +2537,10 @@ export function parseUnityYamlDetailed(
     }
     if (d.cls === 1001) { prefabDocs.push(d); continue; }
     if (d.cls === 1) gameObjects.set(d.fileId, d);
+    componentInfoByFileId.set(d.fileId, {
+      cls: d.cls,
+      className: d.cls === 114 ? monoClassName(d.body) : "",
+    });
     const goRef = Number(/m_GameObject: \{fileID: (-?\d+)\}/.exec(d.body)?.[1] ?? 0);
     if (goRef) componentToGo.set(d.fileId, goRef);
     if (d.cls === 4 || d.cls === 224) { // Transform / RectTransform
@@ -2413,7 +2552,8 @@ export function parseUnityYamlDetailed(
       const meshRef = /m_Mesh: \{fileID: (-?\d+)(?:, guid: ([0-9a-fA-F]{32}))?/.exec(d.body);
       const meshId = Number(meshRef?.[1] ?? 0);
       const meshGuid = (meshRef?.[2] ?? "").toLowerCase();
-      if (meshGuid && meshGuid !== "0000000000000000f000000000000000") {
+      if (meshGuid && meshGuid !== "0000000000000000f000000000000000"
+        && meshGuid !== "0000000000000000e000000000000000") {
         // Mesh d'asset (FBX/OBJ/glTF/.asset) : résolu par GUID côté
         // projectZip ; en attendant, placeholder bounds 1 m signalé.
         meshRefByGo.set(goRef, { fileId: meshId, guid: meshGuid });
@@ -2432,6 +2572,7 @@ export function parseUnityYamlDetailed(
       }
     }
     if (d.cls === 23 || d.cls === 137) { // MeshRenderer : matériaux
+      if (field(d.body, "m_Enabled") === "0") rendererEnabledByGo.set(goRef, false);
       const guids = [...d.body.matchAll(/- \{fileID: \d+, guid: ([0-9a-fA-F]{32})/g)]
         .map((m) => (m[1] ?? "").toLowerCase());
       if (guids.length) {
@@ -2488,7 +2629,7 @@ export function parseUnityYamlDetailed(
   for (const [go, tr] of trByGo) goByTransform.set(tr.fileId, go);
 
   const fatherFileIdByObjectId = new Map<string, number>();
-  const unrecognized = new Set<string>();
+  const unrecognized = new Map<string, number>();
   const scene: SceneData = {
     name: fileName.replace(/\.(unity|prefab)$/i, "") || "ImportedScene",
     objects: [],
@@ -2520,6 +2661,7 @@ export function parseUnityYamlDetailed(
     }
     const fov = cameraByGo.get(fileId);
     if (fov !== undefined) o.cameraFov = fov;
+    if (rendererEnabledByGo.get(fileId) === false) o.rendererEnabled = false;
     // Matériaux du renderer, dans l'ordre Unity (multi-matériaux =
     // sous-meshes) : le premier pilote color/material de l'objet, la
     // liste complète vit dans o.materials. Un GUID sans .mat dans le
@@ -2561,12 +2703,13 @@ export function parseUnityYamlDetailed(
       vrc = setVrcComponentEnabled(vrc, key, true);
     }
     // MonoBehaviours : placeholders documentés de notre export, vraies
-    // classes SDK (m_EditorClassIdentifier), scripts du projet (GUID).
+    // classes SDK/UI (m_EditorClassIdentifier ou signature des champs),
+    // scripts du projet (GUID). Nom toujours lisible (monoClassName).
     for (const mono of monoByGo.get(fileId) ?? []) {
       const scriptGuid = /m_Script: \{fileID: \d+, guid: ([0-9a-fA-F]{32})/.exec(mono.body)?.[1]?.toLowerCase();
       const placeholder = /# PLACEHOLDER VRChat : (.+?) —/.exec(mono.body)?.[1]?.trim();
-      const classId = field(mono.body, "m_EditorClassIdentifier") ?? "";
-      const className = classId.split(/[:.]/).filter(Boolean).pop() ?? "";
+      const className = componentInfoByFileId.get(mono.fileId)?.className
+        || monoClassName(mono.body);
       let key: VrcComponentKey | undefined;
       if (placeholder) {
         if (placeholder.startsWith("Prefab SDK VRChat — ")) {
@@ -2589,19 +2732,57 @@ export function parseUnityYamlDetailed(
         key = "udonBehaviour";
       }
       if (!key) {
-        if (className) unrecognized.add(className);
-        else if (placeholder) unrecognized.add(placeholder);
+        const label = placeholder && !placeholder.startsWith("UdonBehaviour")
+          ? placeholder : className;
+        unrecognized.set(label, (unrecognized.get(label) ?? 0) + 1);
         continue;
       }
-      vrc = setVrcComponentEnabled(vrc, key, true);
+      const monoEnabled = field(mono.body, "m_Enabled") !== "0";
+      vrc = setVrcComponentEnabled(vrc, key, monoEnabled);
+      if (!monoEnabled && (key === "uiImage" || key === "uiText" || key === "textMeshPro")) {
+        o.rendererEnabled = false;
+      }
+      // Champs publics du script attaché (valeurs sérialisées Unity,
+      // lignes scriptField.* de notre export) : conservés tels quels.
+      if (attachedScriptId || key === "udonBehaviour") {
+        const fields: Record<string, string> = { ...(o.scriptFields ?? {}) };
+        for (const m of mono.body.matchAll(
+          /^[ \t]*scriptField\.([A-Za-z_][\w.[\]]*):[ \t]*(.+?)[ \t]*(?:#.*)?$/gm,
+        )) {
+          const raw = (m[2] ?? "").trim();
+          try {
+            const parsed: unknown = JSON.parse(raw);
+            fields[m[1] ?? ""] = typeof parsed === "string" ? parsed : raw;
+          } catch {
+            fields[m[1] ?? ""] = raw.replace(/^"|"$/g, "");
+          }
+        }
+        if (attachedScriptId) {
+          // Champs sérialisés du MonoBehaviour (hors champs Unity m_*
+          // et champs d'interaction de notre export).
+          for (const m of mono.body.matchAll(
+            /^ {2}([A-Za-z_]\w*):[ \t]*(\S.*?)[ \t]*$/gm,
+          )) {
+            const fieldName = m[1] ?? "";
+            if (fieldName.startsWith("m_")
+              || ["interactionText", "proximity", "serializationData",
+                "programSource", "blueprintId"].includes(fieldName)) continue;
+            if (!(fieldName in fields)) fields[fieldName] = (m[2] ?? "").trim();
+          }
+        }
+        if (Object.keys(fields).length) o.scriptFields = fields;
+      }
       // Réglages reportés dans le placeholder (ou champs homonymes réels).
       const spec = VRC_COMPONENT_CATALOG.find((c) => c.key === key);
       const state = vrc[key];
       if (spec && typeof state === "object") {
         const target = { ...(state as Record<string, unknown>) };
         for (const fSpec of spec.fields) {
-          const raw = field(mono.body, fSpec.key);
-          if (raw === undefined) continue;
+          const raw = field(mono.body, fSpec.key)
+            ?? (UNITY_FIELD_ALIASES[fSpec.key] ?? [])
+              .map((alias) => field(mono.body, alias))
+              .find((v) => v !== undefined);
+          if (raw === undefined || raw === "") continue;
           if (fSpec.type === "number") {
             const value = Number(raw);
             if (Number.isFinite(value)) target[fSpec.key] = value;
@@ -2744,9 +2925,17 @@ export function parseUnityYamlDetailed(
   // inconnu…) : descriptor + spawn inhérents, enfant Spawn Point repéré.
   normalizeVrcWorldObjects(scene.objects);
   if (unrecognized.size) {
-    opts.onWarning?.(
-      `Composants MonoBehaviour non reconnus (ignorés, objets conservés) : ${[...unrecognized].slice(0, 12).join(", ")}${unrecognized.size > 12 ? "…" : ""}.`,
-    );
+    if (opts.onUnrecognizedComponents) {
+      opts.onUnrecognizedComponents(unrecognized);
+    } else {
+      const parts = [...unrecognized.entries()]
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 12)
+        .map(([name, count]) => `${count}× ${name}`);
+      opts.onWarning?.(
+        `Composants MonoBehaviour non modélisés (objets conservés, réglages à vérifier dans Unity) : ${parts.join(", ")}${unrecognized.size > 12 ? ", …" : ""}.`,
+      );
+    }
   }
   if (prefabInstances.length && !opts.prefabExpansionPlanned) {
     opts.onWarning?.(
@@ -2789,6 +2978,7 @@ export function parseUnityYamlDetailed(
     meshRefByObjectId,
     terrainRefByObjectId,
     materialGuidsByObjectId,
+    componentInfoByFileId,
   };
 }
 

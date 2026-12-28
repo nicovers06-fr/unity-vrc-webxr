@@ -6,6 +6,15 @@
 //   - glTF / GLB (buffers embarqués ou .bin externe fourni par l'appelant)
 //   - TerrainData Unity (.asset YAML, heightmap uint16)
 //   - Mesh .asset YAML quand les sommets y sont en clair (ancien format)
+//   - Texture2D .asset YAML (formats non compressés + DXT1/DXT5 décodés
+//     maison) et RenderTexture .asset (dimensions, placeholder explicite)
+//   - Géométries FBX sans faces (ADR-0040) : cibles de blendshape
+//     (Geometry « Shape », sommets épars + Indexes, ex. les « Phase
+//     01–11 » d'un FBX d'écume animée), lignes (Edges / polygones à
+//     2 sommets) et nuages de points — représentées honnêtement
+//     (rubans/marqueurs) ou signalées en groupe, jamais en 11 lignes
+//     « sans sommets exploitables » ; médias FBX embarqués (Video/
+//     Content) extraits comme textures du modèle.
 //
 // Convention de coordonnées : ces formats sont droitiers ; Unity est
 // gaucher (Y haut, +Z vers l'avant). Comme l'import Unity, on convertit
@@ -1089,7 +1098,9 @@ export function parseGltf(
 
 interface FbxNode {
   name: string;
-  props: (number | string | boolean | bigint | Float64Array | Int32Array | BigInt64Array)[];
+  // Uint8Array = propriété binaire « R » (média embarqué Video/Content) :
+  // les octets sont conservés tels quels, jamais décodés en texte.
+  props: (number | string | boolean | bigint | Float64Array | Int32Array | BigInt64Array | Uint8Array)[];
   children: FbxNode[];
 }
 
@@ -1163,7 +1174,9 @@ function parseFbxBinary(bytes: Uint8Array): FbxNode {
           const len = view.getUint32(pos, true);
           pos += 4;
           const raw = bytes.subarray(pos, pos + len);
-          props.push(type === "S" ? decoder.decode(raw).replace(/\0.*$/s, "") : decoder.decode(raw));
+          props.push(type === "S"
+            ? decoder.decode(raw).replace(/\0.*$/s, "")
+            : new Uint8Array(raw));
           pos += len;
           break;
         }
@@ -1496,7 +1509,7 @@ function parseFbxAscii(text: string): FbxNode {
       // « Vertices: *12 { a: ... } » : le *n est un nombre après ':' ;
       // on le détecte par le caractère précédent le prochain nombre —
       // simplification : les nœuds-tableaux connus passent en mode array.
-      if (["Vertices", "PolygonVertexIndex", "Normals", "NormalsIndex", "UV", "UVIndex", "Colors", "ColorIndex", "Materials"].includes(ident)) {
+      if (["Vertices", "PolygonVertexIndex", "Normals", "NormalsIndex", "UV", "UVIndex", "Colors", "ColorIndex", "Materials", "Indexes", "Edges", "Points", "Weights", "Binormals", "Tangents"].includes(ident)) {
         expectArray = true;
       }
     }
@@ -1532,12 +1545,147 @@ function fbxProperty70(node: FbxNode, name: string): number[] | null {
   return null;
 }
 
+/**
+ * Résultat d'une géométrie FBX : soit une géométrie d'aperçu, soit la
+ * raison précise pour laquelle il n'y en a pas (regroupée par
+ * l'appelant en un seul avertissement par catégorie, ADR-0040).
+ * - blendshape : cible « Shape » (sommets épars + Indexes) d'un
+ *   Deformer BlendShape — ce n'est pas un mesh autonome, le mesh de
+ *   base porte l'aperçu au repos ;
+ * - lines / points : géométrie rendue en rubans/marqueurs ;
+ * - empty : aucun sommet ou aucune face exploitable ;
+ * - unsupported : type FBX sans surface (NurbsCurve, NurbsSurface…).
+ */
+type FbxGeometryResult =
+  | { geometry: ImportedGeometry; category: "mesh" | "lines" | "points" }
+  | { geometry: null; category: "blendshape" | "empty" | "unsupported"; detail: string };
+
 function fbxGeometry(
-  node: FbxNode, convert: Mat4, mirrorWinding: boolean,
-): ImportedGeometry | null {
+  node: FbxNode, convert: Mat4, mirrorWinding: boolean, subclass = "Mesh",
+): FbxGeometryResult {
   const vertices = fbxNumberArray(fbxChild(node, "Vertices"));
   const polygonIndex = fbxNumberArray(fbxChild(node, "PolygonVertexIndex"));
-  if (!vertices || !polygonIndex || vertices.length < 9) return null;
+  const sparseIndexes = fbxNumberArray(fbxChild(node, "Indexes"));
+  const isShape = /^shape$/i.test(subclass)
+    || (sparseIndexes !== null && sparseIndexes.length > 0
+      && (!polygonIndex || polygonIndex.length === 0));
+  if (isShape) {
+    return {
+      geometry: null, category: "blendshape",
+      detail: `${sparseIndexes?.length ?? 0} sommet(s) déplacé(s)`,
+    };
+  }
+  if (!/^mesh$/i.test(subclass) && subclass !== "") {
+    return { geometry: null, category: "unsupported", detail: subclass };
+  }
+  if (!vertices || vertices.length < 3) {
+    return { geometry: null, category: "empty", detail: "aucun sommet" };
+  }
+  const vertexCount = Math.floor(vertices.length / 3);
+  const vertexAt = (v: number): Vec3Tuple => [
+    vertices[v * 3] ?? 0, vertices[v * 3 + 1] ?? 0, vertices[v * 3 + 2] ?? 0,
+  ];
+  // Échelle du fichier (unités FBX -> mètres) pour dimensionner
+  // rubans/marqueurs en mètres réels, quelle que soit l'unité du FBX.
+  const unitScale = Math.hypot(convert[0] ?? 0, convert[4] ?? 0, convert[8] ?? 0) || 0.01;
+  const bounds = computeBounds(Float32Array.from(vertices as ArrayLike<number>));
+  const diag = Math.hypot(
+    bounds.max[0] - bounds.min[0],
+    bounds.max[1] - bounds.min[1],
+    bounds.max[2] - bounds.min[2],
+  );
+  /** Rubans plats le long de segments (lignes FBX : Edges ou polygones à 2 sommets). */
+  const lineGeometry = (segments: [number, number][]): ImportedGeometry => {
+    const width = Math.max(diag * 0.003, 0.006 / unitScale);
+    const positions: number[] = [];
+    const uvs: number[] = [];
+    const index: number[] = [];
+    for (const [va, vb] of segments) {
+      if (va < 0 || vb < 0 || va >= vertexCount || vb >= vertexCount) continue;
+      const a = vertexAt(va);
+      const b = vertexAt(vb);
+      const dir: Vec3Tuple = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+      const len = Math.hypot(...dir);
+      if (len < 1e-9) continue;
+      const axis: Vec3Tuple = Math.abs(dir[1] / len) < 0.9 ? [0, 1, 0] : [1, 0, 0];
+      let side: Vec3Tuple = [
+        dir[1] * axis[2] - dir[2] * axis[1],
+        dir[2] * axis[0] - dir[0] * axis[2],
+        dir[0] * axis[1] - dir[1] * axis[0],
+      ];
+      const sideLen = Math.hypot(...side) || 1;
+      side = [
+        (side[0] / sideLen) * width / 2,
+        (side[1] / sideLen) * width / 2,
+        (side[2] / sideLen) * width / 2,
+      ];
+      const base = positions.length / 3;
+      positions.push(
+        a[0] - side[0], a[1] - side[1], a[2] - side[2],
+        a[0] + side[0], a[1] + side[1], a[2] + side[2],
+        b[0] + side[0], b[1] + side[1], b[2] + side[2],
+        b[0] - side[0], b[1] - side[1], b[2] - side[2],
+      );
+      uvs.push(0, 0, 0, 1, 1, 1, 1, 0);
+      index.push(base, base + 1, base + 2, base, base + 2, base + 3);
+    }
+    const posArr = new Float32Array(positions);
+    const idxArr = new Uint32Array(index);
+    return transformGeometry(
+      finishGeometry(posArr, computeFlatNormals(posArr, idxArr),
+        new Float32Array(uvs), idxArr),
+      convert,
+    );
+  };
+  /** Marqueurs octaédriques sur un nuage de points (échantillonné si énorme). */
+  const pointGeometry = (points: number[]): ImportedGeometry => {
+    const radius = Math.max(diag * 0.01, 0.03 / unitScale);
+    const maxMarkers = 4000;
+    const stride = Math.max(1, Math.ceil(points.length / maxMarkers));
+    const positions: number[] = [];
+    const index: number[] = [];
+    for (let i = 0; i < points.length; i += stride) {
+      const v = points[i] ?? -1;
+      if (v < 0 || v >= vertexCount) continue;
+      const c = vertexAt(v);
+      const base = positions.length / 3;
+      positions.push(
+        c[0] + radius, c[1], c[2], c[0] - radius, c[1], c[2],
+        c[0], c[1] + radius, c[2], c[0], c[1] - radius, c[2],
+        c[0], c[1], c[2] + radius, c[0], c[1], c[2] - radius,
+      );
+      index.push(
+        base + 2, base, base + 4, base + 2, base + 4, base + 1,
+        base + 2, base + 1, base + 5, base + 2, base + 5, base,
+        base + 3, base + 4, base, base + 3, base + 1, base + 4,
+        base + 3, base + 5, base + 1, base + 3, base, base + 5,
+      );
+    }
+    const posArr = new Float32Array(positions);
+    const idxArr = new Uint32Array(index);
+    return transformGeometry(
+      finishGeometry(posArr, computeFlatNormals(posArr, idxArr), null, idxArr),
+      convert,
+    );
+  };
+  if (!polygonIndex || polygonIndex.length === 0) {
+    // Pas de faces : Edges (paires de sommets) = lignes, sinon points.
+    const edges = fbxNumberArray(fbxChild(node, "Edges"));
+    if (edges && edges.length >= 2) {
+      const segments: [number, number][] = [];
+      for (let i = 0; i + 1 < edges.length; i += 2) {
+        segments.push([edges[i] ?? -1, edges[i + 1] ?? -1]);
+      }
+      const geometry = lineGeometry(segments);
+      if (geometry.triangleCount > 0) return { geometry, category: "lines" };
+    }
+    const geometry = pointGeometry(
+      Array.from({ length: vertexCount }, (_, i) => i),
+    );
+    return geometry.triangleCount > 0
+      ? { geometry, category: "points" }
+      : { geometry: null, category: "empty", detail: "sommets sans face ni arête" };
+  }
   const layerValue = (
     layerName: string, dataName: string, indexName: string,
   ): { data: Float64Array | Int32Array; index: Int32Array | null; byPolygonVertex: boolean } | null => {
@@ -1576,8 +1724,13 @@ function fbxGeometry(
     };
   })();
   // Polygones -> triangles (éventail), sens inversé si conversion miroir.
+  // Les polygones dégénérés (2 sommets = ligne, 1 = point, fréquents
+  // dans les FBX d'effets/particules) sont représentés en rubans/
+  // marqueurs au lieu de faire échouer toute la géométrie.
   const corners: { v: number; pv: number }[][] = [];
   const triMaterial: number[] = [];
+  const lineSegments: [number, number][] = [];
+  const lonePoints: number[] = [];
   let polygon: { v: number; pv: number }[] = [];
   let polygonIndexCount = 0;
   for (let pv = 0; pv < polygonIndex.length; pv++) {
@@ -1585,6 +1738,11 @@ function fbxGeometry(
     const v = raw < 0 ? ~raw : raw;
     polygon.push({ v, pv });
     if (raw < 0) {
+      if (polygon.length === 2) {
+        lineSegments.push([polygon[0]?.v ?? -1, polygon[1]?.v ?? -1]);
+      } else if (polygon.length === 1) {
+        lonePoints.push(polygon[0]?.v ?? -1);
+      }
       const material = materialLayer
         ? (materialLayer.mapping === "AllSame"
           ? (materialLayer.data[0] ?? 0)
@@ -1603,7 +1761,20 @@ function fbxGeometry(
       polygonIndexCount++;
     }
   }
-  if (!corners.length) return null;
+  if (!corners.length) {
+    if (lineSegments.length) {
+      const geometry = lineGeometry(lineSegments);
+      if (geometry.triangleCount > 0) return { geometry, category: "lines" };
+    }
+    if (lonePoints.length) {
+      const geometry = pointGeometry(lonePoints);
+      if (geometry.triangleCount > 0) return { geometry, category: "points" };
+    }
+    return {
+      geometry: null, category: "empty",
+      detail: `${vertexCount} sommet(s), aucune face exploitable`,
+    };
+  }
   const positions: number[] = [];
   const normals: number[] = [];
   const uvs: number[] = [];
@@ -1651,7 +1822,49 @@ function fbxGeometry(
   if (grouped.groups) raw.groups = grouped.groups;
   // Conversion FBX -> Unity (axes + échelle d'unité) sur positions et
   // normales ; l'ordre des triangles a déjà été inversé si miroir.
-  return transformGeometry(raw, convert);
+  let geometry = transformGeometry(raw, convert);
+  // Lignes/points mêlés aux faces : fusionnés en rubans/marqueurs
+  // (déjà convertis) pour ne rien perdre de la géométrie d'origine.
+  const extras: ImportedGeometry[] = [];
+  if (lineSegments.length) extras.push(lineGeometry(lineSegments));
+  if (lonePoints.length) extras.push(pointGeometry(lonePoints));
+  for (const extra of extras) {
+    if (!extra.triangleCount) continue;
+    const offset = geometry.positions.length / 3;
+    const positionsAll = new Float32Array(
+      geometry.positions.length + extra.positions.length,
+    );
+    positionsAll.set(geometry.positions, 0);
+    positionsAll.set(extra.positions, geometry.positions.length);
+    const normalsAll = geometry.normals && extra.normals
+      ? (() => {
+        const merged = new Float32Array(
+          geometry.normals.length + extra.normals.length,
+        );
+        merged.set(geometry.normals, 0);
+        merged.set(extra.normals, geometry.normals.length);
+        return merged;
+      })()
+      : null;
+    const indexAll = new Uint32Array(geometry.index.length + extra.index.length);
+    indexAll.set(geometry.index, 0);
+    extra.index.forEach((v, i) => { indexAll[geometry.index.length + i] = v + offset; });
+    const uvsAll = geometry.uvs
+      ? (() => {
+        const merged = new Float32Array(
+          geometry.uvs.length + (extra.positions.length / 3) * 2,
+        );
+        merged.set(geometry.uvs, 0);
+        if (extra.uvs) merged.set(extra.uvs, geometry.uvs.length);
+        return merged;
+      })()
+      : extra.uvs;
+    geometry = {
+      ...finishGeometry(positionsAll, normalsAll, uvsAll, indexAll),
+      ...(geometry.groups ? { groups: geometry.groups } : {}),
+    };
+  }
+  return { geometry, category: "mesh" };
 }
 
 /**
@@ -1761,26 +1974,137 @@ export function parseFbx(bytes: Uint8Array, fileName = "model.fbx"): ImportedMod
       || fbxString(fbxChild(node, "FileName"))).replace(/\\/g, "/").replace(/\/{2,}/g, "/");
     if (ref) textureRefById.set(id, ref);
   }
+  // Médias embarqués (Video/Content, « Embed Media » de Blender/Maya) :
+  // Unity les extrait dans un dossier <modèle>.fbm à l'import — c'est
+  // lui qu'on retrouve parfois référencé mais absent du zip. Ici les
+  // octets sont lus directement dans le FBX et deviennent les textures
+  // embarquées du modèle, comme les images glTF.
+  const images: ImportedEmbeddedImage[] = [];
+  const imageIndexByVideoId = new Map<string, number>();
+  const imageIndexByFileName = new Map<string, number>();
+  const imageMime = (bytes: Uint8Array, name: string): string => {
+    if (bytes[0] === 0x89 && bytes[1] === 0x50) return "image/png";
+    if (bytes[0] === 0xff && bytes[1] === 0xd8) return "image/jpeg";
+    if (bytes[0] === 0x47 && bytes[1] === 0x49) return "image/gif";
+    if (bytes[0] === 0x42 && bytes[1] === 0x4d) return "image/bmp";
+    if (bytes.length > 12
+      && new TextDecoder().decode(bytes.subarray(0, 4)) === "RIFF") return "image/webp";
+    const ext = name.split(".").pop()?.toLowerCase() ?? "";
+    return ext === "tga" ? "image/x-tga"
+      : ext === "psd" ? "image/vnd.adobe.photoshop"
+      : ext === "jpg" || ext === "jpeg" ? "image/jpeg"
+      : "image/png";
+  };
+  const embeddedBytes = (node: FbxNode): Uint8Array | null => {
+    const content = fbxChild(node, "Content");
+    if (!content) return null;
+    for (const prop of content.props) {
+      if (prop instanceof Uint8Array && prop.length) return prop;
+      if (typeof prop === "string" && prop.length > 32) {
+        // FBX ASCII : contenu en base64 (parfois découpé en lignes).
+        try { return base64ToBytes(prop.replace(/\s/g, "")); } catch { /* suivant */ }
+      }
+    }
+    return null;
+  };
+  for (const node of [...fbxChildren(objects, "Video"), ...fbxChildren(objects, "Texture")]) {
+    const bytes = embeddedBytes(node);
+    if (!bytes) continue;
+    const id = String(node.props[0] ?? "");
+    const ref = (fbxString(fbxChild(node, "RelativeFilename"))
+      || fbxString(fbxChild(node, "FileName"))
+      || (typeof node.props[1] === "string" ? node.props[1] : ""))
+      .replace(/\\/g, "/");
+    const name = ref.split("/").pop()?.split("\0")[0] || `texture-${images.length + 1}.png`;
+    imageIndexByVideoId.set(id, images.length);
+    if (!imageIndexByFileName.has(name.toLowerCase())) {
+      imageIndexByFileName.set(name.toLowerCase(), images.length);
+    }
+    images.push({ name, mime: imageMime(bytes, name), bytes });
+  }
+  const textureImageById = new Map<string, number>();
+  for (const [id, ref] of textureRefById) {
+    const byName = imageIndexByFileName.get(
+      (ref.split("/").pop() ?? "").toLowerCase(),
+    );
+    if (byName !== undefined) textureImageById.set(id, byName);
+    const direct = imageIndexByVideoId.get(id);
+    if (direct !== undefined) textureImageById.set(id, direct);
+  }
 
   const geometries: ImportedModel["geometries"] = [];
   const geometryIndexById = new Map<string, number>();
+  const geometryNotes = new Map<string, string[]>();
+  const noteGeometry = (category: string, name: string): void => {
+    const list = geometryNotes.get(category) ?? [];
+    list.push(name);
+    geometryNotes.set(category, list);
+  };
   for (const node of fbxChildren(objects, "Geometry")) {
     const id = String(node.props[0] ?? "");
     const rawName = typeof node.props[1] === "string" ? node.props[1] : "";
     const name = rawName.split("\0")[0]?.replace(/^Geometry::/, "") || fileName.replace(/\.fbx$/i, "");
-    const geometry = fbxGeometry(node, phi, mirrorWinding);
-    if (!geometry) {
-      warnings.push(`FBX « ${fileName} » : géométrie « ${name} » sans sommets exploitables, ignorée.`);
+    const subclass = typeof node.props[2] === "string"
+      ? node.props[2].split("\0")[0] ?? "" : "";
+    const result = fbxGeometry(node, phi, mirrorWinding, subclass);
+    if (!result.geometry) {
+      noteGeometry(result.category, name);
       continue;
     }
-    geometries.push({ name, geometry });
+    if (result.category !== "mesh") noteGeometry(result.category, name);
+    geometries.push({ name, geometry: result.geometry });
     geometryIndexById.set(id, geometries.length - 1);
   }
-  if (!geometries.length) fail(`FBX sans géométrie exploitable : ${fileName}`);
+  // Un avertissement par catégorie, noms listés (jamais une ligne par
+  // géométrie : les 11 « Phase » d'un même FBX tiennent en une ligne).
+  const nameList = (names: string[]): string =>
+    `${names.slice(0, 8).join(", ")}${names.length > 8 ? `, … (+${names.length - 8})` : ""}`;
+  for (const [category, names] of geometryNotes) {
+    if (category === "blendshape") {
+      warnings.push(
+        `FBX « ${fileName} » : ${names.length} cible(s) de blendshape (${nameList(names)}) — ce sont des déformations du mesh de base, pas des meshes autonomes : l'aperçu montre le mesh de base au repos, l'animation des blendshapes n'est pas rejouée ici ; le fichier d'origine est conservé pour Unity.`,
+      );
+    } else if (category === "lines" || category === "points") {
+      warnings.push(
+        `FBX « ${fileName} » : ${names.length} géométrie(s) en ${category === "lines" ? "lignes" : "points"} sans faces (${nameList(names)}) représentée(s) par ${category === "lines" ? "des rubans fins" : "des marqueurs"} dans l'aperçu.`,
+      );
+    } else if (category === "unsupported") {
+      warnings.push(
+        `FBX « ${fileName} » : ${names.length} géométrie(s) de type non surfacique (${nameList(names)} : courbes/surfaces NURBS…) ignorée(s) dans l'aperçu ; le fichier d'origine est conservé pour Unity.`,
+      );
+    } else {
+      warnings.push(
+        `FBX « ${fileName} » : ${names.length} géométrie(s) sans face exploitable (${nameList(names)}) ignorée(s) dans l'aperçu ; le fichier d'origine est conservé pour Unity.`,
+      );
+    }
+  }
+  // Déformeurs : skinning/blendshapes non rejoués (pose de repos).
+  const deformerKinds = new Map<string, number>();
+  for (const node of fbxChildren(objects, "Deformer")) {
+    const subclass = typeof node.props[2] === "string"
+      ? node.props[2].split("\0")[0] ?? "" : "";
+    if (/^skin$/i.test(subclass)) {
+      deformerKinds.set("skin", (deformerKinds.get("skin") ?? 0) + 1);
+    }
+  }
+  if (deformerKinds.get("skin")) {
+    warnings.push(
+      `FBX « ${fileName} » : ${deformerKinds.get("skin")} déformeur(s) Skin — géométrie affichée en pose de repos, skinning et animations non rejoués dans l'aperçu ; le fichier d'origine est conservé pour Unity.`,
+    );
+  }
+  if (!geometries.length) {
+    const shapes = geometryNotes.get("blendshape")?.length ?? 0;
+    fail(shapes
+      ? `FBX sans mesh de base exploitable : ${fileName} ne contient que ${shapes} cible(s) de blendshape.`
+      : `FBX sans géométrie exploitable : ${fileName}`);
+  }
 
   interface FbxModel {
     id: string; name: string; pos: Vec3Tuple; rotDeg: Vec3Tuple; scale: Vec3Tuple;
-    geometryIndex: number; parentId: string;
+    // Un Model peut porter plusieurs Geometry (géométrie partagée entre
+    // Models aussi) : la première est le nœud principal, les suivantes
+    // deviennent des nœuds enfants au même transform.
+    geometryIndices: number[]; parentId: string;
     geometric: Mat4 | null;
     materialIndices: number[];
   }
@@ -1847,7 +2171,7 @@ export function parseFbx(bytes: Uint8Array, fileName = "model.fbx"): ImportedMod
       );
     models.set(id, {
       id, name, pos, rotDeg, scale,
-      geometryIndex: -1, parentId: "", geometric, materialIndices: [],
+      geometryIndices: [], parentId: "", geometric, materialIndices: [],
     });
   }
   const connections = fbxChild(root, "Connections");
@@ -1861,22 +2185,39 @@ export function parseFbx(bytes: Uint8Array, fileName = "model.fbx"): ImportedMod
         if (model && models.has(parentId)) model.parentId = parentId;
         const parentModel = models.get(parentId);
         if (parentModel && geometryIndexById.has(childId)) {
-          parentModel.geometryIndex = geometryIndexById.get(childId) ?? -1;
+          const gi = geometryIndexById.get(childId) ?? -1;
+          if (gi >= 0 && !parentModel.geometryIndices.includes(gi)) {
+            parentModel.geometryIndices.push(gi);
+          }
+        }
+        // Média embarqué -> Texture (connexion Video -> Texture).
+        if (imageIndexByVideoId.has(childId) && textureRefById.has(parentId)) {
+          textureImageById.set(parentId, imageIndexByVideoId.get(childId) ?? 0);
         }
         if (parentModel && materialIndexById.has(childId)) {
           parentModel.materialIndices.push(materialIndexById.get(childId) ?? 0);
         }
       } else if (kind === "OP") {
         // Texture -> propriété du matériau (DiffuseColor, NormalMap…).
+        // Média embarqué d'abord (octets dans le FBX), sinon référence
+        // de fichier cherchée dans le zip par projectZip.
         const materialIndex = materialIndexById.get(parentId);
         const ref = textureRefById.get(childId);
+        const imageIndex = textureImageById.get(childId);
         const property = typeof c.props[3] === "string" ? c.props[3] : "";
-        if (materialIndex !== undefined && ref) {
+        if (materialIndex !== undefined && (ref || imageIndex !== undefined)) {
           const material = materials[materialIndex];
           if (material) {
-            if (/diffuse/i.test(property)) material.albedoTextureRef = ref;
-            else if (/normal|bump/i.test(property)) material.normalTextureRef = ref;
-            else if (/emissive/i.test(property)) material.emissionTextureRef = ref;
+            if (/diffuse/i.test(property)) {
+              if (imageIndex !== undefined) material.albedoImageIndex = imageIndex;
+              else material.albedoTextureRef = ref;
+            } else if (/normal|bump/i.test(property)) {
+              if (imageIndex !== undefined) material.normalImageIndex = imageIndex;
+              else material.normalTextureRef = ref;
+            } else if (/emissive/i.test(property)) {
+              if (imageIndex !== undefined) material.emissionImageIndex = imageIndex;
+              else material.emissionTextureRef = ref;
+            }
           }
         }
       }
@@ -1885,20 +2226,22 @@ export function parseFbx(bytes: Uint8Array, fileName = "model.fbx"): ImportedMod
   // Transform géométrique cuit dans une copie de géométrie par nœud.
   const geometricCache = new Map<string, number>();
   for (const model of models.values()) {
-    if (!model.geometric || model.geometryIndex < 0) continue;
-    const key = `${model.geometryIndex}|${model.geometric.map((v) => v.toFixed(6)).join(",")}`;
-    let cloned = geometricCache.get(key);
-    if (cloned === undefined) {
-      const source = geometries[model.geometryIndex];
-      if (!source) continue;
-      geometries.push({
-        name: source.name,
-        geometry: transformGeometry(source.geometry, model.geometric),
-      });
-      cloned = geometries.length - 1;
-      geometricCache.set(key, cloned);
-    }
-    model.geometryIndex = cloned;
+    if (!model.geometric || !model.geometryIndices.length) continue;
+    model.geometryIndices = model.geometryIndices.map((geometryIndex) => {
+      const key = `${geometryIndex}|${model.geometric?.map((v) => v.toFixed(6)).join(",")}`;
+      let cloned = geometricCache.get(key);
+      if (cloned === undefined) {
+        const source = geometries[geometryIndex];
+        if (!source || !model.geometric) return geometryIndex;
+        geometries.push({
+          name: source.name,
+          geometry: transformGeometry(source.geometry, model.geometric),
+        });
+        cloned = geometries.length - 1;
+        geometricCache.set(key, cloned);
+      }
+      return cloned;
+    });
   }
   const nodes: ImportedModelNode[] = [];
   const nodeIndexByModelId = new Map<string, number>();
@@ -1921,13 +2264,26 @@ export function parseFbx(bytes: Uint8Array, fileName = "model.fbx"): ImportedMod
   for (const model of modelList) if (!placed.has(model.id)) ordered.push(model);
   for (const model of ordered) {
     nodeIndexByModelId.set(model.id, nodes.length);
+    const parentIndex = model.parentId
+      ? (nodeIndexByModelId.get(model.parentId) ?? -1) : -1;
     nodes.push({
       name: model.name,
-      parentIndex: model.parentId ? (nodeIndexByModelId.get(model.parentId) ?? -1) : -1,
+      parentIndex,
       pos: model.pos, rotDeg: model.rotDeg, scale: model.scale,
-      geometryIndex: model.geometryIndex,
+      geometryIndex: model.geometryIndices[0] ?? -1,
       materialIndices: model.materialIndices,
     });
+    // Géométries supplémentaires du même Model : nœuds enfants au
+    // transform identité (le parent porte déjà le transform du Model).
+    for (const extraIndex of model.geometryIndices.slice(1)) {
+      nodes.push({
+        name: geometries[extraIndex]?.name ?? model.name,
+        parentIndex: nodeIndexByModelId.get(model.id) ?? -1,
+        pos: [0, 0, 0], rotDeg: [0, 0, 0], scale: [1, 1, 1],
+        geometryIndex: extraIndex,
+        materialIndices: model.materialIndices,
+      });
+    }
   }
   if (!nodes.length) {
     geometries.forEach((g, i) => nodes.push({
@@ -1948,6 +2304,7 @@ export function parseFbx(bytes: Uint8Array, fileName = "model.fbx"): ImportedMod
   return {
     format: "fbx", geometries, nodes,
     ...(materials.length ? { materials } : {}),
+    ...(images.length ? { images } : {}),
     fileUnitScale: unitScale,
     warnings,
   };
@@ -2095,6 +2452,218 @@ export function unityMeshAssetBounds(text: string): { min: Vec3Tuple; max: Vec3T
     min: [(c[0] ?? 0) - (e[0] ?? 0), (c[1] ?? 0) - (e[1] ?? 0), (c[2] ?? 0) - (e[2] ?? 0)],
     max: [(c[0] ?? 0) + (e[0] ?? 0), (c[1] ?? 0) + (e[1] ?? 0), (c[2] ?? 0) + (e[2] ?? 0)],
   };
+}
+
+// ------------------------------------------------- Texture .asset Unity
+
+/** Noms lisibles des TextureFormat Unity les plus courants. */
+export const UNITY_TEXTURE_FORMAT_NAMES: Record<number, string> = {
+  1: "Alpha8", 2: "ARGB4444", 3: "RGB24", 4: "RGBA32", 5: "ARGB32",
+  7: "RGB565", 9: "R16", 10: "DXT1 (BC1)", 12: "DXT5 (BC3)",
+  13: "RGBA4444", 14: "BGRA32", 15: "RHalf", 16: "RGHalf",
+  17: "RGBAHalf", 18: "RFloat", 19: "RGFloat", 20: "RGBAFloat",
+  23: "BC4", 24: "BC5", 25: "BC6H", 26: "BC7",
+  27: "DXT1Crunched", 28: "DXT5Crunched", 34: "ETC1",
+  39: "ETC2_RGB", 40: "ETC2_RGBA1", 41: "ETC2_RGBA8",
+  42: "ASTC_4x4", 43: "ASTC_5x5", 44: "ASTC_6x6", 45: "ASTC_8x8",
+  46: "ASTC_10x10", 47: "ASTC_12x12", 63: "R8",
+};
+
+/** Décode un bloc DXT1/DXT5 (BC1/BC3) en RGBA, ligne du haut d'abord. */
+function decodeDxt(
+  data: Uint8Array, width: number, height: number, withAlpha: boolean,
+): Uint8Array {
+  const rgba = new Uint8Array(width * height * 4);
+  const blockBytes = withAlpha ? 16 : 8;
+  const blocksX = Math.ceil(width / 4);
+  const rgb565 = (v: number): [number, number, number] => [
+    ((v >> 11) & 31) * 255 / 31,
+    ((v >> 5) & 63) * 255 / 63,
+    (v & 31) * 255 / 31,
+  ];
+  for (let by = 0; by < Math.ceil(height / 4); by++) {
+    for (let bx = 0; bx < blocksX; bx++) {
+      const at = (by * blocksX + bx) * blockBytes;
+      if (at + blockBytes > data.length) continue;
+      const view = new DataView(data.buffer, data.byteOffset + at, blockBytes);
+      const alphas = new Array<number>(16).fill(255);
+      let colorAt = 0;
+      if (withAlpha) {
+        const a0 = data[at] ?? 0;
+        const a1 = data[at + 1] ?? 0;
+        const table = [a0, a1];
+        if (a0 > a1) {
+          for (let i = 1; i <= 6; i++) table.push(Math.round((a0 * (7 - i) + a1 * i) / 7));
+        } else {
+          for (let i = 1; i <= 4; i++) table.push(Math.round((a0 * (5 - i) + a1 * i) / 5));
+          table.push(0, 255);
+        }
+        let bits = 0n;
+        for (let i = 0; i < 6; i++) bits |= BigInt(data[at + 2 + i] ?? 0) << BigInt(i * 8);
+        for (let i = 0; i < 16; i++) {
+          alphas[i] = table[Number((bits >> BigInt(i * 3)) & 7n)] ?? 255;
+        }
+        colorAt = 8;
+      }
+      const c0 = view.getUint16(colorAt, true);
+      const c1 = view.getUint16(colorAt + 2, true);
+      const p0 = rgb565(c0);
+      const p1 = rgb565(c1);
+      const palette: [number, number, number, number][] = [
+        [p0[0], p0[1], p0[2], 255],
+        [p1[0], p1[1], p1[2], 255],
+        c0 > c1 || withAlpha
+          ? [(2 * p0[0] + p1[0]) / 3, (2 * p0[1] + p1[1]) / 3, (2 * p0[2] + p1[2]) / 3, 255]
+          : [(p0[0] + p1[0]) / 2, (p0[1] + p1[1]) / 2, (p0[2] + p1[2]) / 2, 255],
+        c0 > c1 || withAlpha
+          ? [(p0[0] + 2 * p1[0]) / 3, (p0[1] + 2 * p1[1]) / 3, (p0[2] + 2 * p1[2]) / 3, 255]
+          : [0, 0, 0, 0],
+      ];
+      const indices = view.getUint32(colorAt + 4, true);
+      for (let i = 0; i < 16; i++) {
+        const x = bx * 4 + (i % 4);
+        const y = by * 4 + Math.floor(i / 4);
+        if (x >= width || y >= height) continue;
+        const color = palette[(indices >> (i * 2)) & 3] ?? palette[0]!;
+        const o = (y * width + x) * 4;
+        rgba[o] = Math.round(color[0]);
+        rgba[o + 1] = Math.round(color[1]);
+        rgba[o + 2] = Math.round(color[2]);
+        rgba[o + 3] = withAlpha ? (alphas[i] ?? 255) : Math.round(color[3]);
+      }
+    }
+  }
+  return rgba;
+}
+
+/**
+ * Texture2D .asset YAML (Force Text) : dimensions, format et données
+ * pixels (`image data:` en hexadécimal, ligne du bas d'abord comme
+ * dans Unity). Formats décodés : non compressés courants (RGBA32,
+ * RGB24, ARGB32, BGRA32, Alpha8, RGB565, RGBA/ARGB4444, R8) et
+ * DXT1/DXT5. Les autres (BC7, ASTC, ETC2, crunch, half/float…)
+ * lèvent une erreur française nommant le format — l'appelant garde
+ * la couleur du matériau et réinclut le fichier d'origine.
+ */
+export function parseUnityTextureAssetYaml(
+  text: string, fileName = "Texture.asset",
+): DecodedTexture & { name: string; format: number; formatName: string } {
+  const name = /m_Name: (.+)/.exec(text)?.[1]?.trim()
+    || fileName.replace(/\.asset$/i, "");
+  const width = Number(/m_Width: (\d+)/.exec(text)?.[1] ?? 0);
+  const height = Number(/m_Height: (\d+)/.exec(text)?.[1] ?? 0);
+  const format = Number(/m_TextureFormat: (\d+)/.exec(text)?.[1] ?? -1);
+  const formatName = UNITY_TEXTURE_FORMAT_NAMES[format] ?? `format ${format}`;
+  if (!width || !height) {
+    fail(`Texture « ${name} » (${fileName}) sans dimensions lisibles en YAML.`);
+  }
+  const streamPath = /m_StreamData:\s*\n\s*offset: \d+\s*\n\s*size: (\d+)\s*\n\s*path: (.+)/.exec(text);
+  if (streamPath && Number(streamPath[1]) > 0 && (streamPath[2] ?? "").trim()) {
+    fail(`Texture « ${name} » (${fileName}) en streaming Unity (données hors du .asset) : non décodée dans le navigateur.`);
+  }
+  // « image data: <taille> » précède souvent « _typelessdata: <hex> » :
+  // on prend le candidat hexadécimal le plus long, jamais la taille.
+  const hexCandidates = [
+    ...[...text.matchAll(/(?:image data|_typelessdata):[ \t]*([0-9a-fA-F][0-9a-fA-F ]*)/g)]
+      .map((m) => (m[1] ?? "").replace(/\s/g, "")),
+    ...[...text.matchAll(/(?:image data|_typelessdata):[ \t]*\n((?:[ \t]*[0-9a-fA-F]+\n?)+)/g)]
+      .map((m) => (m[1] ?? "").replace(/\s/g, "")),
+  ].filter((h) => h.length >= 2 && h.length % 2 === 0);
+  const hex = hexCandidates.sort((a, b) => b.length - a.length)[0] ?? "";
+  if (!hex || hex.length % 2 !== 0) {
+    fail(`Texture « ${name} » (${fileName}, ${formatName} ${width}×${height}) sans données pixels en clair dans le YAML : non décodée dans le navigateur.`);
+  }
+  const data = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < data.length; i++) {
+    data[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  }
+  const total = width * height;
+  let rgba: Uint8Array;
+  const need = (bytesPerPixel: number): void => {
+    if (data.length < total * bytesPerPixel) {
+      fail(`Texture « ${name} » (${fileName}, ${formatName}) tronquée : ${data.length} octet(s) pour ${width}×${height}.`);
+    }
+  };
+  if (format === 10 || format === 12) {
+    rgba = decodeDxt(data, width, height, format === 12);
+  } else if ([1, 2, 3, 4, 5, 7, 13, 14, 63].includes(format)) {
+    const bpp = format === 1 || format === 63 ? 1
+      : format === 2 || format === 7 || format === 13 ? 2
+      : format === 3 ? 3 : 4;
+    need(bpp);
+    rgba = new Uint8Array(total * 4);
+    for (let i = 0; i < total; i++) {
+      const s = i * bpp;
+      const o = i * 4;
+      if (format === 4) { // RGBA32
+        rgba[o] = data[s] ?? 0; rgba[o + 1] = data[s + 1] ?? 0;
+        rgba[o + 2] = data[s + 2] ?? 0; rgba[o + 3] = data[s + 3] ?? 255;
+      } else if (format === 5) { // ARGB32
+        rgba[o] = data[s + 1] ?? 0; rgba[o + 1] = data[s + 2] ?? 0;
+        rgba[o + 2] = data[s + 3] ?? 0; rgba[o + 3] = data[s] ?? 255;
+      } else if (format === 14) { // BGRA32
+        rgba[o] = data[s + 2] ?? 0; rgba[o + 1] = data[s + 1] ?? 0;
+        rgba[o + 2] = data[s] ?? 0; rgba[o + 3] = data[s + 3] ?? 255;
+      } else if (format === 3) { // RGB24
+        rgba[o] = data[s] ?? 0; rgba[o + 1] = data[s + 1] ?? 0;
+        rgba[o + 2] = data[s + 2] ?? 0; rgba[o + 3] = 255;
+      } else if (format === 1) { // Alpha8
+        rgba[o] = 255; rgba[o + 1] = 255; rgba[o + 2] = 255;
+        rgba[o + 3] = data[s] ?? 255;
+      } else if (format === 63) { // R8
+        const v = data[s] ?? 0;
+        rgba[o] = v; rgba[o + 1] = v; rgba[o + 2] = v; rgba[o + 3] = 255;
+      } else { // 16 bits : RGB565 / RGBA4444 / ARGB4444 (little-endian)
+        const v = (data[s] ?? 0) | ((data[s + 1] ?? 0) << 8);
+        if (format === 7) {
+          rgba[o] = ((v >> 11) & 31) * 255 / 31;
+          rgba[o + 1] = ((v >> 5) & 63) * 255 / 63;
+          rgba[o + 2] = (v & 31) * 255 / 31;
+          rgba[o + 3] = 255;
+        } else if (format === 13) { // RGBA4444
+          rgba[o] = ((v >> 12) & 15) * 17;
+          rgba[o + 1] = ((v >> 8) & 15) * 17;
+          rgba[o + 2] = ((v >> 4) & 15) * 17;
+          rgba[o + 3] = (v & 15) * 17;
+        } else { // ARGB4444
+          rgba[o] = ((v >> 8) & 15) * 17;
+          rgba[o + 1] = ((v >> 4) & 15) * 17;
+          rgba[o + 2] = (v & 15) * 17;
+          rgba[o + 3] = ((v >> 12) & 15) * 17;
+        }
+      }
+    }
+  } else {
+    fail(`Texture « ${name} » (${fileName}) au format ${formatName} : non décodée dans le navigateur (formats décodés : RGBA32/RGB24/ARGB32/BGRA32/Alpha8/RGB565/4444/R8, DXT1/DXT5).`);
+  }
+  // Unity stocke la ligne du bas d'abord (UV 0,0) ; DecodedTexture
+  // attend la ligne du haut d'abord (comme TGA/PSD ci-dessus).
+  const flipped = new Uint8Array(rgba.length);
+  const rowBytes = width * 4;
+  for (let y = 0; y < height; y++) {
+    flipped.set(
+      rgba.subarray((height - 1 - y) * rowBytes, (height - y) * rowBytes),
+      y * rowBytes,
+    );
+  }
+  return { width, height, rgba: flipped, name, format, formatName };
+}
+
+/**
+ * RenderTexture .rendertexture / .asset YAML : aucune donnée pixels
+ * (Unity la génère au runtime — caméra, miroir, écran vidéo…). On
+ * relit nom + dimensions pour un placeholder explicite à la bonne
+ * proportion dans l'aperçu.
+ */
+export function parseUnityRenderTextureYaml(
+  text: string, fileName = "RenderTexture.rendertexture",
+): { name: string; width: number; height: number } | null {
+  if (!/RenderTexture:/.test(text)) return null;
+  const name = /m_Name: (.+)/.exec(text)?.[1]?.trim()
+    || fileName.replace(/\.(rendertexture|asset)$/i, "");
+  const width = Number(/m_Width: (\d+)/.exec(text)?.[1] ?? 0) || 256;
+  const height = Number(/m_Height: (\d+)/.exec(text)?.[1] ?? 0) || 256;
+  return { name, width, height };
 }
 
 /** Choix de la géométrie d'un modèle pour un GameObject donné. */
