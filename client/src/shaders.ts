@@ -20,7 +20,7 @@
 // L'import zip reconnaît le shader par le commentaire « Shader visé »,
 // par le fileID built-in connu, ou par le GUID d'un .shader du zip.
 
-import { DEFAULT_GROUND_TEXTURE_ID } from "./groundTexture";
+import { DEFAULT_FLOOR_TILING, DEFAULT_GROUND_TEXTURE_ID } from "./groundTexture";
 
 export type ShaderGroup =
   | "Unity (Built-in RP)"
@@ -308,6 +308,15 @@ export function defaultMaterial(kind?: string): MaterialSettings {
     m.shaderId = "unlit-transparent"; m.opacity = 0.22;
   }
   if (kind && ["uiCanvas", "uiPanel", "uiScrollView"].includes(kind)) m.opacity = 0.85;
+  // Preset Floor : même skin que le sol par défaut (damier Udon /
+  // TypeScript, ADR-0032). Un matériau Floor explicite relu du JSON
+  // n'est pas écrasé ici : seul l'ancien défaut exact est migré, à la
+  // relecture de la scène (applyFloorSkinIfLegacyDefault, model.ts).
+  if (kind === "floor") {
+    m.textureId = DEFAULT_GROUND_TEXTURE_ID;
+    m.tilingX = DEFAULT_FLOOR_TILING;
+    m.tilingY = DEFAULT_FLOOR_TILING;
+  }
   return m;
 }
 
@@ -330,7 +339,9 @@ export function normalizeMaterial(raw: unknown, kind?: string): MaterialSettings
     tilingX: clamp(o.tilingX, 0.01, 100, base.tilingX),
     tilingY: clamp(o.tilingY, 0.01, 100, base.tilingY),
     // Ancien projet/room sans textureId : aucune texture (le sol
-    // existant de l'utilisateur n'est jamais modifié en douce).
+    // existant de l'utilisateur n'est jamais modifié en douce ; seule
+    // exception : un Floor resté exactement à l'ancien preset, migré
+    // à la relecture de la scène — ADR-0032).
     textureId: o.textureId === DEFAULT_GROUND_TEXTURE_ID ? o.textureId : "",
     customShaderName: typeof o.customShaderName === "string" && o.customShaderName.trim()
       ? o.customShaderName.trim().slice(0, 80) : base.customShaderName,

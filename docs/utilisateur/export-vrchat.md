@@ -39,7 +39,7 @@ Clique sur **Builder pour VRChat** (barre d'outils, menu File, ou boutons de l'o
 - `Assets/Scenes/<NomDuProjet>.unity.meta` : le GUID stable de la scène.
 - `Assets/Materials/Mat_….mat` (+ `.meta`) : un matériau par combinaison shader / couleur / opacité / roughness / metalness / émission / cutoff / tiling (smoothness = 1 − roughness). Standard, Standard (Specular setup) et Unlit/Color sont référencés directement ; les autres shaders (dont VRChat/Mobile) portent un commentaire « Shader visé » avec la marche à suivre dans Unity, propriétés déjà reportées — voir [Matériaux et shaders](shaders.md).
 - `Assets/Shaders/<Nom>.shader` (+ `.meta`) : les shaders custom ShaderLab, référencés par GUID depuis leurs matériaux.
-- `Assets/Textures/UdonTypeScriptGround.png` (+ `.meta`) : uniquement si un matériau utilise la texture du sol par défaut (damier Udon/TypeScript) ; le `.mat` la référence en `_MainTex` avec ton tiling. Copie aussi ce dossier dans Unity.
+- `Assets/Textures/UdonTypeScriptGround.png` (+ `.meta`) : uniquement si un matériau utilise la texture du sol par défaut / des Floor (damier Udon/TypeScript) ; le `.mat` la référence en `_MainTex` avec ton tiling. Copie aussi ce dossier dans Unity.
 - `Assets/Scripts/<Nom>.cs` (+ `.meta`) : tes scripts, TypeScript convertis ou Udon# directs. Un script en erreur est remplacé par sa source `.source.txt` et un rapport `ERREURS.txt` — jamais de C# faux.
 - `Assets/Prefabs/<Nom>.prefab` (+ `.meta`) : les prefabs de ton projet, en YAML Unity.
 - `ProjectSettings/ProjectVersion.txt` : `m_EditorVersion: 2022.3.22f1`, et `ProjectSettings/ProjectSettings.asset` avec le nom du projet.

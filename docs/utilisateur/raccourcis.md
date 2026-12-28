@@ -28,6 +28,9 @@ Les raccourcis suivent ceux d'Unity. Ils sont inactifs pendant que tu écris dan
 | **Bord focalisé + PageUp/PageDown** | Grand pas |
 | **Bord focalisé + Origine** | Taille par défaut de la zone |
 | **Glisser un onglet** (souris/tactile) | Déplacer l'onglet dans une autre zone (gauche/centre/droite/bas) ou le réordonner dans sa zone |
+| **Glisser dans la Hierarchy** (souris, tactile par la poignée ⠿) | Haut/bas d'une ligne = réordonner, milieu = déposer sur un objet (enfant), nom de scène/zone vide = racine ; Échap annule, position monde conservée |
+| **Ligne Hierarchy + Alt+↑/↓** | Réordonner parmi les frères |
+| **Ligne Hierarchy + Alt+→ / Alt+←** | Parenter sous l'objet au-dessus / déparenter d'un niveau |
 | **Onglet focalisé + Alt+←/→** | Réordonner l'onglet dans sa zone |
 | **Onglet focalisé + Alt+↑/↓** | Déplacer l'onglet vers la zone précédente/suivante |
 

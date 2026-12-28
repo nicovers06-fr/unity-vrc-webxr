@@ -21,7 +21,8 @@
 // Un zip invalide ou sans scène lève ProjectZipError (message français +
 // détail brut) AVANT toute modification du projet courant.
 import {
-  cleanProjectName, newId, normalizeVrc, parseSceneJson, parseUnityYaml,
+  applyFloorSkinIfLegacyDefault, cleanProjectName, newId, normalizeVrc,
+  parseSceneJson, parseUnityYaml,
   type GameObjectData, type ProjectPrefab, type SceneData,
 } from "./model";
 import type { ScriptAsset } from "./udon";
@@ -422,7 +423,10 @@ export async function importProjectZip(
             .filter((pf) => pf && typeof pf.name === "string" && Boolean(pf.data))
             .map((pf) => ({
               name: pf.name,
-              data: { ...pf.data, vrc: normalizeVrc(pf.data.vrc) } as GameObjectData,
+              // Prefab Floor à l'ancien preset exact : skin (ADR-0032).
+              data: applyFloorSkinIfLegacyDefault(
+                { ...pf.data, vrc: normalizeVrc(pf.data.vrc) } as GameObjectData,
+              ),
             }));
         }
         const sceneJsonEntry = entries.find(

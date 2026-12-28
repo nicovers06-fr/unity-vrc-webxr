@@ -7,6 +7,7 @@
 // meta convergent chez un second participant, et le projet solo n'est
 // jamais touché par les ops d'une room (il n'utilise pas ce module).
 import { defaultScene, makeObject } from "./src/model";
+import { moveInHierarchy } from "./src/hierarchy";
 import { applyProjectOps, diffProject, type ProjectState } from "./src/projectSync";
 
 let failed = false;
@@ -59,6 +60,23 @@ check("participant B converge exactement sur le projet remote",
   && participantB.blueprintId === "wrld_a2"
   && participantB.prefabs.length === 1
   && (participantB.scene.scripts ?? []).some((sc) => sc.name === "RemoteScript"));
+
+// 2bis. Réordonnancement Hierarchy pur (ADR-0033) : aucun objet ne
+// change, seule une op order voyage, B voit le nouvel ordre des frères.
+const reordered = structuredClone(edited);
+const firstRoot = reordered.scene.objects.find((o) => o.parentId === null);
+if (!firstRoot) throw new Error("aucun objet racine");
+const moved = moveInHierarchy(reordered.scene, firstRoot.id, null, 99);
+if (!moved.ok) throw new Error(moved.error);
+reordered.scene = moved.scene;
+const orderOps = diffProject(edited, reordered);
+check("réordonnancement pur = 1 op order",
+  orderOps.length === 1 && orderOps[0]?.kind === "order",
+  JSON.stringify(orderOps.map((o) => o.kind)));
+participantB = applyProjectOps(participantB, orderOps);
+check("participant B voit le nouvel ordre des frères",
+  JSON.stringify(participantB.scene.objects.map((o) => o.id))
+    === JSON.stringify(reordered.scene.objects.map((o) => o.id)));
 
 // 3. Aucun changement -> aucune op (pas de trafic d'écho).
 check("état identique = 0 op", diffProject(edited, structuredClone(edited)).length === 0);

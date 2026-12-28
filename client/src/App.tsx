@@ -7,7 +7,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, 
 import { createPortal } from "react-dom";
 import {
   Box, Camera, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Circle, Copy, Download, Eye, EyeOff,
-  File, Flag, Folder, Hand, Headset, Lightbulb, Magnet, Mic, MicOff, MoreVertical, Move,
+  File, Flag, Folder, GripVertical, Hand, Headset, Lightbulb, Magnet, Mic, MicOff, MoreVertical, Move,
   HelpCircle, Link2, LogOut, Minus, Pause, Play, Plus, RotateCw, Save, Scale, Search, Settings, SquareCode, StepForward, Trash2,
   Undo2, Redo2, Upload, Users, Volume2, X,
 } from "lucide-react";
@@ -15,7 +15,8 @@ import { Editor3D, VR_CONTROL_LINES, xrBlockedByPermissionsPolicy, type Presence
 import {
   ALL_KINDS, DEFAULT_GROUND_TEXTURE_ID, DEFAULT_GROUND_TEXTURE_LABEL,
   INTERACTION_METHODS, LAYERS, READY_TO_PLACE_GROUPS, SDK_PREFABS, TAGS,
-  UNITY_REFERENCE_LABEL, VRC_COMPONENT_CATALOG, applyVrcSettings, buildUnityExport,
+  UNITY_REFERENCE_LABEL, VRC_COMPONENT_CATALOG, applyFloorSkinIfLegacyDefault,
+  applyVrcSettings, buildUnityExport,
   cleanProjectName, defaultScene, descendants, downloadBlob, emptyScene, findSpawnObject,
   isLightKind, isMeshKind, isVrcComponentEnabled, isVrcWorldObject, kindLabel,
   makeReadyObjects, makeSdkPrefabObjects,
@@ -30,6 +31,10 @@ import {
 } from "./playSim";
 import { RoomNetwork, type DataMessage, type PeerInfo } from "./network";
 import { applyProjectOps, diffProject } from "./projectSync";
+import {
+  createGroup, hierarchyDropTarget, moveInHierarchy, siblingIndex, siblingsOf,
+  type HierarchyDrop,
+} from "./hierarchy";
 import { registerWebMcpTools, toolOk, wrapTool, type WebMcpStatus, type WebMcpTool } from "./webmcp";
 import { CS_TEMPLATE, TS_TEMPLATE, cleanScriptName, compileScript, type ScriptAsset, type ScriptLanguage } from "./udon";
 import { HighlightedCode, ScriptEditor } from "./ScriptEditor";
@@ -101,7 +106,12 @@ function parsePrefabsJson(json: string): Prefab[] {
         (pf): pf is Prefab => Boolean(pf) && typeof pf === "object"
           && typeof (pf as Prefab).name === "string" && Boolean((pf as Prefab).data),
       )
-      .map((pf) => ({ ...pf, data: { ...pf.data, vrc: normalizeVrc(pf.data.vrc) } }));
+      // Prefab Floor resté à l'ancien preset exact : même skin que la
+      // scène relue (ADR-0032), matériau personnalisé intact.
+      .map((pf) => ({
+        ...pf,
+        data: applyFloorSkinIfLegacyDefault({ ...pf.data, vrc: normalizeVrc(pf.data.vrc) }),
+      }));
   } catch { return []; }
 }
 const cloneProject = (project: ProjectSnapshot): ProjectSnapshot => structuredClone(project);
@@ -379,6 +389,28 @@ export function App() {
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [hierSearch, setHierSearch] = useState("");
+  // Drag & drop Hierarchy (ADR-0033) : pointeur souris/tactile, seuil
+  // 6 px, fantôme + indicateur d'insertion / cible « sur l'objet ».
+  const [hierDrag, setHierDrag] = useState<{
+    id: string; name: string; x: number; y: number;
+    targetId: string | null; drop: HierarchyDrop | null; rootDrop: boolean;
+  } | null>(null);
+  const hierDragRef = useRef<{
+    id: string; startX: number; startY: number; pointerId: number;
+    dragging: boolean; drop: HierarchyDrop | null;
+  } | null>(null);
+  const suppressHierClickRef = useRef(0);
+  useEffect(() => {
+    if (!hierDrag) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        hierDragRef.current = null;
+        setHierDrag(null);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [hierDrag]);
   const [projectFolder, setProjectFolder] = useState("Assets");
   // Prefabs officiels du SDK (Packages > VRChat SDK - Worlds > Prefabs) :
   // recherche + prefab sélectionné dans le panneau Project.
@@ -1289,6 +1321,58 @@ export function App() {
     setSelectedId(idMap.get(id) ?? null);
     log(`Dupliqué : ${copies[0]?.name ?? ""}.`);
     return copies[0] ?? null;
+  }, [mutate, log]);
+
+  // Hiérarchie Unity-like (ADR-0033) : même chemin pour le drag &
+  // drop, le menu contextuel, l'Inspector (Parent), le clavier et
+  // WebMCP set_parent — undo, sync multi et export identiques.
+  // Reparentage = transform monde préservé (hierarchy.ts).
+  const moveObjectInHierarchy = useCallback((
+    id: string, parentId: string | null, index?: number,
+  ): { ok: boolean; error?: string; object?: GameObjectData; scene?: SceneData } => {
+    if (phoneRef.current) return { ok: false, error: "Spectateur téléphone : édition refusée." };
+    const result = moveInHierarchy(sceneRef.current, id, parentId, index);
+    if (!result.ok) {
+      log(result.error, "warning");
+      return { ok: false, error: result.error };
+    }
+    if (result.scene === sceneRef.current) return { ok: true, object: result.object, scene: result.scene };
+    mutate(() => result.scene);
+    setSelectedId(id);
+    if (parentId) {
+      setExpanded((prev) => {
+        const next = new Set(prev);
+        next.add(parentId);
+        return next;
+      });
+    }
+    const parent = parentId
+      ? sceneRef.current.objects.find((o) => o.id === parentId) : null;
+    log(parent
+      ? `« ${result.object.name} » déplacé sous « ${parent.name} » (position monde conservée).`
+      : `« ${result.object.name} » déplacé à la racine de la hiérarchie.`);
+    return { ok: true, object: result.object, scene: result.scene };
+  }, [mutate, log]);
+
+  const groupObjects = useCallback((
+    ids: string[], name?: string,
+  ): { ok: boolean; error?: string; object?: GameObjectData; scene?: SceneData } => {
+    if (phoneRef.current) return { ok: false, error: "Spectateur téléphone : édition refusée." };
+    const result = createGroup(sceneRef.current, ids, name);
+    if (!result.ok) {
+      log(result.error, "warning");
+      return { ok: false, error: result.error };
+    }
+    mutate(() => result.scene);
+    setSelectedId(result.object.id);
+    setExpanded((prev) => {
+      const next = new Set(prev);
+      next.add(result.object.id);
+      if (result.object.parentId) next.add(result.object.parentId);
+      return next;
+    });
+    log(`Groupe « ${result.object.name} » créé (Empty parent, ${ids.length} objet${ids.length > 1 ? "s" : ""}, positions monde conservées).`);
+    return { ok: true, object: result.object, scene: result.scene };
   }, [mutate, log]);
 
   const undo = useCallback(() => {
@@ -2694,6 +2778,7 @@ export function App() {
     players, micOn, voicePeers, logs, turnConfigured: Boolean(turnUrl.trim()),
     undoDepth: undoStack.current.length, redoDepth: redoStack.current.length,
     createObject, deleteObject, duplicateObject, updateObject, mutate, setScene,
+    moveObjectInHierarchy, groupObjects,
     setSelectedId, undo, redo, saveLocal, buildVRChat, importSceneText, importProjectZipBase64,
     togglePlay, togglePause, stepOnce, setTool, setSnapOn, setSnapInc,
     triggerInteract,
@@ -2806,11 +2891,12 @@ export function App() {
       fail(`Objet introuvable : « ${ref} » (ni id ni nom exact dans la scène « ${A().scene.name} »). Voir list_objects.`);
       throw new Error("inatteignable");
     };
-    const summary = (o: GameObjectData) => ({
+    const summary = (o: GameObjectData, sceneOverride?: SceneData) => ({
       id: o.id, name: o.name, kind: o.kind, kindLabel: kindLabel(o.kind),
-      parentId: o.parentId, active: o.active, pos: o.pos, rot: o.rot, scale: o.scale,
+      parentId: o.parentId, siblingIndex: siblingIndex(sceneOverride ?? A().scene, o.id),
+      active: o.active, pos: o.pos, rot: o.rot, scale: o.scale,
       shader: isMeshKind(o.kind) ? shaderSpec(normalizeMaterial(o.material, o.kind).shaderId).name : null,
-      childIds: A().scene.objects.filter((x) => x.parentId === o.id).map((x) => x.id),
+      childIds: (sceneOverride ?? A().scene).objects.filter((x) => x.parentId === o.id).map((x) => x.id),
       components: VRC_COMPONENT_CATALOG
         .filter((c) => isVrcComponentEnabled(o.vrc, c.key))
         .map((c) => c.key),
@@ -2923,7 +3009,7 @@ export function App() {
         annotations: { readOnly: true },
         execute: () => toolOk({
           sceneName: A().scene.name,
-          objects: A().scene.objects.map(summary),
+          objects: A().scene.objects.map((o) => summary(o)),
         }),
       },
       {
@@ -3142,24 +3228,32 @@ export function App() {
       },
       {
         name: "set_parent",
-        description: "Reparente un GameObject (comme Set Parent / le champ Parent de l'Inspector). parent=null pour le remettre à la racine. Refuse un parent qui est l'objet lui-même ou un de ses descendants.",
+        description: "Déplace un GameObject dans la Hierarchy, comme le glisser-déposer : parent = id/nom exact (déposer sur un objet), parent=null = racine (déparenter), index = position parmi les frères (0 = premier, omis = en dernier ; même parent + index = réordonner vers le haut/bas). Le transform monde est préservé au reparentage, comme dans Unity. createGroup=true crée un groupe (Empty parent, groupName optionnel) contenant l'objet, à la place du parent. Refuse un parent qui est l'objet lui-même ou un de ses descendants, et la parenté du VRCWorld (racine SDK). Annulable par undo, synchronisé en room.",
         inputSchema: schema({
           object: objProp,
-          parent: { type: ["string", "null"], description: "Nouveau parent : id, nom exact, ou null pour la racine." },
-        }, ["parent"]),
+          parent: { type: ["string", "null"], description: "Nouveau parent : id, nom exact, ou null pour la racine. Requis sauf si createGroup=true." },
+          index: { type: "integer", minimum: 0, description: "Index parmi les frères sous le nouveau parent (0 = premier). Omis = en dernier." },
+          createGroup: { type: "boolean", description: "true = créer un groupe Empty parent contenant l'objet (comme clic droit Hierarchy > Grouper dans un Empty)." },
+          groupName: { type: "string", description: "Nom du groupe créé (défaut « Group », rendu unique). Avec createGroup uniquement." },
+        }),
         execute: (args) => {
           const obj = resolveObject(args);
-          if (args.parent === null) {
-            A().updateObject(obj.id, { parentId: null });
-            return toolOk({ object: { ...summary(obj), parentId: null } });
+          if (asBool(args, "createGroup")) {
+            const grouped = A().groupObjects([obj.id], asString(args, "groupName"));
+            if (!grouped.ok || !grouped.object) fail(grouped.error ?? "Création du groupe refusée.");
+            const group = grouped.object as GameObjectData;
+            const moved = grouped.scene?.objects.find((o) => o.id === obj.id) ?? obj;
+            return toolOk({ object: summary(moved, grouped.scene), group: summary(group, grouped.scene) });
           }
-          const parent = resolveObject(args, "parent");
-          const forbidden = new Set([obj.id, ...descendants(A().scene, obj.id)]);
-          if (forbidden.has(parent.id)) {
-            fail(`Parent refusé : « ${parent.name} » est « ${obj.name} » lui-même ou un de ses descendants (boucle dans la hiérarchie).`);
+          if (!("parent" in args)) {
+            fail("Paramètre « parent » requis (id, nom exact ou null pour la racine), ou createGroup=true pour créer un groupe.");
           }
-          A().updateObject(obj.id, { parentId: parent.id });
-          return toolOk({ object: { ...summary(obj), parentId: parent.id } });
+          const parent = args.parent === null ? null : resolveObject(args, "parent");
+          const index = asNum(args, "index");
+          const result = A().moveObjectInHierarchy(obj.id, parent?.id ?? null, index);
+          if (!result.ok || !result.object) fail(result.error ?? "Déplacement refusé.");
+          const moved = result.scene?.objects.find((o) => o.id === obj.id) ?? (result.object as GameObjectData);
+          return toolOk({ object: summary(moved, result.scene) });
         },
       },
       {
@@ -3576,7 +3670,7 @@ export function App() {
           const scene = await A().createNewProject(name, template);
           return toolOk({
             project: scene.name, template, objectCount: scene.objects.length,
-            objects: scene.objects.map(summary),
+            objects: scene.objects.map((o) => summary(o, scene)),
             context: A().roomCode ? "room" : "solo", roomCode: A().roomCode,
             soloProjectName: A().roomCode ? A().soloProjectName : scene.name,
           });
@@ -4650,6 +4744,101 @@ export function App() {
     ],
   };
 
+  // Drag & drop Hierarchy (ADR-0033, souris + tactile via la poignée,
+  // sans molette ni clic milieu) : haut/bas d'une ligne = réordonner
+  // parmi les frères (indicateur d'insertion), milieu = déposer SUR
+  // l'objet (devient son enfant), ligne du nom de scène / zone vide =
+  // racine (déparenter). Échap annule. Désactivé pendant une recherche
+  // (liste filtrée trompeuse) et en spectateur téléphone.
+  const onHierPointerDown = (o: GameObjectData, e: ReactPointerEvent<HTMLDivElement>) => {
+    if (phoneRef.current || hierSearch || renamingId === o.id) return;
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    const target = e.target as HTMLElement;
+    if (target.closest("button, input")) return;
+    // Tactile/stylet : seule la poignée démarre le drag, le corps de la
+    // ligne garde le défilement vertical de la liste.
+    if (e.pointerType !== "mouse" && !target.closest("[data-hier-handle]")) return;
+    hierDragRef.current = {
+      id: o.id, startX: e.clientX, startY: e.clientY,
+      pointerId: e.pointerId, dragging: false, drop: null,
+    };
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+  const onHierPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = hierDragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    if (!drag.dragging && Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY) < 6) return;
+    drag.dragging = true;
+    const el = document.elementFromPoint(e.clientX, e.clientY);
+    const rowEl = el?.closest<HTMLElement>("[data-hier-id]");
+    const scrollEl = el?.closest<HTMLElement>("[data-hier-scroll]");
+    if (scrollEl) {
+      const rect = scrollEl.getBoundingClientRect();
+      if (e.clientY < rect.top + 28) scrollEl.scrollTop -= 14;
+      else if (e.clientY > rect.bottom - 28) scrollEl.scrollTop += 14;
+    }
+    let drop: HierarchyDrop | null = null;
+    let targetId: string | null = null;
+    let rootDrop = false;
+    if (rowEl?.dataset.hierId) {
+      targetId = rowEl.dataset.hierId;
+      const rect = rowEl.getBoundingClientRect();
+      const ratio = rect.height ? (e.clientY - rect.top) / rect.height : 0.5;
+      drop = hierarchyDropTarget(sceneRef.current, drag.id, targetId, ratio);
+    } else if (el?.closest("[data-hier-root]")) {
+      rootDrop = true;
+      drop = {
+        parentId: null,
+        index: siblingsOf(sceneRef.current, null).filter((o) => o.id !== drag.id).length,
+        mode: "after",
+      };
+    }
+    drag.drop = drop;
+    const dragged = sceneRef.current.objects.find((o) => o.id === drag.id);
+    setHierDrag({
+      id: drag.id, name: dragged?.name ?? "", x: e.clientX, y: e.clientY,
+      targetId, drop, rootDrop,
+    });
+  };
+  const onHierPointerUp = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = hierDragRef.current;
+    hierDragRef.current = null;
+    setHierDrag(null);
+    if (!drag || drag.pointerId !== e.pointerId || !drag.dragging) return;
+    suppressHierClickRef.current = Date.now();
+    if (drag.drop) moveObjectInHierarchy(drag.id, drag.drop.parentId, drag.drop.index);
+  };
+  const onHierPointerCancel = () => {
+    hierDragRef.current = null;
+    setHierDrag(null);
+  };
+  // Alternative clavier (ligne focalisée) : Alt+↑/↓ réordonne parmi les
+  // frères, Alt+→ parente sous le frère précédent, Alt+← déparente
+  // d'un niveau (comme les outliners Unity/Blender).
+  const onHierKeyDown = (o: GameObjectData, e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (!e.altKey || phoneRef.current) return;
+    const siblings = siblingsOf(scene, o.parentId);
+    const index = siblings.findIndex((s) => s.id === o.id);
+    let handled = true;
+    if (e.key === "ArrowUp" && index > 0) moveObjectInHierarchy(o.id, o.parentId, index - 1);
+    else if (e.key === "ArrowDown" && index < siblings.length - 1) {
+      moveObjectInHierarchy(o.id, o.parentId, index + 1);
+    } else if (e.key === "ArrowRight" && index > 0) {
+      const prev = siblings[index - 1] as GameObjectData;
+      moveObjectInHierarchy(o.id, prev.id);
+    } else if (e.key === "ArrowLeft" && o.parentId) {
+      const parent = scene.objects.find((p) => p.id === o.parentId);
+      moveObjectInHierarchy(o.id, parent?.parentId ?? null,
+        parent ? siblingIndex(scene, parent.id) + 1 : undefined);
+    } else handled = false;
+    if (handled) {
+      e.preventDefault();
+      requestAnimationFrame(() => {
+        document.querySelector<HTMLElement>(`[data-hier-id="${o.id}"]`)?.focus();
+      });
+    }
+  };
+
   const hierarchyContextItems = (id: string | null): MenuItem[] => {
     const obj = id ? scene.objects.find((o) => o.id === id) : null;
     const items: MenuItem[] = [...createMenu(id)];
@@ -4660,12 +4849,29 @@ export function App() {
         { label: "Rename", shortcut: "F2", action: () => setRenamingId(obj.id) },
         { label: "Duplicate", shortcut: "Ctrl+D", action: () => duplicateObject(obj.id) },
         { label: "Delete", shortcut: "Suppr", action: () => deleteObject(obj.id) },
+        { sep: true, label: "" },
+        {
+          label: "Grouper dans un Empty (groupe)",
+          action: () => groupObjects([obj.id]),
+        },
+        {
+          label: "Monter dans la Hierarchy",
+          shortcut: "Alt+↑",
+          disabled: siblingIndex(scene, obj.id) <= 0,
+          action: () => moveObjectInHierarchy(obj.id, obj.parentId, siblingIndex(scene, obj.id) - 1),
+        },
+        {
+          label: "Descendre dans la Hierarchy",
+          shortcut: "Alt+↓",
+          disabled: siblingIndex(scene, obj.id) >= siblingsOf(scene, obj.parentId).length - 1,
+          action: () => moveObjectInHierarchy(obj.id, obj.parentId, siblingIndex(scene, obj.id) + 1),
+        },
         {
           label: "Set Parent",
           children: [
-            { label: "(aucun — racine)", action: () => updateObject(obj.id, { parentId: null }) },
+            { label: "(aucun — racine)", action: () => moveObjectInHierarchy(obj.id, null) },
             ...scene.objects.filter((o) => !forbidden.has(o.id)).map((o) => ({
-              label: o.name, action: () => updateObject(obj.id, { parentId: o.id }),
+              label: o.name, action: () => moveObjectInHierarchy(obj.id, o.id),
             })),
           ],
         },
@@ -4682,21 +4888,42 @@ export function App() {
     return rows.map((o) => {
       const kids = scene.objects.filter((c) => c.parentId === o.id);
       const isOpen = expanded.has(o.id) || Boolean(hierSearch);
+      const dropClass = hierDrag?.targetId === o.id && hierDrag.drop
+        ? ` hier-drop-${hierDrag.drop.mode}` : "";
       return (
         <div key={o.id}>
           <div
-            className={`hier-row ${selectedId === o.id ? "selected" : ""} ${o.active ? "" : "inactive"}`}
+            data-hier-id={o.id}
+            className={`hier-row ${selectedId === o.id ? "selected" : ""} ${o.active ? "" : "inactive"}${hierDrag?.id === o.id ? " hier-dragging" : ""}${dropClass}`}
             style={{ paddingLeft: 6 + depth * 14 }}
-            onClick={() => { setSelectedId(o.id); }}
+            title="Glisser : haut/bas d'une ligne = réordonner, sur un objet = le parenter, sur le nom de la scène = racine. Alt+↑/↓/←/→ au clavier."
+            onClick={() => {
+              if (Date.now() - suppressHierClickRef.current < 250) return;
+              setSelectedId(o.id);
+            }}
             onDoubleClick={() => setRenamingId(o.id)}
             onContextMenu={(e) => {
               e.preventDefault();
               setSelectedId(o.id);
               setContextMenu({ x: e.clientX, y: e.clientY, id: o.id });
             }}
+            onPointerDown={(e) => onHierPointerDown(o, e)}
+            onPointerMove={onHierPointerMove}
+            onPointerUp={onHierPointerUp}
+            onPointerCancel={onHierPointerCancel}
+            onKeyDown={(e) => onHierKeyDown(o, e)}
+            tabIndex={0}
             role="button"
-            aria-label={`Sélectionner ${o.name}`}
+            aria-label={`Sélectionner ${o.name} (glisser pour réordonner ou parenter, Alt+flèches au clavier)`}
           >
+            <span
+              data-hier-handle
+              aria-hidden="true"
+              className="hier-drag-handle"
+              title="Glisser pour déplacer dans la hiérarchie"
+            >
+              <GripVertical size={12} />
+            </span>
             <button
               type="button"
               aria-label={isOpen ? `Replier ${o.name}` : `Déplier ${o.name}`}
@@ -4936,15 +5163,33 @@ export function App() {
                     <input aria-label="Rechercher dans la Hierarchy" className="field flex-1 min-w-0" placeholder="Search" value={hierSearch} onChange={(e) => setHierSearch(e.target.value)} />
                   </div>
                   <div
+                    data-hier-scroll
+                    data-hier-root
                     className="flex-1 overflow-y-auto py-1"
                     onContextMenu={(e) => { e.preventDefault(); setContextMenu({ x: e.clientX, y: e.clientY, id: null }); }}
                   >
-                    <div className="hier-row font-semibold" onClick={() => setSelectedId(null)}>
+                    <div
+                      data-hier-root
+                      className={`hier-row font-semibold${hierDrag?.rootDrop ? " hier-drop-into" : ""}`}
+                      title="Déposer ici pour remettre un objet à la racine de la hiérarchie"
+                      onClick={() => setSelectedId(null)}
+                    >
                       <ChevronDown size={12} className="text-[var(--dim)]" />
                       <span>{scene.name}</span>
                     </div>
                     {renderHierarchy(null, 1)}
                     {scene.objects.length === 0 && <p className="px-3 py-2 text-xs text-[var(--dim)]">Scène vide — GameObject &gt; 3D Object &gt; Cube pour commencer.</p>}
+                    {hierDrag && (
+                      <div
+                        className="dock-ghost"
+                        style={{ left: hierDrag.x + 14, top: hierDrag.y + 10 }}
+                      >
+                        {hierDrag.name}
+                        {hierDrag.drop?.mode === "into" && hierDrag.targetId
+                          ? ` → enfant de ${scene.objects.find((o) => o.id === hierDrag.targetId)?.name ?? ""}`
+                          : hierDrag.rootDrop ? " → racine" : ""}
+                      </div>
+                    )}
                   </div>
       </>);
       case "scene": return renderViewportContent("scene");
@@ -4964,6 +5209,7 @@ export function App() {
                         addCompOpen={addCompOpen}
                         setAddCompOpen={setAddCompOpen}
                         update={(patch, undo = true) => updateObject(selected.id, patch, undo)}
+                        setParent={(parentId) => moveObjectInHierarchy(selected.id, parentId)}
                         log={log}
                         attachScript={(scriptId) => attachScript(selected.id, scriptId)}
                         openScripts={(scriptId) => { if (scriptId) setSelectedScriptId(scriptId); activateTab("scripts", { mobile: true }); }}
@@ -6786,6 +7032,8 @@ export function App() {
                 ["Glisser un bord de zone", "Redimensionner Hierarchy, Inspector, panneau du bas, arbre Project ou liste Scripts (souris ou tactile)"],
                 ["Double-clic sur un bord", "Réinitialiser la taille de cette zone ; Window > Réinitialiser la disposition (locale) pour tout remettre par défaut"],
                 ["Bord focalisé + flèches", "Redimensionner au clavier (Maj = pas plus grand, Origine = taille par défaut)"],
+                ["Glisser dans la Hierarchy", "Haut/bas d'une ligne = réordonner parmi les frères, milieu = déposer sur l'objet (devient son enfant), nom de la scène / zone vide = racine ; poignée ⠿ au tactile, Échap annule, position monde conservée"],
+                ["Ligne Hierarchy + Alt+flèches", "Alt+↑/↓ réordonner, Alt+→ parenter sous le frère précédent, Alt+← déparenter d'un niveau ; clic droit > Grouper dans un Empty crée un groupe"],
                 ["Glisser un onglet", "Déplacer Hierarchy/Scene/Game/Inspector/IA/Project/Console/VRChat SDK/Room/Scripts dans une autre zone (gauche/centre/droite/bas) ou réordonner dans la zone — souris ou tactile"],
                 ["Onglet focalisé + Alt+flèches", "Alt+←/→ réordonner dans la zone, Alt+↑/↓ déplacer vers la zone précédente/suivante"],
                 ["Téléphone (< 768 px)", "Vue 3D plein écran seule, aucun panneau ni menu d'édition : spectateur en édition (tu vois l'édition des autres en direct, aucune modification envoyée), Play tactile (toucher un objet interactif, joystick, glisser pour regarder), bouton Help avec lien documentation. Tablette (≥ 768 px) et PC : éditeur complet, mêmes droits"],
@@ -6935,6 +7183,8 @@ function InspectorBody(props: {
   addCompOpen: boolean;
   setAddCompOpen: (v: boolean) => void;
   update: (patch: Partial<GameObjectData>, undo?: boolean) => void;
+  // Reparentage Hierarchy (ADR-0033) : transform monde préservé.
+  setParent: (parentId: string | null) => void;
   log: (text: string, type?: LogType) => void;
   attachScript: (scriptId: string | null) => void;
   openScripts: (scriptId: string | null) => void;
@@ -7019,7 +7269,7 @@ function InspectorBody(props: {
             aria-label="Parent"
             className="field flex-1 min-w-0"
             value={obj.parentId ?? ""}
-            onChange={(e) => update({ parentId: e.target.value || null })}
+            onChange={(e) => props.setParent(e.target.value || null)}
           >
             <option value="">(aucun — racine)</option>
             {scene.objects.filter((o) => !forbidden.has(o.id)).map((o) => (

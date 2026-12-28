@@ -9,6 +9,9 @@
 // - upsertObject : un GameObject créé ou modifié (Transform, matériau,
 //   composants VRChat, script attaché…) ;
 // - deleteObject : un GameObject supprimé ;
+// - order : ordre complet des objets (réordonnancement Hierarchy,
+//   ADR-0033 — un déplacement pur ne change aucun objet, sans cette
+//   op les autres créateurs ne verraient pas le nouvel ordre) ;
 // - meta : nom du projet, scripts, shaders custom du projet,
 //   Blueprint ID, prefabs du projet.
 // Le snapshot serveur de la room (projet complet) reste le filet de
@@ -27,6 +30,7 @@ export interface ProjectState {
 export type ProjectOp =
   | { kind: "upsertObject"; object: GameObjectData }
   | { kind: "deleteObject"; id: string }
+  | { kind: "order"; ids: string[] }
   | {
       kind: "meta";
       name: string;
@@ -54,6 +58,12 @@ export function diffProject(prev: ProjectState, next: ProjectState): ProjectOp[]
   for (const object of prev.scene.objects) {
     if (!nextIds.has(object.id)) ops.push({ kind: "deleteObject", id: object.id });
   }
+  // Ordre des objets (frères de la Hierarchy) : diffusé dès qu'il
+  // change, création/suppression comprises — le récepteur réordonne
+  // après upserts/deletes, les ids inconnus/absents sont ignorés.
+  const prevOrder = prev.scene.objects.map((o) => o.id);
+  const nextOrder = next.scene.objects.map((o) => o.id);
+  if (!sameJson(prevOrder, nextOrder)) ops.push({ kind: "order", ids: nextOrder });
   if (
     prev.scene.name !== next.scene.name
     || prev.blueprintId !== next.blueprintId
@@ -74,8 +84,9 @@ export function diffProject(prev: ProjectState, next: ProjectState): ProjectOp[]
 }
 
 // Applique des ops reçues d'un autre participant au projet de la room.
-// L'ordre des objets existants est conservé (la Hierarchy ne saute pas),
-// les nouveaux arrivent à la fin, comme une création locale.
+// Sans op order, l'ordre des objets existants est conservé (la
+// Hierarchy ne saute pas) et les nouveaux arrivent à la fin, comme une
+// création locale ; une op order impose l'ordre de l'émetteur.
 export function applyProjectOps(prev: ProjectState, ops: ProjectOp[]): ProjectState {
   let objects = prev.scene.objects;
   let { name, scripts } = { name: prev.scene.name, scripts: prev.scene.scripts ?? [] };
@@ -90,6 +101,12 @@ export function applyProjectOps(prev: ProjectState, ops: ProjectOp[]): ProjectSt
         : [...objects, op.object];
     } else if (op.kind === "deleteObject") {
       objects = objects.filter((o) => o.id !== op.id);
+    } else if (op.kind === "order") {
+      const rank = new Map(op.ids.map((id, i) => [id, i]));
+      objects = [...objects].sort(
+        (x, y) => (rank.get(x.id) ?? Number.MAX_SAFE_INTEGER)
+          - (rank.get(y.id) ?? Number.MAX_SAFE_INTEGER),
+      );
     } else if (op.kind === "meta") {
       name = op.name;
       scripts = op.scripts;

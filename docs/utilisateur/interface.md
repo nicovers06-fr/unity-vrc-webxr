@@ -99,8 +99,10 @@ Afficher / masquer Hierarchy, Inspector, Project / Console (même swipe que les 
 La liste des GameObjects de ta scène, en arbre : les enfants sont indentés sous leur parent.
 
 - **Clic** : sélectionner (l'Inspector et le gizmo suivent).
+- **Glisser-déposer** (souris sur la ligne, tactile par la poignée ⠿ à gauche) : dépose en **haut/bas d'une ligne** pour réordonner parmi les frères (trait orange d'insertion), **au milieu d'une ligne** pour déposer l'objet **sur** un autre (il devient son enfant), ou sur le **nom de la scène / la zone vide** pour le remettre à la **racine**. **Échap** annule pendant le glisser. La position de l'objet dans la vue 3D ne change jamais quand tu le reparents, comme dans Unity.
+- **Clavier** (ligne sélectionnée au clavier) : **Alt+↑/↓** réordonner, **Alt+→** parenter sous l'objet au-dessus, **Alt+←** déparenter d'un niveau.
 - **Double-clic** ou **F2** (menu contextuel) : renommer.
-- **Clic droit** : menu contextuel complet — créer un enfant, Rename, Duplicate, Delete, **Set Parent** (reparenter, ou remettre à la racine), Activate / Deactivate.
+- **Clic droit** : menu contextuel complet — créer un enfant, Rename, Duplicate, Delete, **Grouper dans un Empty (groupe)**, **Monter/Descendre dans la Hierarchy**, **Set Parent** (reparenter, ou remettre à la racine), Activate / Deactivate.
 - **Œil** à droite de chaque ligne : activer / désactiver l'objet (un objet inactif n'est ni rendu ni exporté comme actif).
 - **Recherche** en haut du panneau : filtre par nom, en dépliant l'arbre.
 - Bouton **+** en haut du panneau : menu de création, sous l'objet sélectionné si tu veux un enfant.

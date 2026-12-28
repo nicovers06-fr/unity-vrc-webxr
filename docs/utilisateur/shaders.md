@@ -2,7 +2,7 @@
 
 Chaque objet mesh a un matériau réglable dans l'**Inspector > Mesh Renderer** :
 le **shader** (menu déroulant groupé), la couleur, la **texture**
-(aucune, ou le damier **Sol Udon / TypeScript** du sol par défaut : gris
+(aucune, ou le damier **Sol Udon / TypeScript** du sol par défaut et des objets **Floor** : gris
 carrelé, logos en alternance, généré procéduralement — Color la teinte,
 Tiling règle la taille des carreaux), et les propriétés propres au
 shader choisi. Le panneau **Project > Materials** liste les matériaux utilisés

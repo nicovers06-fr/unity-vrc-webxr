@@ -47,7 +47,7 @@ Les identifiants et le mot de passe **TURN ne transitent jamais par WebMCP**, ni
 | `delete_object` | Supprimer un objet et ses enfants — **consequential** |
 | `duplicate_object` | Dupliquer un objet et son sous-arbre |
 | `rename_object` | Renommer |
-| `set_parent` | Reparenter (ou remettre à la racine) |
+| `set_parent` | Déplacer dans la Hierarchy : reparenter, racine, réordonner (`index` parmi les frères) ou créer un groupe Empty (`createGroup`) — position monde conservée |
 | `set_object_active` | Activer / désactiver |
 | `set_tag_layer` | Tag et Layer |
 

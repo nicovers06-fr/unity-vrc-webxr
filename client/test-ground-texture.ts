@@ -3,9 +3,11 @@
 //   bun client/test-ground-texture.ts
 //
 // Texture procédurale (groundTexture.ts) appliquée au Ground du modèle
-// « Map VRChat » (defaultScene) uniquement : gris carrelé façon scène
-// par défaut VRChat, logos Udon et TypeScript en alternance. Les
-// projets existants (ancien JSON sans textureId) ne sont pas touchés.
+// « Map VRChat » (defaultScene) et au preset Floor du catalogue
+// (ADR-0032) : gris carrelé façon scène par défaut VRChat, logos Udon
+// et TypeScript en alternance. Un Floor existant resté exactement à
+// l'ancien preset reçoit le skin à la relecture ; tout matériau
+// personnalisé explicite est conservé.
 // Export Unity : vrai PNG Assets/Textures/ + .meta, _MainTex du .mat
 // référencé par GUID, README documenté ; réouverture zip (round-trip
 // exact et import générique) reconnaît la texture.
@@ -14,8 +16,9 @@ import {
   zipFiles, type SceneData,
 } from "./src/model";
 import {
-  DEFAULT_GROUND_COLOR, DEFAULT_GROUND_TEXTURE_FILE, DEFAULT_GROUND_TEXTURE_ID,
-  DEFAULT_GROUND_TILING, defaultGroundPngBytes, renderDefaultGroundPixels,
+  DEFAULT_FLOOR_TILING, DEFAULT_GROUND_COLOR, DEFAULT_GROUND_TEXTURE_FILE,
+  DEFAULT_GROUND_TEXTURE_ID, DEFAULT_GROUND_TILING, defaultGroundPngBytes,
+  renderDefaultGroundPixels,
 } from "./src/groundTexture";
 import { normalizeMaterial } from "./src/shaders";
 import { importProjectZip } from "./src/projectZip";
@@ -39,6 +42,17 @@ check("autres objets sans texture",
 const plane = makeObject("plane", scene);
 check("plane ajouté à la main : pas de texture imposée", plane.material.textureId === "");
 
+// 1bis. Preset Floor du catalogue : même skin que le Ground (ADR-0032),
+// tiling 2,5 sur le plane 10×10 m = même carreau de 2 m.
+const floor = makeObject("floor", scene);
+check("Floor : couleur du sol par défaut", floor.color === DEFAULT_GROUND_COLOR, floor.color);
+check("Floor : roughness du sol par défaut", floor.roughness === 0.92);
+check("Floor : texture Udon/TypeScript", floor.material.textureId === DEFAULT_GROUND_TEXTURE_ID);
+check("Floor : tiling carreau de 2 m", floor.material.tilingX === DEFAULT_FLOOR_TILING
+  && floor.material.tilingY === DEFAULT_FLOOR_TILING);
+const ceiling = makeObject("ceiling", scene);
+check("Ceiling : pas de texture imposée", ceiling.material.textureId === "");
+
 // 2. Projets existants intacts : ancien JSON (sol sans textureId)
 // relu tel quel, aucune texture ajoutée en douce.
 const old = parseSceneJson(JSON.stringify({
@@ -53,6 +67,57 @@ check("ancien Ground : couleur conservée", old.objects[0]?.color === "#707a88")
 check("ancien Ground : aucune texture ajoutée", old.objects[0]?.material.textureId === "");
 check("textureId inconnu normalisé en aucune",
   normalizeMaterial({ textureId: "autre-texture" }).textureId === "");
+
+// 2bis. Floor existant à l'ancien preset exact : skin à la relecture,
+// tiling proportionnel à l'échelle (carreau de 2 m conservé).
+const legacyFloorScene = (patch: Record<string, unknown>) => parseSceneJson(JSON.stringify({
+  name: "AncienFloor",
+  objects: [{
+    id: "f", name: "Floor", kind: "floor", pos: [1, 0, 2], scale: [2, 1, 3],
+    color: "#707a88", roughness: 0.6, metalness: 0,
+    material: {
+      shaderId: "standard", opacity: 1, emissionColor: "#000000",
+      emissionIntensity: 0, cutoff: 0.5, tilingX: 1, tilingY: 1, textureId: "",
+    },
+    ...patch,
+  }],
+  scripts: [],
+})).objects[0];
+const legacyFloor = legacyFloorScene({});
+check("ancien Floor au défaut exact : skin appliqué",
+  legacyFloor?.color === DEFAULT_GROUND_COLOR && legacyFloor?.roughness === 0.92
+  && legacyFloor?.material.textureId === DEFAULT_GROUND_TEXTURE_ID);
+check("ancien Floor échelle 2×3 : tiling 5×7,5 (carreau de 2 m)",
+  legacyFloor?.material.tilingX === 5 && legacyFloor?.material.tilingY === 7.5,
+  `${legacyFloor?.material.tilingX}×${legacyFloor?.material.tilingY}`);
+check("ancien Floor : transform conservé",
+  JSON.stringify(legacyFloor?.pos) === "[1,0,2]"
+  && JSON.stringify(legacyFloor?.scale) === "[2,1,3]");
+// Matériaux personnalisés explicites : jamais écrasés.
+const customColorFloor = legacyFloorScene({ color: "#b91c1c" });
+check("Floor couleur personnalisée : intact",
+  customColorFloor?.color === "#b91c1c" && customColorFloor?.material.textureId === "");
+const customTilingFloor = legacyFloorScene({
+  material: { shaderId: "standard", tilingX: 3, tilingY: 3, textureId: "" },
+});
+check("Floor tiling personnalisé : intact", customTilingFloor?.material.textureId === ""
+  && customTilingFloor?.material.tilingX === 3);
+const customShaderFloor = legacyFloorScene({
+  material: { shaderId: "unlit-color", tilingX: 1, tilingY: 1, textureId: "" },
+});
+check("Floor shader personnalisé : intact",
+  customShaderFloor?.material.shaderId === "unlit-color"
+  && customShaderFloor?.material.textureId === "");
+// Retrait explicite de la texture après skin : pas de réimposition.
+const unskinnedFloor = legacyFloorScene({
+  color: DEFAULT_GROUND_COLOR, roughness: 0.92,
+  material: {
+    shaderId: "standard", tilingX: DEFAULT_FLOOR_TILING,
+    tilingY: DEFAULT_FLOOR_TILING, textureId: "",
+  },
+});
+check("Floor texture retirée explicitement : pas réimposée",
+  unskinnedFloor?.material.textureId === "");
 
 // 3. Raster procédural : damier alterné (encre Udon sombre sur les
 // carreaux pairs, bleu TypeScript sur les impairs), déterministe.
@@ -111,6 +176,15 @@ check("export : README mentionne Assets/Textures", readme.includes("Assets/Textu
 const noTexFiles = buildUnityExport(old);
 check("export sans texture : aucun PNG",
   !noTexFiles.some((f) => f.path.startsWith("Assets/Textures/")));
+// Scène avec un seul Floor (pas de Ground) : texture exportée quand même.
+const floorOnlyFiles = buildUnityExport({ name: "FloorSeul", objects: [floor], scripts: [] });
+check("export Floor seul : PNG présent",
+  floorOnlyFiles.some((f) => f.path === `Assets/Textures/${DEFAULT_GROUND_TEXTURE_FILE}` && f.binary?.length));
+const floorMat = floorOnlyFiles
+  .find((f) => f.path === `Assets/Materials/${materialName(floor)}.mat`)?.content ?? "";
+check("export Floor seul : _MainTex + tiling 2,5",
+  floorMat.includes(`m_Texture: {fileID: 2800000, guid: ${texGuid}, type: 3}`)
+  && floorMat.includes(`m_Scale: {x: ${DEFAULT_FLOOR_TILING}, y: ${DEFAULT_FLOOR_TILING}}`));
 
 // 6. Round-trip zip exact + import générique (texture reconnue).
 const blob = zipFiles(files);

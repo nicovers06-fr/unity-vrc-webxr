@@ -19,12 +19,12 @@ import {
 } from "./shaders";
 export type { CustomShaderAsset, MaterialSettings } from "./shaders";
 import {
-  DEFAULT_GROUND_COLOR, DEFAULT_GROUND_TEXTURE_FILE, DEFAULT_GROUND_TEXTURE_ID,
-  DEFAULT_GROUND_TILING, defaultGroundPngBytes,
+  DEFAULT_FLOOR_TILING, DEFAULT_GROUND_COLOR, DEFAULT_GROUND_TEXTURE_FILE,
+  DEFAULT_GROUND_TEXTURE_ID, DEFAULT_GROUND_TILING, defaultGroundPngBytes,
 } from "./groundTexture";
 export {
-  DEFAULT_GROUND_COLOR, DEFAULT_GROUND_TEXTURE_FILE, DEFAULT_GROUND_TEXTURE_ID,
-  DEFAULT_GROUND_TEXTURE_LABEL, DEFAULT_GROUND_TILING,
+  DEFAULT_FLOOR_TILING, DEFAULT_GROUND_COLOR, DEFAULT_GROUND_TEXTURE_FILE,
+  DEFAULT_GROUND_TEXTURE_ID, DEFAULT_GROUND_TEXTURE_LABEL, DEFAULT_GROUND_TILING,
 } from "./groundTexture";
 export type { ScriptAsset, ScriptLanguage } from "./udon";
 
@@ -831,6 +831,44 @@ export const READY_TO_PLACE_GROUPS: { group: string; kinds: Kind[] }[] = [
   { group: "UI (Canvas World Space)", kinds: ["uiCanvas", "uiPanel", "uiButton", "uiToggle", "uiSlider", "uiInputField", "uiText", "uiImage", "uiScrollView", "uiDropdown"] },
 ];
 
+// Ancien preset Floor (avant ADR-0032) : gris-bleu uni, matériau par
+// défaut sans texture. Un Floor existant resté EXACTEMENT à cette
+// apparence (couleur, roughness/metalness et matériau jamais touchés —
+// seuls nom/position/échelle/rotation peuvent différer) reçoit le skin
+// du sol par défaut à la relecture (parseSceneJson, prefabs relus).
+// Tout matériau personnalisé explicite (autre couleur, shader, tiling,
+// émission, opacité…) est conservé tel quel : rien n'est écrasé.
+const LEGACY_FLOOR_COLOR = "#707a88";
+export function applyFloorSkinIfLegacyDefault(o: GameObjectData): GameObjectData {
+  if (o.kind !== "floor") return o;
+  const m = normalizeMaterial(o.material, o.kind);
+  const untouched = o.color?.toLowerCase() === LEGACY_FLOOR_COLOR
+    && o.roughness === 0.6 && o.metalness === 0
+    && m.shaderId === "standard" && m.opacity === 1
+    && m.emissionColor === "#000000" && m.emissionIntensity === 0
+    && m.cutoff === 0.5 && m.tilingX === 1 && m.tilingY === 1
+    && m.textureId === "";
+  if (!untouched) return o;
+  // Tiling proportionnel à l'échelle : carreau de 2 m comme le Ground
+  // du modèle, quelle que soit la taille du Floor existant.
+  const axis = (v: unknown) =>
+    typeof v === "number" && Number.isFinite(v) && v !== 0 ? Math.abs(v) : 1;
+  const scale = Array.isArray(o.scale) ? o.scale : [1, 1, 1];
+  const tiling = (v: unknown) =>
+    Math.min(100, Math.max(0.01, DEFAULT_FLOOR_TILING * axis(v)));
+  return {
+    ...o,
+    color: DEFAULT_GROUND_COLOR,
+    roughness: 0.92,
+    material: {
+      ...m,
+      textureId: DEFAULT_GROUND_TEXTURE_ID,
+      tilingX: tiling(scale[0]),
+      tilingY: tiling(scale[2]),
+    },
+  };
+}
+
 export function makeObject(kind: Kind, scene: SceneData, parentId: string | null = null): GameObjectData {
   const base = KIND_LABELS[kind];
   let name = base;
@@ -874,7 +912,9 @@ export function makeObject(kind: Kind, scene: SceneData, parentId: string | null
     table: { pos: [0, 0.45, 1], scale: [1.8, 0.9, 1], color: "#9a6b43" },
     stairs: { pos: [4, 0.75, 4], scale: [1.6, 1.5, 3], color: "#94a3b8" },
     wall: { pos: [0, 1.5, 5], scale: [6, 3, 0.25], color: "#b8bec9" },
-    floor: { pos: [0, 0, 0], scale: [1, 1, 1], color: "#707a88" },
+    // Floor : même skin que le sol par défaut (gris foncé + damier
+    // Udon/TypeScript via defaultMaterial("floor"), ADR-0032).
+    floor: { pos: [0, 0, 0], scale: [1, 1, 1], color: DEFAULT_GROUND_COLOR, roughness: 0.92 },
     ceiling: { pos: [0, 3.2, 0], rot: [180, 0, 0], scale: [1, 1, 1], color: "#d7dbe2", collider: "none" },
     ramp: { pos: [2.5, 0.5, 3], rot: [-18, 0, 0], scale: [1.6, 0.18, 3.2], color: "#a8b0bc" },
     barrier: { pos: [0, 0.55, 3.5], scale: [4, 1.1, 0.15], color: "#eab308" },
@@ -1201,9 +1241,11 @@ export function defaultScene(name = "SampleScene"): SceneData {
   // Sol par défaut : gris foncé carrelé façon scène par défaut VRChat,
   // logos Udon et TypeScript en alternance (texture procédurale
   // groundTexture.ts). Uniquement les NOUVEAUX projets/modèle : les
-  // projets existants (solo sauvegardé, rooms) gardent leur sol, la
-  // texture ne vit que dans le matériau de ce Ground-ci (réglable /
-  // retirable dans Inspector > Mesh Renderer > Texture).
+  // projets existants (solo sauvegardé, rooms) gardent leur sol (seuls
+  // les objets Floor restés à l'ancien preset exact reçoivent le même
+  // skin, ADR-0032), la texture ne vit que dans le matériau de ce
+  // Ground-ci (réglable / retirable dans Inspector > Mesh Renderer >
+  // Texture).
   ground.color = DEFAULT_GROUND_COLOR;
   ground.roughness = 0.92;
   ground.material = {
@@ -1735,7 +1777,7 @@ ${docs.join("\n")}
         ? `    m_TexEnvs:\n    - _MainTex:\n        m_Texture: {fileID: 0}\n        m_Scale: {x: ${f(m.tilingX)}, y: ${f(m.tilingY)}}\n        m_Offset: {x: 0, y: 0}`
         : "    m_TexEnvs: []";
     const textureComment = hasGroundTexture
-      ? `  # Texture : Assets/Textures/${DEFAULT_GROUND_TEXTURE_FILE} (sol par défaut : damier gris carrelé, logos Udon et TypeScript en alternance ; générée procéduralement par l'éditeur, incluse dans ce zip). _Color teinte la texture.\n`
+      ? `  # Texture : Assets/Textures/${DEFAULT_GROUND_TEXTURE_FILE} (sol par défaut / Floor : damier gris carrelé, logos Udon et TypeScript en alternance ; générée procéduralement par l'éditeur, incluse dans ce zip). _Color teinte la texture.\n`
       : "";
     files.push({
       path: `Assets/Materials/${name}.mat`,
@@ -1858,7 +1900,7 @@ Creator Companion — pas Unity 6). Le fichier
 
 ## Étapes
 1. Installe **Unity ${UNITY_REFERENCE_VERSION}** et crée un projet **Worlds** via le VRChat Creator Companion, qui installe le **VRChat SDK Worlds ${VRC_SDK_WORLDS_VERSION}**. N'ouvre pas le projet avec Unity 6 : VRChat ne le supporte pas.
-2. Copie le dossier \`Assets/Scenes\` et \`Assets/Materials\`${usesGroundTexture ? ` (et \`Assets/Textures\` : la texture du sol par défaut \`${DEFAULT_GROUND_TEXTURE_FILE}\`, damier Udon/TypeScript, référencée par le matériau du sol)` : ""} de ce zip dans le dossier \`Assets\` de ton projet Unity (garde les fichiers \`.meta\` à côté de chaque asset, ils portent les GUID).
+2. Copie le dossier \`Assets/Scenes\` et \`Assets/Materials\`${usesGroundTexture ? ` (et \`Assets/Textures\` : la texture du sol par défaut / des Floor \`${DEFAULT_GROUND_TEXTURE_FILE}\`, damier Udon/TypeScript, référencée par le matériau du sol / des Floor)` : ""} de ce zip dans le dossier \`Assets\` de ton projet Unity (garde les fichiers \`.meta\` à côté de chaque asset, ils portent les GUID).
 3. Ouvre \`Assets/Scenes/${scene.name}.unity\` dans Unity.
 4. ${vrcWorld
     ? `Glisse le prefab officiel **VRCWorld** depuis \`Packages/com.vrchat.worlds/Samples/UdonExampleScene/Prefabs/VRCWorld.prefab\` à la place de l'objet placeholder **${vrcWorld.name}** (Transform reporté : c'est lui le spawn). Il porte déjà le **VRC Scene Descriptor** : n'ajoute pas de descriptor à la main. Vérifie **Spawns** (le Transform du VRCWorld, ou son enfant Spawn Point s'il existe), **Capacity** et **Respawn Height** (valeurs de l'éditeur en commentaire dans le placeholder).`
@@ -1906,7 +1948,7 @@ au mieux depuis les fichiers Unity.
 
 ## Limites honnêtes
 - Les composants VRChat / Dynamics / Unity allowlistés (VRC_SceneDescriptor, VRC_Pickup, VRC Object Pool, PlayerObject, Placement Zone, Billboard, PhysBones, Contacts, Constraints, Canvas, TextMeshPro, Animator, Particle System…) ne sont **pas** générés : chaque composant actif est un placeholder documenté à l'emplacement exact de l'objet, avec les réglages de l'éditeur reportés en commentaires. Remplace chaque placeholder par le vrai composant dans Unity (SDK Worlds pour les VRC_*, Unity pour Canvas/TextMeshPro/Animator/Particle System).
-- Les objets prêts à poser composites (escalier, canapé, lit, table, porte…) s'exportent en primitive Unity simple aux dimensions de l'objet : remplace le mesh par ton modèle dans Unity si tu veux le détail. Aucun mesh externe n'est inclus (seule texture : celle du sol par défaut quand il l'utilise, \`Assets/Textures/${DEFAULT_GROUND_TEXTURE_FILE}\` générée procéduralement), et les prefabs officiels du SDK ne sont pas copiés : ils sont référencés par leur chemin dans le package com.vrchat.worlds (voir « Prefabs SDK VRChat instanciés » ci-dessus). Les GUID des matériaux générés sont stables pour ce zip ; si tu déplaces les fichiers sans leurs \`.meta\`, Unity régénérera les GUID et les références casseront.
+- Les objets prêts à poser composites (escalier, canapé, lit, table, porte…) s'exportent en primitive Unity simple aux dimensions de l'objet : remplace le mesh par ton modèle dans Unity si tu veux le détail. Aucun mesh externe n'est inclus (seule texture : celle du sol par défaut / des Floor quand un matériau l'utilise, \`Assets/Textures/${DEFAULT_GROUND_TEXTURE_FILE}\` générée procéduralement), et les prefabs officiels du SDK ne sont pas copiés : ils sont référencés par leur chemin dans le package com.vrchat.worlds (voir « Prefabs SDK VRChat instanciés » ci-dessus). Les GUID des matériaux générés sont stables pour ce zip ; si tu déplaces les fichiers sans leurs \`.meta\`, Unity régénérera les GUID et les références casseront.
 - Les Layers utilisent les index par défaut d'Unity ; si ton projet définit d'autres layers, réassigne-les.
 - L'éclairage n'est pas baké : lance un bake Lightmapping dans Unity si tu veux des lightmaps.
 `,
@@ -1925,7 +1967,9 @@ export function parseSceneJson(text: string): SceneData {
   const objects = (obj.objects as GameObjectData[]).map((o) => {
     const kind = ALL_KINDS.includes(o.kind as Kind) ? (o.kind as Kind) : "empty";
     const base = makeObject(kind, { name: "", objects: [], scripts: [] });
-    return {
+    // Floor existant resté à l'ancien preset exact : skin du sol par
+    // défaut (ADR-0032) ; matériau personnalisé = intact.
+    return applyFloorSkinIfLegacyDefault({
       ...base,
       ...o,
       kind,
@@ -1937,7 +1981,7 @@ export function parseSceneJson(text: string): SceneData {
       material: normalizeMaterial(o.material, kind),
       interaction: normalizeInteraction(o.interaction),
       id: typeof o.id === "string" && o.id ? o.id : newId(),
-    };
+    });
   });
   const scripts: ScriptAsset[] = Array.isArray(obj.scripts)
     ? (obj.scripts as ScriptAsset[]).filter(

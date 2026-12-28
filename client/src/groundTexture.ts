@@ -1,4 +1,5 @@
-// Texture du sol par défaut (modèle « Map VRChat », defaultScene) :
+// Texture du sol par défaut (modèle « Map VRChat », defaultScene) et
+// du preset Floor du catalogue (makeObject("floor"), ADR-0032) :
 // damier gris foncé carrelé façon sol de la scène par défaut VRChat
 // (référence fournie par Nicolas : capture Unity du VRCDefaultWorldScene,
 // sol gris ~#606063 à grille fine et logo « udon » en filigrane répété),
@@ -26,6 +27,9 @@ export const DEFAULT_GROUND_TEXTURE_LABEL = "Sol Udon / TypeScript (damier)";
 // le remonte vers la référence).
 export const DEFAULT_GROUND_COLOR = "#4e4e52";
 export const DEFAULT_GROUND_TILING = 5; // texture 2×2 carreaux -> carreau de 2 m sur le plane 20×20 m
+// Preset Floor : même skin, plane 10×10 m à l'échelle 1 -> tiling 2,5
+// pour garder le même carreau de 2 m que le Ground du modèle.
+export const DEFAULT_FLOOR_TILING = 2.5;
 
 type Rgb = [number, number, number];
 type Pt = [number, number];

@@ -70,7 +70,7 @@ Menu **GameObject > VRChat (prêts à poser)**, en 7 groupes. Chaque objet naît
 
 ### Architecture
 
-- **Wall**, **Floor**, **Ceiling**, **Stairs** (5 marches), **Ramp**, **Barrier** : construction rapide de pièces et parcours. À l'export, ces objets composites deviennent une primitive Unity simple à leurs dimensions : remplace le mesh par ton modèle dans Unity si tu veux le détail.
+- **Wall**, **Floor**, **Ceiling**, **Stairs** (5 marches), **Ramp**, **Barrier** : construction rapide de pièces et parcours. **Floor** naît avec le skin du sol par défaut (gris carrelé en damier Udon / TypeScript, réglable ou retirable dans **Inspector > Mesh Renderer > Texture**) ; un Floor déjà posé resté à l'ancien aspect par défaut prend ce skin à l'ouverture du projet, un matériau personnalisé n'est jamais écrasé. À l'export, ces objets composites deviennent une primitive Unity simple à leurs dimensions : remplace le mesh par ton modèle dans Unity si tu veux le détail.
 
 ### UI (Canvas World Space)
 
@@ -180,6 +180,8 @@ Exception : un **Udon Behaviour avec script attaché** référence le vrai fichi
 ## Dupliquer, reparenter, organiser
 
 - **Ctrl+D** duplique l'objet sélectionné **et ses enfants**, décalé de 0,6 m en X.
-- **Set Parent** (clic droit Hierarchy, ou champ Parent de l'Inspector) : ranger les objets en groupes (un Empty parent « Décor », « Gameplay »…). Un objet ne peut pas devenir enfant de lui-même ou de ses descendants.
+- **Glisser-déposer dans la Hierarchy** : haut/bas d'une ligne = réordonner parmi les frères, milieu = déposer sur un objet (il devient son enfant), nom de la scène / zone vide = racine. Au tactile, glisse par la poignée ⠿ ; au clavier, **Alt+↑/↓/←/→**. La position monde de l'objet est toujours conservée au reparentage, comme dans Unity.
+- **Grouper dans un Empty** (clic droit Hierarchy) : crée un groupe (Empty parent « Group », renommable) contenant l'objet, à sa place dans la hiérarchie — pratique pour ranger « Décor », « Gameplay »… puis déplacer le groupe d'un bloc.
+- **Set Parent** (clic droit Hierarchy, ou champ Parent de l'Inspector) : reparenter ou remettre à la racine, position monde conservée. Un objet ne peut pas devenir enfant de lui-même ou de ses descendants, et le **VRCWorld** reste toujours à la racine.
 - **Suppr** supprime l'objet et ses enfants (annulable par Ctrl+Z).
 - L'**œil** de la Hierarchy désactive un objet sans le supprimer : il disparaît de la vue, des budgets et de l'export actif.
