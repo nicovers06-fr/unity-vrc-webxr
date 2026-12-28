@@ -25,16 +25,17 @@
 // livraisons visibles de l'éditeur.
 
 /** Version visible de l'éditeur (Help / À propos, statut, Console). */
-export const APP_VERSION = "2026.12.28.2";
+export const APP_VERSION = "2026.12.28.3";
 
 /**
- * Version de l'importeur de projet zip. 45 = ADR-0044 (encodage
- * YAML/zip, racine de modèle unique, pancartes TMP, placeholders
- * orange) + estampillage/réimport ADR-0045. Les projets importés avant
+ * Version de l'importeur de projet zip. 46 = ADR-0046 (conversion
+ * glTF/GLB en miroir X façon glTFast : bancs, pancartes et portails
+ * d'un modèle glTF retrouvent leur place Unity) ; 45 = ADR-0044 +
+ * estampillage/réimport ADR-0045. Les projets importés avant
  * l'estampillage n'ont pas de tampon : ils sont détectés comme importés
  * anciens via leurs meshes/matériaux importés (voir sceneImportStatus).
  */
-export const IMPORTER_VERSION = 45;
+export const IMPORTER_VERSION = 46;
 
 export const APP_VERSION_LABEL = `Éditeur v${APP_VERSION} · importeur zip v${IMPORTER_VERSION}`;
 
