@@ -52,6 +52,52 @@ export function worldMatrix(scene: SceneData, id: string): Mat4 {
   return chain.reduce<Mat4>((acc, o) => multiply(acc, localMatrix(o)), [...IDENTITY]);
 }
 
+/** Position monde Unity d'un objet (diagnostic d'import, ADR-0043). */
+export function worldPosition(scene: SceneData, id: string): Vec3 {
+  const m = worldMatrix(scene, id);
+  return [m[3] ?? 0, m[7] ?? 0, m[11] ?? 0];
+}
+
+/**
+ * Diagnostic d'import (ADR-0043) : position MONDE Unity calculée de
+ * chaque objet, chemin Hierarchy complet, une ligne par objet —
+ * exportable en fichier depuis le rapport d'import pour comparer
+ * avec les positions affichées par Unity et chiffrer les écarts
+ * (bancs/pancartes mal placés) au lieu de les deviner.
+ */
+export function formatWorldPositionsDiagnostic(scene: SceneData): string {
+  const byId = new Map(scene.objects.map((o) => [o.id, o]));
+  const pathOf = (o: GameObjectData): string => {
+    const parts: string[] = [];
+    let current: GameObjectData | undefined = o;
+    const seen = new Set<string>();
+    while (current && !seen.has(current.id)) {
+      seen.add(current.id);
+      parts.unshift(current.name);
+      current = current.parentId ? byId.get(current.parentId) : undefined;
+    }
+    return parts.join(" / ");
+  };
+  const fmt = (v: number): string =>
+    (Math.abs(v) < 0.00005 ? 0 : v).toFixed(4).replace(/\.?0+$/, "");
+  const lines = scene.objects.map((o) => {
+    const w = worldPosition(scene, o.id);
+    return `${pathOf(o)}\tmonde=(${fmt(w[0])}, ${fmt(w[1])}, ${fmt(w[2])})`
+      + `\tlocal=(${fmt(o.pos[0])}, ${fmt(o.pos[1])}, ${fmt(o.pos[2])})`
+      + `\trot=(${fmt(o.rot[0])}, ${fmt(o.rot[1])}, ${fmt(o.rot[2])})`
+      + `\tscale=(${fmt(o.scale[0])}, ${fmt(o.scale[1])}, ${fmt(o.scale[2])})`
+      + (o.active ? "" : "\t[inactif]");
+  });
+  return [
+    `Positions monde Unity calculées à l'import — scène « ${scene.name} », ${scene.objects.length} GameObjects`,
+    "Compare avec Unity (Inspector > Transform, position monde via le gizmo ou un script) :",
+    "un écart chiffré sur un objet nommé suffit à identifier le chemin d'import fautif.",
+    "",
+    ...lines,
+    "",
+  ].join("\n");
+}
+
 const decompose = (m: Mat4): { pos: Vec3; rot: Vec3; scale: Vec3 } => {
   const { pos, rotDeg, scale } = decomposeMat4Unity(m);
   return { pos, rot: rotDeg, scale };
