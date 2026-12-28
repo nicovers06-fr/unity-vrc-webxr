@@ -136,15 +136,15 @@ ${instance(9001, G.bench, 0,
     + mod(114, G.bench, "m_IsActive", 0))}`;
   const metaTable = `ModelImporter:
   internalIDToNameTable:
-  - first: {fileID: 111}
+  - first: {1: 111}
     second: Banc
-  - first: {fileID: 112}
+  - first: {4: 112}
     second: Banc
-  - first: {fileID: 113}
+  - first: {4: 113}
     second: Dossier
-  - first: {fileID: 114}
+  - first: {1: 114}
     second: Dossier
-  - first: {fileID: 4300000}
+  - first: {213: 4300000}
     second: Dossier
 `;
   const imported = await importProjectZip(await zipOf([
@@ -777,6 +777,244 @@ MeshRenderer:
   check("plan UI dimensionné par le rect dans l'aperçu",
     editor.includes("mesh.scale.set(rectSize[0], rectSize[1], 1)"));
 }
+
+// ---- ADR-0043 : chemins restants bancs/pancartes ----
+// (a) Banc FBX réel : table .meta {classe: fileID}, racine 100000/400000
+//     du même nom que le nœud enfant, instance seulement déplacée
+//     (m_LocalPosition seul sur la racine, pas de rotation sérialisée)
+//     + override d'enfant. Avant : table illisible, racine non
+//     identifiée, position perdue ou appliquée à l'enfant.
+{
+  const G = { bench: "44".repeat(16) };
+  const fbx = `FBXHeaderExtension:  {
+  FBXVersion: 7400
+}
+GlobalSettings:  {
+  Properties70:  {
+    P: "UnitScaleFactor", "double", "Number", "",100
+  }
+}
+Objects:  {
+  Geometry: 1001, "Geometry::Assise", "Mesh" {
+    Vertices: *9 {
+      a: 0,0,0, 1,0,0, 0,1,0
+    }
+    PolygonVertexIndex: *3 {
+      a: 0,1,-3
+    }
+  }
+  Model: 2001, "Model::Banc", "Null" {
+    Properties70:  {
+      P: "Lcl Translation", "Lcl Translation", "", "A",0,0,0
+    }
+  }
+  Model: 2002, "Model::Assise", "Mesh" {
+    Properties70:  {
+      P: "Lcl Translation", "Lcl Translation", "", "A",0,0.45,0
+    }
+  }
+}
+Connections:  {
+  C: "OO",1001,2002
+  C: "OO",2002,2001
+  C: "OO",2001,0
+}
+`;
+  const metaTable = `ModelImporter:
+  internalIDToNameTable:
+  - first: {1: 100000}
+    second: Banc
+  - first: {4: 400000}
+    second: Banc
+  - first: {1: 555001}
+    second: Assise
+  - first: {4: 555002}
+    second: Assise
+  - first: {213: 4300000}
+    second: Assise
+`;
+  const scene = `%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+${instance(9001, G.bench, 0,
+    mod(100000, G.bench, "m_Name", "Banc (1)")
+    + mod(400000, G.bench, "m_LocalPosition.x", 7)
+    + mod(400000, G.bench, "m_LocalPosition.y", 0)
+    + mod(400000, G.bench, "m_LocalPosition.z", -3)
+    + mod(555002, G.bench, "m_LocalPosition.y", 0.6))}`;
+  const imported = await importProjectZip(await zipOf([
+    { path: "Assets/Scenes/Test.unity", content: scene },
+    { path: "Assets/Models/Banc.fbx", content: fbx },
+    { path: "Assets/Models/Banc.fbx.meta", content: meta(G.bench, metaTable) },
+  ]));
+  const root = imported.scene.objects.find((o) => o.name === "Banc (1)");
+  const assise = imported.scene.objects.find((o) => o.name === "Assise");
+  check("ADR-0043 banc réel : racine 400000 à (7,0,-3), assise overridée monde (7,0.6,-3)",
+    root?.pos.join(",") === "7,0,-3" && Boolean(assise)
+    && near(worldPos(imported.scene.objects, assise as GameObjectData)[0], 7)
+    && near(worldPos(imported.scene.objects, assise as GameObjectData)[1], 0.6)
+    && near(worldPos(imported.scene.objects, assise as GameObjectData)[2], -3),
+    JSON.stringify({ root: root?.pos, assise: assise && worldPos(imported.scene.objects, assise) }));
+  check("ADR-0043 diagnostic : positions monde listées avec chemin Hierarchy",
+    imported.worldPositionsText.includes("Banc (1) / Banc / Assise\tmonde=(7, 0.6, -3)"),
+    imported.worldPositionsText);
+}
+
+// (b) Variante de prefab chaînée + imbriqué dans imbriqué : la scène
+//     override l'enfant via le guid de la variante et le fileID
+//     stripped de la variante ; le banc intérieur est à deux niveaux.
+{
+  const G = { base: "55".repeat(16), variant: "66".repeat(16), inner: "77".repeat(16) };
+  const go = (id: number, name: string) => `--- !u!1 &${id}
+GameObject:
+  m_Name: ${name}
+  m_TagString: Untagged
+  m_Layer: 0
+  m_IsActive: 1
+`;
+  const tr = (id: number, goId: number, pos: string, children: number[], father: number) => `--- !u!4 &${id}
+Transform:
+  m_GameObject: {fileID: ${goId}}
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: ${pos}}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_Children:${children.length ? "\n" + children.map((c) => `  - {fileID: ${c}}`).join("\n") : " []"}
+  m_Father: {fileID: ${father}}
+`;
+  const head = "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n";
+  // Prefab intérieur : racine + enfant "Planche" à y=0.5.
+  const inner = head + go(1000, "BancInt") + tr(1001, 1000, "0, y: 0, z: 0", [2001], 0)
+    + go(2000, "Planche") + tr(2001, 2000, "0, y: 0.5, z: 0", [], 1001);
+  // Prefab base : racine + instance du banc intérieur à x=2 (stripped).
+  const base = head + go(3000, "Terrasse") + tr(3001, 3000, "0, y: 0, z: 0", [], 0)
+    + `--- !u!1 &4000 stripped
+GameObject:
+  m_CorrespondingSourceObject: {fileID: 1000, guid: ${G.inner}, type: 3}
+  m_PrefabInstance: {fileID: 5000}
+  m_PrefabAsset: {fileID: 0}
+--- !u!4 &4001 stripped
+Transform:
+  m_CorrespondingSourceObject: {fileID: 1001, guid: ${G.inner}, type: 3}
+  m_PrefabInstance: {fileID: 5000}
+  m_PrefabAsset: {fileID: 0}
+` + instance(5000, G.inner, 3001, rootMods(1000, 1001, G.inner, "BancInt", [2, 0, 0]));
+  // Variante : instance de la base, banc intérieur déplacé à x=3 via
+  // stripped de la variante (guid variante, fileID stripped 4001 de base
+  // référencé comme corresponding dans la variante).
+  const variant = head
+    + `--- !u!1 &6000 stripped
+GameObject:
+  m_CorrespondingSourceObject: {fileID: 3000, guid: ${G.base}, type: 3}
+  m_PrefabInstance: {fileID: 7000}
+  m_PrefabAsset: {fileID: 0}
+--- !u!4 &6001 stripped
+Transform:
+  m_CorrespondingSourceObject: {fileID: 3001, guid: ${G.base}, type: 3}
+  m_PrefabInstance: {fileID: 7000}
+  m_PrefabAsset: {fileID: 0}
+--- !u!4 &6002 stripped
+Transform:
+  m_CorrespondingSourceObject: {fileID: 4001, guid: ${G.base}, type: 3}
+  m_PrefabInstance: {fileID: 7000}
+  m_PrefabAsset: {fileID: 0}
+` + instance(7000, G.base, 0,
+      rootMods(3000, 3001, G.base, "TerrasseVar", [0, 0, 0])
+      + mod(4001, G.base, "m_LocalPosition.x", 3));
+  // Scène : instance de la variante à (10,0,10), planche via guid
+  // variante + stripped 6002 (transform du banc intérieur).
+  const scene = head + instance(9000, G.variant, 0,
+    rootMods(3000, 3001, G.base, "TerrasseScene", [10, 0, 10])
+    + mod(6002, G.variant, "m_LocalPosition.z", 4));
+  const imported = await importProjectZip(await zipOf([
+    { path: "Assets/Scenes/Test.unity", content: scene },
+    { path: "Assets/Prefabs/BancInt.prefab", content: inner },
+    { path: "Assets/Prefabs/BancInt.prefab.meta", content: meta(G.inner) },
+    { path: "Assets/Prefabs/Terrasse.prefab", content: base },
+    { path: "Assets/Prefabs/Terrasse.prefab.meta", content: meta(G.base) },
+    { path: "Assets/Prefabs/TerrasseVar.prefab", content: variant },
+    { path: "Assets/Prefabs/TerrasseVar.prefab.meta", content: meta(G.variant) },
+  ]));
+  const planche = imported.scene.objects.find((o) => o.name === "Planche");
+  const w = planche ? worldPos(imported.scene.objects, planche) : [NaN, NaN, NaN];
+  check("ADR-0043 variante+imbriqué 2 niveaux : planche monde (13,0.5,14)",
+    near(w[0] ?? NaN, 13) && near(w[1] ?? NaN, 0.5) && near(w[2] ?? NaN, 14),
+    JSON.stringify({ w, warnings: imported.warnings }));
+}
+
+// (c) Pancarte Canvas en prefab : instance déplacée par
+//     m_LocalPosition seul (pas de m_AnchoredPosition sérialisé),
+//     rotation Y 180, échelle 0.01 — le recalcul d'ancres ne doit
+//     pas la renvoyer à sa place de prefab.
+{
+  const G = { sign: "88".repeat(16) };
+  const head = "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n";
+  const sign = head + `--- !u!1 &1000
+GameObject:
+  m_Name: Pancarte
+  m_TagString: Untagged
+  m_Layer: 5
+  m_IsActive: 1
+--- !u!224 &1001
+RectTransform:
+  m_GameObject: {fileID: 1000}
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 0, y: 1.6, z: 0}
+  m_LocalScale: {x: 0.01, y: 0.01, z: 0.01}
+  m_Children:
+  - {fileID: 2001}
+  m_Father: {fileID: 0}
+  m_AnchorMin: {x: 0.5, y: 0.5}
+  m_AnchorMax: {x: 0.5, y: 0.5}
+  m_AnchoredPosition: {x: 0, y: 1.6}
+  m_SizeDelta: {x: 200, y: 100}
+  m_Pivot: {x: 0.5, y: 0.5}
+--- !u!223 &1002
+Canvas:
+  m_GameObject: {fileID: 1000}
+  m_Enabled: 1
+  m_RenderMode: 2
+--- !u!1 &2000
+GameObject:
+  m_Name: Texte
+  m_TagString: Untagged
+  m_Layer: 5
+  m_IsActive: 1
+--- !u!224 &2001
+RectTransform:
+  m_GameObject: {fileID: 2000}
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 0, y: 0, z: 0}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_Children: []
+  m_Father: {fileID: 1001}
+  m_AnchorMin: {x: 0, y: 0}
+  m_AnchorMax: {x: 1, y: 1}
+  m_AnchoredPosition: {x: 0, y: 0}
+  m_SizeDelta: {x: 0, y: 0}
+  m_Pivot: {x: 0.5, y: 0.5}
+`;
+  const scene = head + instance(9000, G.sign, 0,
+    mod(1000, G.sign, "m_Name", "Pancarte placée")
+    + mod(1001, G.sign, "m_LocalPosition.x", 5)
+    + mod(1001, G.sign, "m_LocalPosition.y", 2)
+    + mod(1001, G.sign, "m_LocalPosition.z", -6)
+    + mod(1001, G.sign, "m_LocalRotation.y", 1)
+    + mod(1001, G.sign, "m_LocalRotation.w", 0));
+  const imported = await importProjectZip(await zipOf([
+    { path: "Assets/Scenes/Test.unity", content: scene },
+    { path: "Assets/Prefabs/Pancarte.prefab", content: sign },
+    { path: "Assets/Prefabs/Pancarte.prefab.meta", content: meta(G.sign) },
+  ]));
+  const root = imported.scene.objects.find((o) => o.name === "Pancarte placée");
+  const texte = imported.scene.objects.find((o) => o.name === "Texte");
+  const w = texte ? worldPos(imported.scene.objects, texte) : [NaN, NaN, NaN];
+  check("ADR-0043 pancarte : racine (5,2,-6) rotY180 scale0.01, texte monde (5,2,-6)",
+    root?.pos.join(",") === "5,2,-6"
+    && near(Math.abs(root?.rot[1] ?? 0), 180, 1e-3)
+    && near(root?.scale[0] ?? 0, 0.01)
+    && near(w[0] ?? NaN, 5) && near(w[1] ?? NaN, 2) && near(w[2] ?? NaN, -6),
+    JSON.stringify({ root: root && { pos: root.pos, rot: root.rot, scale: root.scale }, w }));
+}
+
 
 if (failed) {
   console.error("test-import-placement : ÉCHECS");

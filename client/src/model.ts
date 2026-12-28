@@ -2510,8 +2510,24 @@ export function prefabRootModificationTargets(
       || ["x", "y", "z"].every((a) => paths.has(`m_LocalEulerAnglesHint.${a}`));
     if (hasPos && hasRot) { transformKey = key; break; }
   }
-  if (!transformKey && transformGroups.size === 1) {
-    transformKey = [...transformGroups.keys()][0] ?? null;
+  if (!transformKey) {
+    // Unity ne sérialise que les composantes DIFFÉRENTES de la source :
+    // un banc seulement déplacé (rotation/échelle inchangées) n'a que
+    // m_LocalPosition.* sur sa racine, et un enfant overridé forme un
+    // second groupe — exiger le groupe complet perdait la position de
+    // la racine (ADR-0043). Le transform racine d'une instance est
+    // toujours overridé et écrit en premier : premier groupe portant
+    // une position (locale ou ancrée).
+    for (const [key, paths] of transformGroups) {
+      if ([...paths].some((path) => path.startsWith("m_LocalPosition.")
+        || path.startsWith("m_AnchoredPosition."))) {
+        transformKey = key;
+        break;
+      }
+    }
+    if (!transformKey && transformGroups.size === 1) {
+      transformKey = [...transformGroups.keys()][0] ?? null;
+    }
   }
   // GameObject racine : premier groupe portant m_Name dans l'ordre du
   // fichier (Unity écrit le nom d'instance de la racine ; un enfant
@@ -3388,6 +3404,14 @@ export function parseUnityYamlDetailed(
         path.endsWith(".x") ? 0 : path.endsWith(".y") ? 1 : path.endsWith(".z") ? 2 : -1;
       if (mod.propertyPath.startsWith("m_LocalPosition.")) {
         const a = axis(mod.propertyPath); if (a >= 0) pos[a] = value;
+      } else if (mod.propertyPath.startsWith("m_AnchoredPosition.")) {
+        // Pancarte Canvas dont la source est absente : la position
+        // d'instance peut n'être sérialisée qu'en anchoredPosition.
+        const a = axis(mod.propertyPath);
+        if (a >= 0 && a < 2 && !modifications.some((m) => isRootMod(m)
+          && m.propertyPath === `m_LocalPosition.${a === 0 ? "x" : "y"}`)) {
+          pos[a] = value;
+        }
       } else if (mod.propertyPath.startsWith("m_LocalScale.")) {
         const a = axis(mod.propertyPath); if (a >= 0) scale[a] = value;
       } else if (mod.propertyPath.startsWith("m_LocalRotation.")) {

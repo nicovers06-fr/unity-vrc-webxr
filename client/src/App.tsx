@@ -37,6 +37,7 @@ import { RoomNetwork, type DataMessage, type PeerInfo } from "./network";
 import { applyProjectOps, diffProject } from "./projectSync";
 import {
   createGroup, hierarchyDropTarget, moveInHierarchy, siblingIndex, siblingsOf,
+  worldPosition,
   type HierarchyDrop,
 } from "./hierarchy";
 import { registerWebMcpTools, toolOk, wrapTool, type WebMcpStatus, type WebMcpTool } from "./webmcp";
@@ -3784,10 +3785,15 @@ export function App() {
       },
       {
         name: "get_object",
-        description: "Détail complet d'un GameObject (comme l'Inspector) : Transform, matériau, collider, rigidbody, lumière/caméra et tous les composants VRChat avec leurs réglages.",
+        description: "Détail complet d'un GameObject (comme l'Inspector) : Transform local, position monde Unity calculée (worldPos, diagnostic d'import ADR-0043 : comparer avec Unity pour chiffrer un écart de placement), matériau, collider, rigidbody, lumière/caméra et tous les composants VRChat avec leurs réglages.",
         inputSchema: schema({ object: objProp }),
         annotations: { readOnly: true },
-        execute: (args) => toolOk({ object: resolveObject(args) }),
+        execute: (args) => {
+          const object = resolveObject(args);
+          return toolOk({
+            object, worldPos: worldPosition(A().scene, object.id),
+          });
+        },
       },
       {
         name: "validate_vrchat",
@@ -7893,6 +7899,16 @@ export function App() {
               <p className="mt-3 text-red-300 bg-red-950/50 border border-red-900 rounded px-3 py-2" role="alert">{importProjectError}</p>
             )}
             <div className="flex flex-wrap justify-end gap-2 mt-5">
+              <button
+                type="button" className="btn" disabled={importingProject}
+                title="Positions monde Unity calculées de chaque objet importé, à comparer avec Unity pour chiffrer un écart de placement (bancs, pancartes…)"
+                onClick={() => downloadBlob(
+                  new Blob([pendingImport.result.worldPositionsText], { type: "text/plain;charset=utf-8" }),
+                  "positions-monde-import.txt",
+                )}
+              >
+                Positions monde (diagnostic)
+              </button>
               <button type="button" className="btn" disabled={importingProject} onClick={() => setPendingImport(null)}>Annuler</button>
               <button type="submit" className="btn btn-accent" disabled={importingProject}>
                 {importingProject ? "Ouverture…" : "Ouvrir le projet"}

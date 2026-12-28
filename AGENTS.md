@@ -289,6 +289,22 @@ ci-dessus font foi.
     minimale), géométrie vide et formats non décodés (.blend/.dae)
     nommés dans le rapport `[Meshes]`.
 
+25. **Table .meta réelle + diagnostic monde** (ADR-0043) :
+    `internalIDToNameTable` d'un `.meta` ModelImporter Unity 2022 =
+    `{classe: fileID}` (1/4/23/33/213), jamais `{fileID: …}` (format
+    inventé par un test, table illisible sur vrai projet) ; racine
+    modèle 100000/400000 = racine synthétique, jamais l'enfant
+    homonyme ; nom de nœud répété = non mappé, override signalé.
+    Groupe racine d'instance : Unity ne sérialise que les
+    composantes différentes (banc seulement déplacé = position
+    seule) — premier groupe portant une position si pas de groupe
+    complet. Pancarte RectTransform : `m_LocalPosition` seul
+    synchronise `anchoredPosition` (sinon le layout renvoie la
+    pancarte au prefab). Diagnostic : bouton « Positions monde »
+    du rapport d'import (chemin Hierarchy + monde Unity calculé,
+    fichier téléchargeable) + `get_object.worldPos` WebMCP
+    (compteur 71 inchangé).
+
 ## Workflow de changement
 
 1. Lis la spec du domaine (`docs/specs/`) et les ADR liés avant de coder ;

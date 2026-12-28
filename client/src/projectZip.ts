@@ -57,6 +57,7 @@ import {
   type ImportedModel,
 } from "./importedAssets";
 import { eulerDegFromQuatUnity, quatFromEulerDegUnity } from "./unityTransform";
+import { formatWorldPositionsDiagnostic } from "./hierarchy";
 import {
   meshRecord, type StoredImportedAsset,
 } from "./importedAssetStore";
@@ -120,6 +121,10 @@ export interface ImportedProject {
   assets: StoredImportedAsset[];
   warnings: string[];
   summary: string;
+  /** Diagnostic ADR-0043 : positions monde Unity calculées, une ligne
+   * par objet (chemin Hierarchy), téléchargeable depuis le rapport
+   * d'import pour comparer avec Unity et chiffrer les écarts. */
+  worldPositionsText: string;
 }
 
 interface ZipEntry {
@@ -1450,21 +1455,44 @@ async function importProjectZipInner(
   // nœud FBX/OBJ/glTF visé — racine, dossier de banc, arche — et le
   // fileID d'un MeshFilter à sa géométrie exacte. Sans elle, tout
   // override d'enfant de modèle retombait sur la racine synthétique.
-  const modelFileIdNamesByGuid = new Map<string, Map<number, string>>();
-  const parseModelFileIdNames = (metaText: string): Map<number, string> => {
-    const names = new Map<number, string>();
+  // Format RÉEL d'un .meta ModelImporter Unity 2022 (ADR-0043) :
+  //   internalIDToNameTable:
+  //   - first: {1: 100000}      <- {classeUnity: fileID}, pas {fileID: …}
+  //     second: Banc
+  //   - first: {213: 4300000}   <- Mesh
+  //     second: Dossier
+  // L'ancien parseur cherchait {fileID: …} (format inventé par le
+  // test ADR-0042) : la table ne se lisait JAMAIS sur un vrai projet,
+  // donc aucun override d'enfant de modèle (banc, arche) n'était
+  // appliqué au bon nœud. La classe est conservée : elle distingue
+  // GameObject (1) / Transform (4) / MeshFilter (33) / MeshRenderer
+  // (23) / Mesh (213) portant le même nom.
+  const modelFileIdNamesByGuid = new Map<
+    string, Map<number, { cls: number; name: string }>
+  >();
+  const parseModelFileIdNames = (
+    metaText: string,
+  ): Map<number, { cls: number; name: string }> => {
+    const names = new Map<number, { cls: number; name: string }>();
+    for (const m of metaText.matchAll(
+      /- first: \{(\d+): (-?\d+)\}\s*\n\s*second: (.+)/g,
+    )) {
+      const name = (m[3] ?? "").trim().replace(/^"|"$/g, "");
+      if (name) names.set(Number(m[2] ?? 0), { cls: Number(m[1] ?? 0), name });
+    }
+    // Ancien format toléré (fileID seul, classe inconnue = 0).
     for (const m of metaText.matchAll(
       /- first: \{fileID: (-?\d+)\}\s*\n\s*second: (.+)/g,
     )) {
       const name = (m[2] ?? "").trim().replace(/^"|"$/g, "");
-      if (name) names.set(Number(m[1] ?? 0), name);
+      const fileId = Number(m[1] ?? 0);
+      if (name && !names.has(fileId)) names.set(fileId, { cls: 0, name });
     }
     const recycle = /fileIDToRecycleName:\s*\n((?:\s+-?\d+: .+\n?)+)/.exec(metaText)?.[1] ?? "";
     for (const m of recycle.matchAll(/^\s+(-?\d+): (.+)$/gm)) {
       const name = (m[2] ?? "").trim().replace(/^"|"$/g, "");
-      if (name && !names.has(Number(m[1] ?? 0))) {
-        names.set(Number(m[1] ?? 0), name);
-      }
+      const fileId = Number(m[1] ?? 0);
+      if (name && !names.has(fileId)) names.set(fileId, { cls: 0, name });
     }
     return names;
   };
@@ -1782,7 +1810,7 @@ async function importProjectZipInner(
     // l'objet dans la scène (renommé « Banc (1) ») ne désigne pas le
     // mesh ; sans table, repli historique par nom puis par taille.
     const geometryNameByFileId = modelFileIdNamesByGuid.get(ref.guid)
-      ?.get(ref.fileId);
+      ?.get(ref.fileId)?.name;
     const exactIndex = geometryNameByFileId
       ? model.geometries.findIndex((g) => g.name === geometryNameByFileId)
       : -1;
@@ -2010,7 +2038,22 @@ async function importProjectZipInner(
         target.layer = ["Default", "TransparentFX", "Ignore Raycast", "Water", "UI", "Player", "PlayerLocal", "Environment", "Pickup", "PickupNoEnvironment", "MirrorReflection", "Walkthrough", "Reserved1", "Reserved2"][value] ?? target.layer;
         apply();
       } else if (mod.propertyPath.startsWith("m_LocalPosition.") && axis >= 0 && Number.isFinite(value)) {
-        target.pos[axis as 0 | 1 | 2] = value; apply();
+        target.pos[axis as 0 | 1 | 2] = value;
+        // RectTransform (pancarte Canvas) : Unity sérialise parfois
+        // seulement m_LocalPosition sur la racine d'instance ; sans
+        // synchroniser anchoredPosition, layoutRectTransforms
+        // écrasait pos.x/y avec l'ancienne ancre du prefab et la
+        // pancarte repartait à sa place de prefab (ADR-0043). Si un
+        // m_AnchoredPosition du même axe existe dans l'instance, il
+        // fait foi (parent RectTransform : local ≠ anchored).
+        if (target.rect && axis < 2
+          && !instance.modifications.some((m) =>
+            m.targetGuid === mod.targetGuid
+            && m.targetFileId === mod.targetFileId
+            && m.propertyPath === `m_AnchoredPosition.${axis === 0 ? "x" : "y"}`)) {
+          target.rect.anchoredPosition[axis as 0 | 1] = value;
+        }
+        apply();
       } else if (/^m_(AnchoredPosition|SizeDelta|AnchorMin|AnchorMax|Pivot)\.[xy]$/.test(mod.propertyPath)
         && axis >= 0 && axis < 2 && Number.isFinite(value)) {
         // RectTransform (ADR-0042) : le mod porte sur le rect, la
@@ -2764,11 +2807,24 @@ async function importProjectZipInner(
         const guidFileIdToObjectId = new Map<string, string>();
         const fileIdNames = modelFileIdNamesByGuid.get(guid);
         if (fileIdNames) {
-          for (const [fileId, name] of fileIdNames) {
-            const nodeObject = objects.slice(1).find((o) => o.name === name)
-              ?? objects.slice(1).find(
-                (o) => o.meshAsset?.name === name,
-              );
+          for (const [fileId, { cls, name }] of fileIdNames) {
+            // Racine du modèle importé : fileID conventionnels Unity
+            // 100000 (GameObject) / 400000 (Transform) — ils visent la
+            // racine synthétique, jamais un nœud enfant du même nom
+            // (FBX « Banc » contenant un nœud « Banc » : la position
+            // d'instance partait sur l'enfant, banc décalé, ADR-0043).
+            if (fileId === 100000 || fileId === 400000) {
+              fileIdToObjectId.set(fileId, root.id);
+              guidFileIdToObjectId.set(`${guid}:${fileId}`, root.id);
+              continue;
+            }
+            const candidates = objects.slice(1).filter((o) => cls === 213
+              ? o.meshAsset?.name === name
+              : o.name === name || o.meshAsset?.name === name);
+            // Nom porté par plusieurs nœuds (pièces « Cube » répétées
+            // d'un banc) : cible indécidable, non mappée — l'override
+            // sera signalé plutôt qu'appliqué au mauvais nœud.
+            const nodeObject = candidates.length === 1 ? candidates[0] : undefined;
             if (nodeObject) {
               fileIdToObjectId.set(fileId, nodeObject.id);
               guidFileIdToObjectId.set(`${guid}:${fileId}`, nodeObject.id);
@@ -3057,5 +3113,6 @@ async function importProjectZipInner(
     assets: [...importedAssets.values()],
     warnings: [...new Set(warnings)],
     summary,
+    worldPositionsText: formatWorldPositionsDiagnostic(scene),
   };
 }
