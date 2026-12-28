@@ -3,10 +3,18 @@
 // Convention de la scène de l'éditeur : pos/rot/scale sont les valeurs
 // Unity telles quelles (m_LocalPosition, euler degrés de l'Inspector,
 // m_LocalScale), en repère gaucher Y haut / Z avant. L'aperçu Three.js
-// dessine ces mêmes coordonnées numériques (le monde affiché est le
-// miroir du monde Unity, mais toutes les positions relatives — parents,
-// enfants, géométries importées converties dans ce repère — sont
-// exactes). Ce qui doit donc être exact, c'est l'algèbre :
+// est droitier : dessiner les mêmes coordonnées numériques y montre le
+// monde EN MIROIR (retour Nicolas, vallée alpine : « la map est
+// complètement inversée »). La conversion d'affichage ci-dessous
+// (ADR-0041) nie donc Z — et lui seul — à la frontière du rendu :
+// position (x, y, -z), euler YXZ (-x, -y, z), échelle inchangée,
+// géométrie z nié + sens des triangles inversé. X reste à droite,
+// Y en haut, l'avant Unity (+Z) devient l'avant Three.js (-Z) : un
+// texte/logo se lit à l'endroit et un objet en +X/+Z reste du même
+// côté relatif. Le modèle, l'export, le reparentage et WebMCP restent
+// en coordonnées Unity ; seul Editor3D convertit, dans les deux sens
+// (gizmo/saisie VR relus en Unity). L'algèbre Unity doit aussi être
+// exacte :
 //
 // - Euler Unity : Quaternion.Euler(x, y, z) applique Z, puis X, puis Y,
 //   soit q = qy · qx · qz (ordre Three.js "YXZ"). L'ancienne conversion
@@ -242,4 +250,89 @@ export function transformPoint(m: Mat4, p: Vec3Tuple): Vec3Tuple {
     (m[4] ?? 0) * p[0] + (m[5] ?? 0) * p[1] + (m[6] ?? 0) * p[2] + (m[7] ?? 0),
     (m[8] ?? 0) * p[0] + (m[9] ?? 0) * p[1] + (m[10] ?? 0) * p[2] + (m[11] ?? 0),
   ];
+}
+
+// ---------------------------------------------------------------------
+// Conversion Unity (gaucher) <-> Three.js (droitier), ADR-0041.
+//
+// Miroir M = diag(1, 1, -1). Un transform local Unity T devient, dans
+// le repère Three.js, M·T·M⁻¹ (conjugaison) : la composition des
+// parents/enfants reste exacte puisque M·(T1·T2)·M⁻¹ =
+// (M·T1·M⁻¹)·(M·T2·M⁻¹). D'où, pour T = translation·rotation·échelle :
+//   position (x, y, z) -> (x, y, -z)
+//   euler YXZ (x, y, z) -> (-x, -y, z)   [M·Ry·Rx·Rz·M = Ry(-y)·Rx(-x)·Rz(z)]
+//   quaternion (x, y, z, w) -> (-x, -y, z, w)
+//   échelle inchangée (y compris négative : M commute avec diag)
+//   point/vecteur (x, y, z) -> (x, y, -z)
+// Chaque conversion est sa propre inverse (involution) : les fonctions
+// three*ToUnity* appliquent la même formule, nommées pour le sens lu.
+// Nier un second axe, ou nier Z deux fois (import + rendu), réintroduit
+// le miroir : les géométries importées sont stockées en repère Unity
+// (importedAssets.ts) et converties une seule fois ici, au rendu.
+
+/** Position Unity -> position Three.js (Z nié). */
+export const unityPosToThree = (p: Vec3Tuple): Vec3Tuple => [p[0], p[1], -p[2]];
+/** Position Three.js -> position Unity (Z nié, involution). */
+export const threePosToUnity = (p: Vec3Tuple): Vec3Tuple => [p[0], p[1], -p[2]];
+
+/** Direction Unity -> direction Three.js (Z nié, sans translation). */
+export const unityDirToThree = unityPosToThree;
+/** Direction Three.js -> direction Unity (Z nié, involution). */
+export const threeDirToUnity = threePosToUnity;
+
+/**
+ * Euler degrés Unity (ordre YXZ) -> euler degrés Three.js (ordre YXZ) :
+ * (-x, -y, z). Ex. Unity Y +90° (avant +Z vers droite +X) devient
+ * Three.js Y -90° (avant -Z vers droite +X) : même geste visuel.
+ */
+export const unityEulerDegToThree = (rot: Vec3Tuple): Vec3Tuple =>
+  [-rot[0], -rot[1], rot[2]];
+/** Euler degrés Three.js (YXZ) -> euler degrés Unity (YXZ), involution. */
+export const threeEulerDegToUnity = (rot: Vec3Tuple): Vec3Tuple =>
+  [-rot[0], -rot[1], rot[2]];
+
+/** Quaternion Unity -> quaternion Three.js : (-x, -y, z, w). */
+export const unityQuatToThree = (q: QuatTuple): QuatTuple =>
+  [-q[0], -q[1], q[2], q[3]];
+/** Quaternion Three.js -> quaternion Unity, involution. */
+export const threeQuatToUnity = (q: QuatTuple): QuatTuple =>
+  [-q[0], -q[1], q[2], q[3]];
+
+/**
+ * Cap (yaw, radians) : Unity mesure depuis +Z vers +X, Three.js
+ * depuis -Z vers -X pour un yaw positif — le même cap visuel vaut
+ * donc -yaw dans l'autre repère. Spawn Unity yaw 0 (face +Z) =
+ * caméra Three.js yaw 0 (face -Z).
+ */
+export const unityYawRadToThree = (yaw: number): number => -yaw;
+export const threeYawRadToUnity = (yaw: number): number => -yaw;
+
+/**
+ * Géométrie stockée en repère Unity -> géométrie Three.js : Z nié sur
+ * positions et normales, sens de chaque triangle inversé (le miroir
+ * renverse l'enroulement ; sans inversion, les faces avant deviennent
+ * des faces arrière et l'éclairage/les ombres partent à l'envers).
+ * UV inchangées (le texte reste lisible), groupes de sous-meshes
+ * inchangés (l'échange reste dans chaque triangle). Retourne des
+ * copies : les tableaux stockés (IndexedDB) ne sont jamais mutés.
+ */
+export function unityGeometryToThree(
+  positions: Float32Array,
+  normals: Float32Array | null,
+  index: Uint32Array,
+): { positions: Float32Array; normals: Float32Array | null; index: Uint32Array } {
+  const pos = new Float32Array(positions);
+  for (let i = 2; i < pos.length; i += 3) pos[i] = -(pos[i] ?? 0);
+  let nor: Float32Array | null = null;
+  if (normals) {
+    nor = new Float32Array(normals);
+    for (let i = 2; i < nor.length; i += 3) nor[i] = -(nor[i] ?? 0);
+  }
+  const idx = new Uint32Array(index);
+  for (let i = 0; i + 2 < idx.length; i += 3) {
+    const b = idx[i + 1] ?? 0;
+    idx[i + 1] = idx[i + 2] ?? 0;
+    idx[i + 2] = b;
+  }
+  return { positions: pos, normals: nor, index: idx };
 }

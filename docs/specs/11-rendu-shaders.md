@@ -102,3 +102,23 @@ Doc utilisateur : `docs/utilisateur/shaders.md` (`/docs/shaders`).
   couches de terrain + alphamap.
 - Tests : `bun client/test-unity-transform.ts`,
   `bun client/test-imported-assets.ts`, `bun client/test-project-zip.ts`.
+
+## Conversion Unity → Three.js anti-miroir (ADR-0041)
+
+- Le modèle/export/WebMCP sont en coordonnées Unity (gaucher, +Z
+  avant) ; le rendu Three.js (droitier, -Z avant) convertit à la
+  frontière (`unityTransform.ts`) : position (x,y,-z), euler YXZ
+  (-x,-y,z), quaternion (-x,-y,z,w), échelle inchangée, cap -yaw.
+  Géométrie importée (stockée Unity) convertie une fois au rendu :
+  Z nié positions/normales, enroulement inversé, UV inchangées.
+  Gizmo/saisie VR/présence/scripts Play reconvertis en Unity à la
+  sortie. Boussole : axes Unity dans le monde Three.js (+Z Unity =
+  -Z Three.js), face côté -Z Unity, dessus nord (+Z Unity) en haut.
+- Modèles manquants : LODGroup (classe 205) aperçu sur le niveau le
+  plus fin, niveaux supérieurs masqués aperçu seulement ;
+  SkinnedMeshRenderer en pose de repos dite comme telle ;
+  placeholder orange toujours visible/sélectionnable (depthTest
+  false, même inactif/renderer désactivé), géométrie vide et formats
+  non décodés (.blend/.dae…) nommés dans le rapport `[Meshes]`.
+- Tests : `bun client/test-unity-transform.ts`,
+  `bun client/test-unity-to-three.ts`, `bun client/test-scene-compass.ts`.

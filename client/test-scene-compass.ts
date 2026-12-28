@@ -43,47 +43,57 @@ for (const view of SCENE_AXIS_VIEWS) {
     near(Math.hypot(...spec.offset), 1) && near(Math.hypot(...spec.up), 1)
     && near(dot(spec.offset, spec.up), 0));
 }
-check("face = caméra -Z, dos = +Z, dessus = +Y",
-  SCENE_VIEW_SPECS.front.offset[2] === -1
-  && SCENE_VIEW_SPECS.back.offset[2] === 1
+// Offsets en monde Three.js : face = caméra côté -Z Unity = +Z
+// Three.js (ADR-0041), dos = côté +Z Unity = -Z Three.js.
+check("face = caméra -Z Unity (+Z Three), dos = +Z Unity (-Z Three), dessus = +Y",
+  SCENE_VIEW_SPECS.front.offset[2] === 1
+  && SCENE_VIEW_SPECS.back.offset[2] === -1
   && SCENE_VIEW_SPECS.top.offset[1] === 1
-  && SCENE_VIEW_SPECS.bottom.offset[1] === -1);
+  && SCENE_VIEW_SPECS.bottom.offset[1] === -1
+  && SCENE_VIEW_SPECS.top.up[2] === -1
+  && SCENE_VIEW_SPECS.bottom.up[2] === 1);
+check("axe +Z Unity dessiné vers -Z Three.js (anti-miroir)",
+  COMPASS_AXES.find((a) => a.id === "+z")?.direction[2] === -1
+  && COMPASS_AXES.find((a) => a.id === "-z")?.direction[2] === 1);
 
 // ---- Détection de vue alignée ----
 check("offset +Y détecté dessus", alignedSceneView([0, 12, 0]) === "top");
-check("offset -Z détecté face", alignedSceneView([0, 0, -3]) === "front");
-check("offset diagonal = aucune vue alignée", alignedSceneView([6, 5, -8]) === null);
+check("offset +Z Three détecté face (-Z Unity)", alignedSceneView([0, 0, 3]) === "front");
+check("offset diagonal = aucune vue alignée", alignedSceneView([6, 5, 8]) === null);
 check("offset nul = aucune vue", alignedSceneView([0, 0, 0]) === null);
 check("tolérance 2° : quasi-dessus accepté, 10° refusé",
   alignedSceneView([0, Math.cos(0.02), Math.sin(0.02)]) === "top"
   && alignedSceneView([0, Math.cos(0.18), Math.sin(0.18)]) === null);
 
 // ---- Projection écran ----
-// Vue de face (caméra en -Z regardant +Z, repère main droite) :
-// droite écran = -X, haut = +Y, arrière (vers spectateur) = -Z.
-const front = projectCompassAxes([-1, 0, 0], [0, 1, 0], [0, 0, -1]);
+// Vue de face Unity (caméra côté -Z Unity = +Z Three.js, regard vers
+// l'avant Unity) : droite écran = +X, haut = +Y, arrière (vers
+// spectateur) = +Z Three.js = -Z Unity.
+const front = projectCompassAxes([1, 0, 0], [0, 1, 0], [0, 0, 1]);
 const byId = (axes: typeof front, id: string) => axes.find((a) => a.id === id);
-check("face : +X vers la gauche écran", near(byId(front, "+x")?.x ?? 0, -1));
+check("face : +X vers la droite écran (comme Unity, pas en miroir)", near(byId(front, "+x")?.x ?? 0, 1));
 check("face : +Y vers le haut écran (y SVG négatif)", near(byId(front, "+y")?.y ?? 0, -1));
 check("face : -Z vers le spectateur (profondeur +1), +Z derrière",
   near(byId(front, "-z")?.depth ?? 0, 1) && near(byId(front, "+z")?.depth ?? 0, -1));
 check("tri de rendu : plus lointain d'abord",
   front.every((a, i) => i === 0 || (front[i - 1]?.depth ?? 0) <= a.depth));
 
-// Vue de dessus alignée (caméra +Y, haut d'écran +Z) : droite écran
-// = -X, haut écran = +Z, +Y vers le spectateur (centre de la boussole).
-const top = projectCompassAxes([-1, 0, 0], [0, 0, 1], [0, 1, 0]);
+// Vue de dessus alignée (caméra +Y, haut d'écran +Z Unity = -Z
+// Three.js) : droite écran = +X, haut écran = +Z Unity, +Y vers le
+// spectateur (centre de la boussole) — nord en haut, est à droite.
+const top = projectCompassAxes([1, 0, 0], [0, 0, -1], [0, 1, 0]);
 check("dessus : +Y au centre vers le spectateur",
   near(byId(top, "+y")?.x ?? 9, 0) && near(byId(top, "+y")?.y ?? 9, 0)
   && near(byId(top, "+y")?.depth ?? 0, 1));
-check("dessus : +Z en haut écran, +X à gauche",
-  near(byId(top, "+z")?.y ?? 0, -1) && near(byId(top, "+x")?.x ?? 0, -1));
+check("dessus : +Z Unity en haut écran, +X à droite",
+  near(byId(top, "+z")?.y ?? 0, -1) && near(byId(top, "+x")?.x ?? 0, 1));
 
-// Caméra par défaut (6,5,-8) vers l'origine (octant +X/-Z) : Y en
-// haut, X en bas à gauche, -Z en bas à droite, +Z derrière en haut à
-// gauche atténué — la boussole reflète l'orientation réelle, comme
-// celle d'Unity sur la capture de référence.
-const offset: Vec3Tuple = [6, 4.4, -8];
+// Caméra par défaut Three.js (6,5,8) vers l'origine = caméra Unity
+// (6,5,-8), derrière le spawn, regard vers l'avant Unity : Y en haut,
+// +X en bas à droite, +Z Unity derrière en haut à droite atténué,
+// -Z Unity en bas à gauche proche — la boussole reflète l'orientation
+// réelle, comme celle d'Unity.
+const offset: Vec3Tuple = [6, 4.4, 8];
 const len = Math.hypot(...offset);
 const backward: Vec3Tuple = [offset[0] / len, offset[1] / len, offset[2] / len];
 const rightRaw: Vec3Tuple = [backward[2], 0, -backward[0]];
@@ -95,10 +105,10 @@ const up: Vec3Tuple = [
   backward[0] * right[1] - backward[1] * right[0],
 ];
 const def = projectCompassAxes(right, up, backward);
-check("vue par défaut : +Y en haut, +X bas-gauche, -Z bas-droite, +Z derrière",
+check("vue par défaut : +Y en haut, +X bas-droite, -Z Unity bas-gauche, +Z Unity derrière",
   (byId(def, "+y")?.y ?? 0) < -0.5
-  && (byId(def, "+x")?.y ?? 0) > 0 && (byId(def, "+x")?.x ?? 0) < 0
-  && (byId(def, "-z")?.y ?? 0) > 0 && (byId(def, "-z")?.x ?? 0) > 0
+  && (byId(def, "+x")?.y ?? 0) > 0 && (byId(def, "+x")?.x ?? 0) > 0
+  && (byId(def, "-z")?.y ?? 0) > 0 && (byId(def, "-z")?.x ?? 0) < 0
   && (byId(def, "+z")?.depth ?? 0) < 0,
   JSON.stringify(def.map((a) => [a.id, +a.x.toFixed(2), +a.y.toFixed(2)])));
 

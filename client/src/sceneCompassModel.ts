@@ -4,16 +4,19 @@
 // le composant d'overlay SceneCompass.tsx (rendu SVG + gestes) et
 // l'outil WebMCP set_editor_view (parité UI, compteur inchangé).
 //
-// Repère : celui de l'éditeur (Three.js, main droite) — la caméra par
-// défaut est en -Z et regarde vers +Z, comme le spawn face au miroir.
-// Les vues alignées portent donc les noms Unity rapportés à ce repère :
-// face = caméra en -Z, dos = caméra en +Z, droite = +X, gauche = -X,
-// dessus = +Y, dessous = -Y. Cliquer un cône d'axe (+X rouge, +Y vert,
-// +Z bleu, comme Unity) place la caméra du côté de cet axe, en gardant
-// le point focal et la distance ; les extrémités négatives (petits
-// cercles) donnent les vues opposées. Le centre bascule
-// perspective/orthographique, comme le cube central d'Unity, et
-// glisser la boussole orbite la caméra.
+// Repère : les axes sont ceux d'Unity (gaucher, +Z avant), exprimés
+// dans le monde Three.js (droitier) où l'aperçu les dessine après
+// conversion anti-miroir (ADR-0041 : Z nié, unityTransform.ts).
+// L'axe +Z Unity pointe donc vers -Z Three.js, +X et +Y sont
+// inchangés. Les vues alignées portent les noms Unity : face = caméra
+// du côté -Z Unity (offset Three.js +Z, regard vers l'avant Unity),
+// dos = caméra du côté +Z Unity (offset -Z), droite = +X, gauche =
+// -X, dessus = +Y, dessous = -Y. Cliquer un cône d'axe (+X rouge,
+// +Y vert, +Z bleu, comme Unity) place la caméra du côté de cet axe
+// Unity, en gardant le point focal et la distance ; les extrémités
+// négatives (petits cercles) donnent les vues opposées. Le centre
+// bascule perspective/orthographique, comme le cube central d'Unity,
+// et glisser la boussole orbite la caméra.
 
 export type Vec3Tuple = [number, number, number];
 
@@ -27,7 +30,7 @@ export const SCENE_AXIS_VIEWS: readonly SceneAxisView[] = [
 
 export interface SceneViewSpec {
   view: SceneAxisView;
-  /** Direction caméra - point focal (unitaire) pour la vue alignée. */
+  /** Direction caméra - point focal (unitaire, monde Three.js) pour la vue alignée. */
   offset: Vec3Tuple;
   /** Haut d'écran de la vue alignée (unitaire, perpendiculaire à offset). */
   up: Vec3Tuple;
@@ -35,19 +38,18 @@ export interface SceneViewSpec {
   labelFr: string;
 }
 
-// Haut d'écran des vues dessus/dessous : continuité avec l'orbite depuis
-// la vue de face (caméra -Z, haut +Y) en passant par le dessus — le haut
-// d'écran devient +Z en vue de dessus, -Z en vue de dessous. Dans ce
-// repère main droite, la vue de dessus montre donc +X vers la gauche et
-// +Z vers le haut de l'écran : c'est la géométrie réelle de la caméra,
-// la boussole la reflète fidèlement.
+// Haut d'écran des vues dessus/dessous : continuité avec l'orbite
+// depuis la vue de face (caméra côté -Z Unity, haut +Y) en passant par
+// le dessus — le haut d'écran devient +Z Unity en vue de dessus (nord
+// en haut, +X à droite, comme la vue Top d'Unity), -Z Unity en vue de
+// dessous. En coordonnées Three.js : haut = -Z (dessus) / +Z (dessous).
 export const SCENE_VIEW_SPECS: Record<SceneAxisView, SceneViewSpec> = {
-  front: { view: "front", offset: [0, 0, -1], up: [0, 1, 0], labelFr: "Face (-Z)" },
-  back: { view: "back", offset: [0, 0, 1], up: [0, 1, 0], labelFr: "Dos (+Z)" },
+  front: { view: "front", offset: [0, 0, 1], up: [0, 1, 0], labelFr: "Face (-Z)" },
+  back: { view: "back", offset: [0, 0, -1], up: [0, 1, 0], labelFr: "Dos (+Z)" },
   right: { view: "right", offset: [1, 0, 0], up: [0, 1, 0], labelFr: "Droite (+X)" },
   left: { view: "left", offset: [-1, 0, 0], up: [0, 1, 0], labelFr: "Gauche (-X)" },
-  top: { view: "top", offset: [0, 1, 0], up: [0, 0, 1], labelFr: "Dessus (+Y)" },
-  bottom: { view: "bottom", offset: [0, -1, 0], up: [0, 0, -1], labelFr: "Dessous (-Y)" },
+  top: { view: "top", offset: [0, 1, 0], up: [0, 0, -1], labelFr: "Dessus (+Y)" },
+  bottom: { view: "bottom", offset: [0, -1, 0], up: [0, 0, 1], labelFr: "Dessous (-Y)" },
 };
 
 export type CompassAxisId = "+x" | "-x" | "+y" | "-y" | "+z" | "-z";
@@ -56,7 +58,7 @@ export interface CompassAxis {
   id: CompassAxisId;
   axis: "x" | "y" | "z";
   sign: 1 | -1;
-  /** Direction monde de l'extrémité (unitaire). */
+  /** Direction de l'axe Unity dans le monde Three.js (unitaire ; +Z Unity = -Z Three.js). */
   direction: Vec3Tuple;
   /** Lettre affichée sur le cône (extrémités positives uniquement). */
   letter: "X" | "Y" | "Z";
@@ -72,8 +74,8 @@ export const COMPASS_AXES: readonly CompassAxis[] = [
   { id: "-x", axis: "x", sign: -1, direction: [-1, 0, 0], letter: "X", color: "#e5484d", view: "left" },
   { id: "+y", axis: "y", sign: 1, direction: [0, 1, 0], letter: "Y", color: "#46a758", view: "top" },
   { id: "-y", axis: "y", sign: -1, direction: [0, -1, 0], letter: "Y", color: "#46a758", view: "bottom" },
-  { id: "+z", axis: "z", sign: 1, direction: [0, 0, 1], letter: "Z", color: "#3e7bfa", view: "back" },
-  { id: "-z", axis: "z", sign: -1, direction: [0, 0, -1], letter: "Z", color: "#3e7bfa", view: "front" },
+  { id: "+z", axis: "z", sign: 1, direction: [0, 0, -1], letter: "Z", color: "#3e7bfa", view: "back" },
+  { id: "-z", axis: "z", sign: -1, direction: [0, 0, 1], letter: "Z", color: "#3e7bfa", view: "front" },
 ];
 
 export interface ProjectedCompassAxis extends CompassAxis {
@@ -88,7 +90,7 @@ const dot = (a: Vec3Tuple, b: Vec3Tuple): number => a[0] * b[0] + a[1] * b[1] + 
 
 /**
  * Projette les 6 extrémités d'axes dans le repère écran de la caméra.
- * `right`, `up`, `backward` sont les axes caméra en coordonnées monde
+ * `right`, `up`, `backward` sont les axes caméra en coordonnées monde Three.js
  * (backward = direction du point focal vers la caméra, soit l'axe +Z
  * local de la caméra Three.js). Le résultat est trié du plus lointain
  * au plus proche pour le rendu (les axes de derrière d'abord, atténués).
@@ -109,7 +111,8 @@ export function projectCompassAxes(
 }
 
 /**
- * Vue alignée correspondant à une direction caméra - point focal, ou
+ * Vue alignée correspondant à une direction caméra - point focal
+ * (monde Three.js), ou
  * null si la caméra n'est pas (à la tolérance près) sur un axe. Sert à
  * surligner l'axe actif dans la boussole et à exposer l'état WebMCP.
  */
