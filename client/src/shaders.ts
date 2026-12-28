@@ -242,9 +242,10 @@ export interface MaterialSettings {
   cutoff: number; // 0..1 (_Cutoff, shaders cutout)
   tilingX: number;
   tilingY: number;
-  // Texture procédurale de l'éditeur ("" = aucune) : seule valeur
-  // connue DEFAULT_GROUND_TEXTURE_ID (groundTexture.ts, sol par défaut
-  // Udon/TypeScript). Exportée en vrai PNG Assets/Textures/ + _MainTex.
+  // Texture ("" = aucune) : DEFAULT_GROUND_TEXTURE_ID (groundTexture.ts,
+  // sol par défaut Udon/TypeScript, exportée en vrai PNG Assets/Textures/)
+  // ou « imported:tex:<guid> » (texture d'un projet Unity importé,
+  // ADR-0038, fichier d'origine réinclus à l'export).
   textureId: string;
   // Shader custom : nom ShaderLab ("Custom/MonShader") + code complet.
   customShaderName: string;
@@ -342,7 +343,11 @@ export function normalizeMaterial(raw: unknown, kind?: string): MaterialSettings
     // existant de l'utilisateur n'est jamais modifié en douce ; seule
     // exception : un Floor resté exactement à l'ancien preset, migré
     // à la relecture de la scène — ADR-0032).
-    textureId: o.textureId === DEFAULT_GROUND_TEXTURE_ID ? o.textureId : "",
+    // Texture importée d'un projet Unity (ADR-0038) : « imported:tex:<guid> »,
+    // octets dans IndexedDB (importedAssetStore.ts), référence GUID à l'export.
+    textureId: o.textureId === DEFAULT_GROUND_TEXTURE_ID
+      || (typeof o.textureId === "string" && /^imported:tex:[0-9a-f]{32}$/.test(o.textureId))
+      ? o.textureId : "",
     customShaderName: typeof o.customShaderName === "string" && o.customShaderName.trim()
       ? o.customShaderName.trim().slice(0, 80) : base.customShaderName,
     customShaderCode: typeof o.customShaderCode === "string" && o.customShaderCode.trim()

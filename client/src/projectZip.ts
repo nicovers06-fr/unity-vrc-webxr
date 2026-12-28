@@ -10,9 +10,16 @@
 //    Force Text ; choix si plusieurs scènes), Assets/**/*.cs Udon# et
 //    *.ts, matériaux .mat, prefabs .prefab, ProjectSettings (nom du
 //    projet, Blueprint ID si présent dans la scène/le descriptor) relus
-//    au mieux. Les assets binaires (textures, meshes, audio…) ne sont pas
-//    importés : ils sont comptés et signalés, jamais silencieusement
-//    perdus.
+//    au mieux. Les assets référencés par la scène sont résolus par GUID
+//    (.meta) et réellement chargés (ADR-0038) : instances de prefab
+//    dépliées avec leurs modifications (VRCWorld compris), meshes
+//    FBX/OBJ/glTF/GLB et terrains parsés (importedAssets.ts), textures
+//    des matériaux ; géométries et fichiers d'origine partent en
+//    IndexedDB (importedAssetStore.ts) pour rouvrir sans le zip et
+//    réexporter fidèlement. Ce qui ne peut pas être résolu/décodé reste
+//    un placeholder visible à la bonne échelle, listé en avertissements
+//    avec sa raison — jamais un GameObject vide silencieux. Les assets
+//    non référencés (audio, animations…) sont comptés et signalés.
 //
 // AUCUNE limite de poids imposée (ADR-0034, demande du propriétaire) :
 // ni taille du zip, ni nombre d'entrées, ni taille décompressée totale
@@ -33,10 +40,19 @@
 // Un zip invalide ou sans scène lève ProjectZipError (message français +
 // détail brut) AVANT toute modification du projet courant.
 import {
-  applyFloorSkinIfLegacyDefault, cleanProjectName, newId, normalizeVrc,
-  parseSceneJson, parseUnityYaml,
+  applyFloorSkinIfLegacyDefault, cleanProjectName, makeObject, newId, normalizeVrc,
+  normalizeVrcWorldObjects, parseSceneJson, parseUnityYaml, parseUnityYamlDetailed,
   type GameObjectData, type ProjectPrefab, type SceneData,
+  type UnityPrefabInstanceInfo, type UnityYamlDetailed,
 } from "./model";
+import {
+  inflateFbxArrays, parseFbx, parseGltf, parseObj, parseTerrainDataYaml,
+  parseUnityMeshAssetYaml, pickGeometry, unityMeshAssetBounds,
+  type ImportedModel,
+} from "./importedAssets";
+import {
+  meshRecord, type StoredImportedAsset,
+} from "./importedAssetStore";
 import type { ScriptAsset } from "./udon";
 import { DEFAULT_GROUND_TEXTURE_FILE, DEFAULT_GROUND_TEXTURE_ID } from "./groundTexture";
 import {
@@ -93,6 +109,8 @@ export interface ImportedProject {
   /** true si le round-trip exact de notre export a été utilisé. */
   exactRoundTrip: boolean;
   attachedScriptCount: number;
+  /** Assets importés à persister en IndexedDB (géométries, textures, sources). */
+  assets: StoredImportedAsset[];
   warnings: string[];
   summary: string;
 }
@@ -123,9 +141,9 @@ function crc32Update(crc: number, data: Uint8Array): number {
   return c;
 }
 
-const fail = (message: string, detail = ""): never => {
+function fail(message: string, detail = ""): never {
   throw new ProjectZipError(message, detail);
-};
+}
 
 const rawDetail = (err: unknown): string =>
   err instanceof Error ? `${err.name} : ${err.message}` : String(err);
@@ -379,11 +397,44 @@ async function readCentralDirectory(
  * l'eau. Aucun plafond de taille ; `onBytes` rapporte les octets
  * décompressés traités pour la progression.
  */
+async function extractEntryBytes(
+  blob: Blob,
+  entry: ZipEntry,
+  onBytes?: (uncompressedDone: number) => void,
+): Promise<Uint8Array> {
+  const chunks: Uint8Array[] = [];
+  await extractEntryStream(blob, entry, (chunk) => chunks.push(chunk), onBytes);
+  const total = chunks.reduce((sum, c) => sum + c.length, 0);
+  const out = new Uint8Array(total);
+  let at = 0;
+  for (const chunk of chunks) { out.set(chunk, at); at += chunk.length; }
+  return out;
+}
+
 async function extractEntryText(
   blob: Blob,
   entry: ZipEntry,
   onBytes?: (uncompressedDone: number) => void,
 ): Promise<string> {
+  const textDecoder = new TextDecoder("utf-8");
+  const parts: string[] = [];
+  await extractEntryStream(blob, entry, (chunk) => {
+    parts.push(textDecoder.decode(chunk, { stream: true }));
+  }, onBytes);
+  parts.push(textDecoder.decode());
+  try {
+    return parts.join("");
+  } catch (err) {
+    throw toProjectZipError(err, `l'assemblage de « ${entry.path} »`);
+  }
+}
+
+async function extractEntryStream(
+  blob: Blob,
+  entry: ZipEntry,
+  onChunk: (chunk: Uint8Array) => void,
+  onBytes?: (uncompressedDone: number) => void,
+): Promise<void> {
   if (entry.encrypted) {
     fail(`Fichier chiffré dans le zip : « ${entry.path} ». Réexporte le projet sans mot de passe.`);
   }
@@ -420,8 +471,6 @@ async function extractEntryText(
       `entrée=${entry.path} méthode=${entry.method}`,
     );
   }
-  const textDecoder = new TextDecoder("utf-8");
-  const parts: string[] = [];
   let crc = 0xffffffff;
   let total = 0;
   let lastYield = Date.now();
@@ -433,14 +482,13 @@ async function extractEntryText(
       if (!value || value.length === 0) continue;
       crc = crc32Update(crc, value);
       total += value.length;
-      parts.push(textDecoder.decode(value, { stream: true }));
+      onChunk(value);
       onBytes?.(total);
       if (Date.now() - lastYield > 50) {
         lastYield = Date.now();
         await yieldToUi();
       }
     }
-    parts.push(textDecoder.decode());
   } catch (err) {
     if (err instanceof ProjectZipError) throw err;
     if (isSaturationError(err)) throw toProjectZipError(err, `l'extraction de « ${entry.path} »`);
@@ -454,11 +502,6 @@ async function extractEntryText(
   }
   if (((crc ^ 0xffffffff) >>> 0) !== entry.crc) {
     fail("Zip corrompu : somme de contrôle (CRC) incohérente.", `entrée=${entry.path}`);
-  }
-  try {
-    return parts.join("");
-  } catch (err) {
-    throw toProjectZipError(err, `l'assemblage de « ${entry.path} »`);
   }
 }
 
@@ -490,6 +533,8 @@ function sceneChoices(entries: ZipEntry[]): ProjectZipSceneChoice[] {
 type ParsedMaterial = {
   color: string; roughness: number; metalness: number;
   material: Partial<MaterialSettings>;
+  /** GUID de _MainTex (texture à résoudre dans le zip), si présent. */
+  textureGuid?: string;
 };
 
 // Relit un .mat Unity : couleur/opacité, glossiness/metallic, émission,
@@ -528,6 +573,7 @@ function parseMaterial(
   if (text.includes(`# Texture : Assets/Textures/${DEFAULT_GROUND_TEXTURE_FILE}`)) {
     material.textureId = DEFAULT_GROUND_TEXTURE_ID;
   }
+  const textureGuid = /- _MainTex:\s*\n\s*m_Texture: \{fileID: \d+, guid: ([0-9a-fA-F]{32})/.exec(text)?.[1]?.toLowerCase();
   const tiling = /- _MainTex:\s*\n\s*m_Texture: \{[^}]*\}\s*\n\s*m_Scale: \{x: ([-\d.eE]+), y: ([-\d.eE]+)\}/.exec(text);
   if (tiling) {
     material.tilingX = Number(tiling[1]);
@@ -558,6 +604,7 @@ function parseMaterial(
     roughness: gloss !== undefined ? Math.max(0, Math.min(1, 1 - Number(gloss))) : 0.5,
     metalness: metallic !== undefined ? Math.max(0, Math.min(1, Number(metallic))) : 0,
     material,
+    textureGuid,
   };
 }
 
@@ -643,8 +690,8 @@ async function importProjectZipInner(
       || /\.scene\.json$/i.test(entry.path)
       || (/(^|\/)Assets\//i.test(rel) && /\.(cs|ts)$/i.test(entry.path) && !/\.d\.ts$/i.test(entry.path))
       || /\.(shader|mat)$/i.test(entry.path)
-      || /\.(cs|ts|shader|mat)\.meta$/i.test(entry.path)
-      || (/(^|\/)Assets\//i.test(rel) && /\.prefab$/i.test(entry.path))
+      || /\.meta$/i.test(entry.path)
+      || /\.prefab$/i.test(entry.path)
       || (/(^|\/)ProjectSettings\//i.test(rel) && /\.(asset|txt)$/i.test(entry.path))
       || (/(descriptor|pipelinemanager)/i.test(baseName(entry.path))
         && /\.(asset|prefab|unity|json|txt)$/i.test(entry.path));
@@ -680,6 +727,65 @@ async function importProjectZipInner(
       });
     textCache.set(entry.path, promise);
     return promise;
+  };
+  const bytesCache = new Map<string, Promise<Uint8Array>>();
+  const readBytes = (entry: ZipEntry): Promise<Uint8Array> => {
+    const cached = bytesCache.get(entry.path);
+    if (cached) return cached;
+    planEntry(entry);
+    reportExtraction(entry.path);
+    const promise = extractEntryBytes(blob, entry, (partial) => reportExtraction(entry.path, partial))
+      .then((bytes) => {
+        doneFiles++;
+        doneBytes += entry.uncompressedSize;
+        reportExtraction(entry.path);
+        return bytes;
+      });
+    bytesCache.set(entry.path, promise);
+    return promise;
+  };
+
+  // --- Index GUID -> fichier (tous les .meta Assets/Packages) ---
+  // C'est lui qui permet de résoudre MeshFilter m_Mesh, PrefabInstance
+  // m_SourcePrefab, TerrainData et _MainTex vers les vrais fichiers du
+  // zip (ADR-0038). Les .meta sont petits ; lecture en flux, progression.
+  const pathByGuid = new Map<string, string>();
+  const sourceNameByGuid = new Map<string, string>();
+  for (const entry of entries) {
+    if (!inProject(entry) || !/\.meta$/i.test(entry.path)) continue;
+    const rel = relTo(entry.path, root);
+    if (!/(^|\/)(Assets|Packages)\//i.test(rel)) continue;
+    const guid = /^guid: ([0-9a-fA-F]{32})/m.exec(await readText(entry))?.[1]?.toLowerCase();
+    if (!guid) continue;
+    const assetPath = entry.path.replace(/\.meta$/i, "");
+    if (!pathByGuid.has(guid)) pathByGuid.set(guid, assetPath);
+    sourceNameByGuid.set(guid, baseName(assetPath));
+  }
+
+  // Assets importés à persister (IndexedDB) + statistiques d'import.
+  const importedAssets = new Map<string, StoredImportedAsset>();
+  const importStats = {
+    meshesResolved: 0, meshesUnresolved: 0,
+    prefabsExpanded: 0, prefabsUnresolved: 0,
+    terrains: 0, textures: 0,
+  };
+  const unresolvedMeshReasons = new Map<string, number>();
+  const unresolvedPrefabReasons = new Map<string, number>();
+  const noteReason = (map: Map<string, number>, reason: string): void => {
+    map.set(reason, (map.get(reason) ?? 0) + 1);
+  };
+  const relProjectPath = (path: string): string => relTo(path, root);
+  /** Enregistre le fichier d'origine (réexport fidèle) une seule fois. */
+  const recordSource = async (guid: string, path: string, bytes: Uint8Array): Promise<void> => {
+    const id = `src:${guid}`;
+    if (importedAssets.has(id)) return;
+    const metaEntry = byPath.get(`${path}.meta`);
+    importedAssets.set(id, {
+      id, kind: "source", name: baseName(path),
+      sourcePath: relProjectPath(path), sourceGuid: guid,
+      bytes: bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer,
+      metaText: metaEntry ? await readText(metaEntry) : undefined,
+    });
   };
 
   // --- Métadonnées de notre export (round-trip exact) ---
@@ -785,6 +891,510 @@ async function importProjectZipInner(
     if (guid) materialsByGuid.set(guid, material);
   }
 
+  // --- Résolution des assets référencés (ADR-0038) ---
+  const IMAGE_MIME: Record<string, string> = {
+    png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg",
+    webp: "image/webp", gif: "image/gif",
+  };
+  const extOf = (path: string): string =>
+    (path.split(".").pop() ?? "").toLowerCase();
+  const resolveTexture = async (guid: string): Promise<boolean> => {
+    const id = `tex:${guid}`;
+    if (importedAssets.has(id)) return true;
+    const path = pathByGuid.get(guid);
+    const entry = path ? byPath.get(path) : undefined;
+    if (!path || !entry) return false;
+    const mime = IMAGE_MIME[extOf(path)];
+    if (!mime) {
+      warnings.push(
+        `Texture « ${baseName(path)} » au format .${extOf(path)} non décodée dans le navigateur (PNG/JPG/WebP/GIF seulement) : aperçu en couleur du matériau, fichier d'origine conservé à l'export si le matériau est utilisé.`,
+      );
+      return false;
+    }
+    const bytes = await readBytes(entry);
+    importedAssets.set(id, {
+      id, kind: "texture", name: baseName(path),
+      sourcePath: relProjectPath(path), sourceGuid: guid,
+      bytes: bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer,
+      mime,
+    });
+    await recordSource(guid, path, bytes);
+    importStats.textures++;
+    return true;
+  };
+  // Textures des matériaux : _MainTex résolu par GUID, aperçu texturé.
+  for (const material of materialsByGuid.values()) {
+    if (material.textureGuid && !material.material.textureId) {
+      if (await resolveTexture(material.textureGuid)) {
+        material.material.textureId = `imported:tex:${material.textureGuid}`;
+      }
+    }
+  }
+
+  const modelCache = new Map<string, Promise<ImportedModel | null>>();
+  const modelErrorByGuid = new Map<string, string>();
+  const loadModel = (guid: string): Promise<ImportedModel | null> => {
+    const cached = modelCache.get(guid);
+    if (cached) return cached;
+    const promise = (async (): Promise<ImportedModel | null> => {
+      const path = pathByGuid.get(guid);
+      const entry = path ? byPath.get(path) : undefined;
+      if (!path || !entry) {
+        modelErrorByGuid.set(guid, "asset absent du zip");
+        return null;
+      }
+      const ext = extOf(path);
+      try {
+        const bytes = await readBytes(entry);
+        await recordSource(guid, path, bytes);
+        let model: ImportedModel;
+        if (ext === "fbx") {
+          model = parseFbx(await inflateFbxArrays(bytes), baseName(path));
+        } else if (ext === "obj") {
+          model = parseObj(new TextDecoder().decode(bytes), baseName(path));
+        } else if (ext === "gltf" || ext === "glb") {
+          // Buffers externes (.bin) : extraits à côté du .gltf.
+          const external = new Map<string, Uint8Array>();
+          if (ext === "gltf") {
+            try {
+              const json = JSON.parse(new TextDecoder().decode(bytes)) as {
+                buffers?: { uri?: string }[];
+              };
+              const dir = path.slice(0, path.length - baseName(path).length);
+              for (const buffer of json.buffers ?? []) {
+                if (!buffer.uri || buffer.uri.startsWith("data:")) continue;
+                const uri = decodeURIComponent(buffer.uri);
+                const sibling = byPath.get(`${dir}${uri}`)
+                  ?? entries.find((e) => e.path.endsWith(`/${uri}`));
+                if (sibling) external.set(uri, await readBytes(sibling));
+              }
+            } catch { /* parseGltf signalera l'erreur exacte */ }
+          }
+          model = parseGltf(bytes, baseName(path), (uri) => external.get(uri) ?? null);
+        } else {
+          modelErrorByGuid.set(guid, `format .${ext} non pris en charge`);
+          return null;
+        }
+        for (const warning of model.warnings) warnings.push(warning);
+        return model;
+      } catch (err) {
+        modelErrorByGuid.set(
+          guid,
+          err instanceof Error ? err.message : String(err),
+        );
+        return null;
+      }
+    })();
+    modelCache.set(guid, promise);
+    return promise;
+  };
+
+  const applyMaterialToObject = (o: GameObjectData, guid: string): void => {
+    const material = materialsByGuid.get(guid);
+    if (!material) return;
+    o.color = material.color;
+    o.roughness = material.roughness;
+    o.metalness = material.metalness;
+    if (material.material) {
+      o.material = { ...o.material, ...material.material };
+    }
+  };
+
+  /**
+   * Résout le mesh/terrain d'un objet par GUID : géométrie parsée +
+   * enregistrement IndexedDB, ou placeholder bounds + raison honnête.
+   */
+  const resolveMeshObject = async (
+    o: GameObjectData,
+    ref: { fileId: number; guid: string },
+    isTerrain: boolean,
+    pickName?: string,
+  ): Promise<void> => {
+    const path = pathByGuid.get(ref.guid);
+    const entry = path ? byPath.get(path) : undefined;
+    const unresolved = (reason: string): void => {
+      importStats.meshesUnresolved++;
+      noteReason(unresolvedMeshReasons, reason);
+      o.meshAsset = {
+        assetId: "", name: pickName ?? o.name,
+        sourcePath: path ? relProjectPath(path) : "",
+        sourceGuid: ref.guid, sourceFileId: ref.fileId,
+        boundsMin: o.meshAsset?.boundsMin ?? [-0.5, -0.5, -0.5],
+        boundsMax: o.meshAsset?.boundsMax ?? [0.5, 0.5, 0.5],
+        triangleCount: 0, unresolved: reason,
+      };
+    };
+    if (!path || !entry) {
+      unresolved("asset référencé absent du zip (package non inclus ?)");
+      return;
+    }
+    const ext = extOf(path);
+    if (ext === "asset") {
+      const text = await readText(entry);
+      await recordSource(ref.guid, path, new TextEncoder().encode(text));
+      if (isTerrain || /TerrainData|m_Heightmap/.test(text)) {
+        const terrain = parseTerrainDataYaml(text, baseName(path));
+        for (const warning of terrain.model.warnings) warnings.push(warning);
+        const geometry = terrain.model.geometries[0]?.geometry;
+        if (!geometry) { unresolved("terrain sans géométrie"); return; }
+        const assetId = `mesh:${ref.guid}:terrain`;
+        importedAssets.set(assetId, meshRecord(
+          assetId, baseName(path), relProjectPath(path), ref.guid, geometry,
+        ));
+        o.meshAsset = {
+          assetId, name: baseName(path), sourcePath: relProjectPath(path),
+          sourceGuid: ref.guid, sourceFileId: ref.fileId,
+          boundsMin: geometry.boundsMin, boundsMax: geometry.boundsMax,
+          triangleCount: geometry.triangleCount,
+        };
+        importStats.terrains++;
+        importStats.meshesResolved++;
+        return;
+      }
+      try {
+        const model = parseUnityMeshAssetYaml(text, baseName(path));
+        const geometry = model.geometries[0]?.geometry;
+        if (!geometry) { unresolved("mesh .asset sans géométrie"); return; }
+        const assetId = `mesh:${ref.guid}:${model.geometries[0]?.name ?? o.name}`;
+        importedAssets.set(assetId, meshRecord(
+          assetId, model.geometries[0]?.name ?? o.name,
+          relProjectPath(path), ref.guid, geometry,
+        ));
+        o.meshAsset = {
+          assetId, name: model.geometries[0]?.name ?? o.name,
+          sourcePath: relProjectPath(path), sourceGuid: ref.guid,
+          sourceFileId: ref.fileId,
+          boundsMin: geometry.boundsMin, boundsMax: geometry.boundsMax,
+          triangleCount: geometry.triangleCount,
+        };
+        importStats.meshesResolved++;
+      } catch (err) {
+        const bounds = unityMeshAssetBounds(text);
+        if (bounds && o.meshAsset) {
+          o.meshAsset.boundsMin = bounds.min;
+          o.meshAsset.boundsMax = bounds.max;
+        }
+        unresolved(err instanceof Error ? err.message : String(err));
+      }
+      return;
+    }
+    if (ext === "blend") {
+      unresolved("modèle .blend : Unity l'importe via Blender, le navigateur ne le décode pas — exporte-le en FBX/glTF depuis Blender pour le voir ici");
+      return;
+    }
+    const model = await loadModel(ref.guid);
+    if (!model) {
+      unresolved(modelErrorByGuid.get(ref.guid) ?? "modèle illisible");
+      return;
+    }
+    const pick = pickGeometry(model, pickName ?? o.name);
+    const picked = model.geometries[pick.index];
+    if (!picked) { unresolved("modèle sans géométrie"); return; }
+    if (!pick.matchedByName && model.geometries.length > 1) {
+      noteReason(
+        unresolvedMeshReasons,
+        `mesh choisi par taille dans « ${baseName(path)} » (nom d'objet sans correspondance exacte — vérifie dans Unity)`,
+      );
+    }
+    const assetId = `mesh:${ref.guid}:${picked.name}`;
+    if (!importedAssets.has(assetId)) {
+      importedAssets.set(assetId, meshRecord(
+        assetId, picked.name, relProjectPath(path), ref.guid, picked.geometry,
+      ));
+    }
+    o.meshAsset = {
+      assetId, name: picked.name, sourcePath: relProjectPath(path),
+      sourceGuid: ref.guid, sourceFileId: ref.fileId,
+      boundsMin: picked.geometry.boundsMin,
+      boundsMax: picked.geometry.boundsMax,
+      triangleCount: picked.geometry.triangleCount,
+    };
+    importStats.meshesResolved++;
+  };
+
+  // --- Dépliage des instances de prefab ---
+  interface PrefabTemplate {
+    objects: GameObjectData[];
+    fileIdToObjectId: Map<number, string>;
+    rootObjectId: string;
+  }
+  const templateCache = new Map<string, Promise<PrefabTemplate | null>>();
+  const templateErrorByGuid = new Map<string, string>();
+  const ignoredModsByGuid = new Map<string, number>();
+
+  const quatToEulerDeg = (x: number, y: number, z: number, w: number): [number, number, number] => {
+    const sinr = 2 * (w * x + y * z), cosr = 1 - 2 * (x * x + y * y);
+    const sinp = Math.max(-1, Math.min(1, 2 * (w * y - z * x)));
+    const siny = 2 * (w * z + x * y), cosy = 1 - 2 * (y * y + z * z);
+    return [
+      (Math.atan2(sinr, cosr) * 180) / Math.PI,
+      (Math.asin(sinp) * 180) / Math.PI,
+      (Math.atan2(siny, cosy) * 180) / Math.PI,
+    ];
+  };
+
+  const applyModifications = async (
+    clones: GameObjectData[],
+    fileIdToObjectId: Map<number, string>,
+    rootObjectId: string,
+    instance: UnityPrefabInstanceInfo,
+  ): Promise<void> => {
+    const byId = new Map(clones.map((o) => [o.id, o]));
+    const quatByObject = new Map<string, [number, number, number, number]>();
+    const rootish = /^(m_Name|m_IsActive|m_LocalPosition\.|m_LocalRotation\.|m_LocalScale\.)/;
+    for (const mod of instance.modifications) {
+      const targetId = fileIdToObjectId.get(mod.targetFileId)
+        ?? (rootish.test(mod.propertyPath) ? rootObjectId : undefined);
+      const target = targetId ? byId.get(targetId) : undefined;
+      if (!target) {
+        ignoredModsByGuid.set(
+          instance.sourceGuid,
+          (ignoredModsByGuid.get(instance.sourceGuid) ?? 0) + 1,
+        );
+        continue;
+      }
+      const axis = mod.propertyPath.endsWith(".x") ? 0
+        : mod.propertyPath.endsWith(".y") ? 1
+        : mod.propertyPath.endsWith(".z") ? 2 : -1;
+      const value = Number(mod.value);
+      if (mod.propertyPath === "m_Name" && mod.value) target.name = mod.value;
+      else if (mod.propertyPath === "m_IsActive") target.active = mod.value !== "0";
+      else if (mod.propertyPath === "m_TagString" && mod.value) target.tag = mod.value;
+      else if (mod.propertyPath === "m_Layer" && Number.isFinite(value)) {
+        target.layer = ["Default", "TransparentFX", "Ignore Raycast", "Water", "UI", "Player", "PlayerLocal", "Environment", "Pickup", "PickupNoEnvironment", "MirrorReflection", "Walkthrough", "Reserved1", "Reserved2"][value] ?? target.layer;
+      } else if (mod.propertyPath.startsWith("m_LocalPosition.") && axis >= 0 && Number.isFinite(value)) {
+        target.pos[axis as 0 | 1 | 2] = value;
+      } else if (mod.propertyPath.startsWith("m_LocalScale.") && axis >= 0 && Number.isFinite(value)) {
+        target.scale[axis as 0 | 1 | 2] = value;
+      } else if (mod.propertyPath.startsWith("m_LocalRotation.") && Number.isFinite(value)) {
+        const quat = quatByObject.get(target.id) ?? [0, 0, 0, 1];
+        const a = mod.propertyPath.endsWith(".w") ? 3 : axis;
+        if (a >= 0) quat[a as 0 | 1 | 2 | 3] = value;
+        quatByObject.set(target.id, quat);
+      } else if (/^m_Materials\.Array\.data\[\d+\]$/.test(mod.propertyPath)
+        && mod.objectReference?.guid) {
+        applyMaterialToObject(target, mod.objectReference.guid);
+      } else if (mod.propertyPath === "m_Mesh" && mod.objectReference?.guid) {
+        await resolveMeshObject(target, {
+          fileId: mod.objectReference.fileId, guid: mod.objectReference.guid,
+        }, false);
+      } else if (mod.propertyPath === "m_Enabled") {
+        // Activation de composant : sans effet sur le modèle d'objets.
+      } else {
+        ignoredModsByGuid.set(
+          instance.sourceGuid,
+          (ignoredModsByGuid.get(instance.sourceGuid) ?? 0) + 1,
+        );
+      }
+    }
+    for (const [objectId, quat] of quatByObject) {
+      const target = byId.get(objectId);
+      if (target) target.rot = quatToEulerDeg(quat[0], quat[1], quat[2], quat[3]);
+    }
+  };
+
+  const processDetailed = async (
+    detailed: UnityYamlDetailed,
+    stack: string[],
+  ): Promise<Map<number, string>> => {
+    const objects = detailed.scene.objects;
+    const strippedResolved = new Map<number, string>();
+    for (const instance of detailed.prefabInstances) {
+      const placeholderIndex = objects.findIndex(
+        (o) => o.id === instance.placeholderObjectId,
+      );
+      const placeholder = placeholderIndex >= 0 ? objects[placeholderIndex] : undefined;
+      if (!placeholder) continue;
+      if (stack.includes(instance.sourceGuid)) {
+        importStats.prefabsUnresolved++;
+        noteReason(unresolvedPrefabReasons, "prefab récursif (cycle) coupé");
+        if (placeholder.meshAsset) {
+          placeholder.meshAsset.unresolved = "prefab récursif (cycle) : placeholder conservé";
+        }
+        continue;
+      }
+      const template = await expandPrefabTemplate(instance.sourceGuid, stack);
+      if (!template) {
+        importStats.prefabsUnresolved++;
+        const reason = templateErrorByGuid.get(instance.sourceGuid)
+          ?? "source de prefab absente du zip";
+        noteReason(unresolvedPrefabReasons, reason);
+        if (placeholder.meshAsset) placeholder.meshAsset.unresolved = reason;
+        continue;
+      }
+      // Clone du modèle déplié (ids frais, parents remappés).
+      const idMap = new Map<string, string>();
+      const clones = template.objects.map((o) => {
+        const clone = structuredClone(o);
+        clone.id = newId();
+        idMap.set(o.id, clone.id);
+        return clone;
+      });
+      for (const clone of clones) {
+        if (clone.parentId) clone.parentId = idMap.get(clone.parentId) ?? null;
+      }
+      const cloneRootId = idMap.get(template.rootObjectId) ?? clones[0]?.id ?? "";
+      const cloneRoot = clones.find((o) => o.id === cloneRootId);
+      if (cloneRoot) cloneRoot.parentId = placeholder.parentId;
+      const cloneFileIdMap = new Map<number, string>();
+      for (const [fileId, objectId] of template.fileIdToObjectId) {
+        const clonedId = idMap.get(objectId);
+        if (clonedId) cloneFileIdMap.set(fileId, clonedId);
+      }
+      await applyModifications(clones, cloneFileIdMap, cloneRootId, instance);
+      // Enfants ajoutés dans la scène sous le placeholder : rattachés
+      // à la racine dépliée.
+      for (const o of objects) {
+        if (o.parentId === placeholder.id) o.parentId = cloneRootId;
+      }
+      objects.splice(placeholderIndex, 1, ...clones);
+      for (const [strippedFileId, info] of detailed.strippedFileIdToPrefab) {
+        if (info.prefabInstanceFileId !== instance.fileId) continue;
+        const clonedId = cloneFileIdMap.get(info.correspondingFileId);
+        if (clonedId) strippedResolved.set(strippedFileId, clonedId);
+      }
+      importStats.prefabsExpanded++;
+    }
+    // Enfants ajoutés sous un transform stripped : reparentés sur
+    // l'objet déplié correspondant.
+    for (const o of objects) {
+      const father = detailed.fatherFileIdByObjectId.get(o.id);
+      if (father && strippedResolved.has(father)) {
+        o.parentId = strippedResolved.get(father) ?? o.parentId;
+      }
+    }
+    // Meshes / terrains référencés par GUID.
+    for (const [objectId, ref] of detailed.meshRefByObjectId) {
+      const o = objects.find((candidate) => candidate.id === objectId);
+      if (o && o.meshAsset && !o.meshAsset.assetId) {
+        await resolveMeshObject(o, ref, false);
+      }
+    }
+    for (const [objectId, ref] of detailed.terrainRefByObjectId) {
+      const o = objects.find((candidate) => candidate.id === objectId);
+      if (o && o.meshAsset && !o.meshAsset.assetId) {
+        await resolveMeshObject(o, ref, true);
+      }
+    }
+    normalizeVrcWorldObjects(objects);
+    return strippedResolved;
+  };
+
+  const expandPrefabTemplate = (
+    guid: string,
+    stack: string[],
+  ): Promise<PrefabTemplate | null> => {
+    const cached = templateCache.get(guid);
+    if (cached) return cached;
+    const promise = (async (): Promise<PrefabTemplate | null> => {
+      const path = pathByGuid.get(guid);
+      const entry = path ? byPath.get(path) : undefined;
+      if (!path || !entry) {
+        templateErrorByGuid.set(
+          guid,
+          "source de prefab absente du zip (package SDK non inclus ? placeholder au nom/transform de l'instance)",
+        );
+        return null;
+      }
+      const ext = extOf(path);
+      if (ext === "prefab") {
+        const text = await readText(entry);
+        if (!text.startsWith("%YAML")) {
+          templateErrorByGuid.set(guid, `prefab binaire « ${baseName(path)} » (Force Text requis dans Unity)`);
+          return null;
+        }
+        await recordSource(guid, path, new TextEncoder().encode(text));
+        let detailed: UnityYamlDetailed;
+        try {
+          detailed = parseUnityYamlDetailed(text, baseName(path), {
+            materialsByGuid, scriptIdByGuid, scriptIdByFileName,
+            sourceNameByGuid, prefabExpansionPlanned: true,
+            onWarning: (message) => warnings.push(`${baseName(path)} : ${message}`),
+          });
+        } catch (err) {
+          templateErrorByGuid.set(
+            guid,
+            `prefab « ${baseName(path)} » illisible : ${err instanceof Error ? err.message : String(err)}`,
+          );
+          return null;
+        }
+        const strippedResolved = await processDetailed(detailed, [...stack, guid]);
+        const objects = detailed.scene.objects;
+        const root = objects.find((o) => o.parentId === null) ?? objects[0];
+        if (!root) {
+          templateErrorByGuid.set(guid, `prefab « ${baseName(path)} » vide`);
+          return null;
+        }
+        const fileIdToObjectId = new Map<number, string>([
+          ...detailed.goFileIdToObjectId,
+          ...detailed.transformFileIdToObjectId,
+          ...detailed.componentFileIdToObjectId,
+          ...strippedResolved,
+        ]);
+        return { objects, fileIdToObjectId, rootObjectId: root.id };
+      }
+      if (["fbx", "obj", "gltf", "glb"].includes(ext)) {
+        // Prefab de modèle : hiérarchie des nœuds du fichier 3D.
+        const model = await loadModel(guid);
+        if (!model) {
+          templateErrorByGuid.set(
+            guid, modelErrorByGuid.get(guid) ?? "modèle illisible",
+          );
+          return null;
+        }
+        const templateScene: SceneData = { name: baseName(path), objects: [], scripts: [] };
+        const objects: GameObjectData[] = model.nodes.map((node) => {
+          const o = makeObject(node.geometryIndex >= 0 ? "cube" : "empty", templateScene);
+          o.name = node.name;
+          o.pos = [...node.pos];
+          o.rot = [...node.rotDeg];
+          o.scale = [...node.scale];
+          const picked = node.geometryIndex >= 0
+            ? model.geometries[node.geometryIndex] : undefined;
+          if (picked) {
+            const assetId = `mesh:${guid}:${picked.name}`;
+            if (!importedAssets.has(assetId)) {
+              importedAssets.set(assetId, meshRecord(
+                assetId, picked.name, relProjectPath(path), guid, picked.geometry,
+              ));
+            }
+            o.meshAsset = {
+              assetId, name: picked.name, sourcePath: relProjectPath(path),
+              sourceGuid: guid, sourceFileId: 0,
+              boundsMin: picked.geometry.boundsMin,
+              boundsMax: picked.geometry.boundsMax,
+              triangleCount: picked.geometry.triangleCount,
+            };
+            importStats.meshesResolved++;
+          }
+          return o;
+        });
+        model.nodes.forEach((node, i) => {
+          const o = objects[i];
+          if (o && node.parentIndex >= 0) {
+            o.parentId = objects[node.parentIndex]?.id ?? null;
+          }
+        });
+        const roots = objects.filter((o) => o.parentId === null);
+        let root = roots[0];
+        if (roots.length > 1) {
+          root = makeObject("empty", templateScene);
+          root.name = stripExt(baseName(path));
+          for (const r of roots) r.parentId = root.id;
+          objects.unshift(root);
+        }
+        if (!root) return null;
+        return { objects, fileIdToObjectId: new Map(), rootObjectId: root.id };
+      }
+      templateErrorByGuid.set(
+        guid, `source de prefab au format .${ext} non pris en charge (« ${baseName(path)} »)`,
+      );
+      return null;
+    })();
+    templateCache.set(guid, promise);
+    return promise;
+  };
+
   // --- Scène ---
   onProgress?.({
     phase: "extraction",
@@ -800,17 +1410,30 @@ async function importProjectZipInner(
   } else {
     const sceneEntry = byPath.get(chosen.path) as ZipEntry;
     const sceneText = await readText(sceneEntry);
+    let detailed: UnityYamlDetailed;
     try {
-      scene = parseUnityYaml(sceneText, baseName(chosen.path), {
+      detailed = parseUnityYamlDetailed(sceneText, baseName(chosen.path), {
         materialsByGuid,
         scriptIdByGuid,
         scriptIdByFileName,
+        sourceNameByGuid,
+        prefabExpansionPlanned: true,
         onWarning: (message) => warnings.push(message),
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       fail(`Scène « ${chosen.path} » refusée : ${msg} Le projet courant n'a pas été touché.`, `scène=${chosen.path}`);
     }
+    scene = detailed.scene;
+    // Dépliage des prefabs + résolution meshes/terrains par GUID
+    // (loader : phase analyse, fichiers extraits au fil de l'eau).
+    onProgress?.({
+      phase: "analyse",
+      message: "Dépliage des prefabs et chargement des modèles 3D…",
+      doneBytes, totalBytes, doneFiles, totalFiles,
+    });
+    await yieldToUi();
+    await processDetailed(detailed, []);
     scene.scripts = scripts;
     if (shaderAssets.length) scene.customShaders = shaderAssets;
     if (!blueprintId) blueprintId = BLUEPRINT_RE.exec(sceneText)?.[0] ?? "";
@@ -829,6 +1452,19 @@ async function importProjectZipInner(
     ];
     if (mergedShaders.length) scene.customShaders = mergedShaders;
     else delete scene.customShaders;
+    // Meshes/textures importés : géométries relues depuis les fichiers
+    // source réinclus dans le zip (autre navigateur, IndexedDB vide).
+    for (const o of scene.objects) {
+      if (o.meshAsset?.sourceGuid) {
+        await resolveMeshObject(o, {
+          fileId: o.meshAsset.sourceFileId, guid: o.meshAsset.sourceGuid,
+        }, false, o.meshAsset.name);
+      }
+      const textureId = o.material?.textureId ?? "";
+      if (textureId.startsWith("imported:tex:")) {
+        await resolveTexture(textureId.slice("imported:tex:".length));
+      }
+    }
   }
 
   // --- Prefabs du projet (.prefab YAML) si pas de métadonnées exactes ---
@@ -844,6 +1480,7 @@ async function importProjectZipInner(
       try {
         const prefabScene = parseUnityYaml(text, baseName(entry.path), {
           materialsByGuid, scriptIdByGuid, scriptIdByFileName,
+          sourceNameByGuid, prefabExpansionPlanned: true,
           onWarning: (message) => warnings.push(`${baseName(entry.path)} : ${message}`),
         });
         const rootObject = prefabScene.objects.find((o) => o.parentId === null)
@@ -906,12 +1543,46 @@ async function importProjectZipInner(
     warnings.push(`Projet Unity ${editorVersion} : la référence VRChat de l'éditeur est Unity 2022.3.22f1 — vérifie la compatibilité dans Unity.`);
   }
 
-  // Assets non importés : comptés et signalés, jamais perdus en silence.
+  // Bilan honnête de la résolution d'assets (ADR-0038) : ce qui est
+  // chargé, ce qui reste en placeholder et pourquoi.
+  if (importStats.prefabsUnresolved > 0) {
+    const reasons = [...unresolvedPrefabReasons.entries()]
+      .map(([reason, count]) => `${count}× ${reason}`).join(" ; ");
+    warnings.push(
+      `${importStats.prefabsUnresolved} instance(s) de prefab non dépliée(s), placeholder visible au nom/transform de l'instance : ${reasons}.`,
+    );
+  }
+  if (importStats.meshesUnresolved > 0) {
+    const reasons = [...unresolvedMeshReasons.entries()]
+      .slice(0, 6)
+      .map(([reason, count]) => `${count}× ${reason}`).join(" ; ");
+    warnings.push(
+      `${importStats.meshesUnresolved} mesh(es) non résolu(s), placeholder à l'échelle des bounds quand ils sont connus : ${reasons}.`,
+    );
+  }
+  const ignoredMods = [...ignoredModsByGuid.values()].reduce((a, b) => a + b, 0);
+  if (ignoredMods > 0) {
+    warnings.push(
+      `${ignoredMods} modification(s) d'instance de prefab non appliquée(s) (propriétés de composants non modélisées : champs de scripts, références d'objets…) : les valeurs du prefab source sont conservées, vérifie dans Unity.`,
+    );
+  }
+  if (importedAssets.size > 0) {
+    warnings.push(
+      `${importedAssets.size} asset(s) importé(s) conservé(s) dans ce navigateur (IndexedDB : géométries, textures, fichiers d'origine) : rouvrir le projet solo ne demandera pas le zip, et l'export réinclura les fichiers d'origine. En room, les autres créateurs verront des placeholders à la bonne échelle tant qu'ils n'auront pas importé le même projet.`,
+    );
+  }
+  // Assets non référencés/non importés : comptés, jamais perdus en silence.
+  const importedSourcePaths = new Set(
+    [...importedAssets.values()]
+      .filter((a) => a.kind === "source")
+      .map((a) => a.sourcePath),
+  );
   const ignored = entries.filter((e) => inProject(e)
-    && /\.(png|jpe?g|tga|psd|fbx|obj|blend|wav|mp3|ogg|mp4|anim|controller|overridecontroller|ttf|otf|shader|compute|rendertexture|lighting|exr|hdr)$/i.test(e.path));
+    && /\.(png|jpe?g|tga|psd|fbx|obj|blend|wav|mp3|ogg|mp4|anim|controller|overridecontroller|ttf|otf|compute|rendertexture|lighting|exr|hdr)$/i.test(e.path)
+    && !importedSourcePaths.has(relProjectPath(e.path)));
   if (ignored.length) {
     warnings.push(
-      `${ignored.length} asset(s) binaire(s) non importé(s) (textures, meshes, audio, animations…) : l'éditeur travaille en primitives — réimporte-les dans Unity au moment du Build & Publish. Exemples : ${ignored.slice(0, 5).map((e) => baseName(e.path)).join(", ")}${ignored.length > 5 ? "…" : ""}.`,
+      `${ignored.length} asset(s) du zip non chargé(s) dans l'éditeur (audio, animations, modèles/textures non référencés par la scène…) : ils restent dans ton projet Unity d'origine. Exemples : ${ignored.slice(0, 5).map((e) => baseName(e.path)).join(", ")}${ignored.length > 5 ? "…" : ""}.`,
     );
   }
 
@@ -922,6 +1593,12 @@ async function importProjectZipInner(
   });
   const attachedScriptCount = scene.objects.filter((o) => o.scriptId).length;
   const summary = `Projet « ${projectName} » : scène ${chosen.path}, ${scene.objects.length} GameObjects, `
+    + `${importStats.prefabsExpanded} instance(s) de prefab dépliée(s)`
+    + `${importStats.prefabsUnresolved ? ` (${importStats.prefabsUnresolved} en placeholder)` : ""}, `
+    + `${importStats.meshesResolved} mesh(es) chargé(s)`
+    + `${importStats.meshesUnresolved ? ` (${importStats.meshesUnresolved} non résolu(s))` : ""}`
+    + `${importStats.terrains ? `, ${importStats.terrains} terrain(s)` : ""}`
+    + `${importStats.textures ? `, ${importStats.textures} texture(s)` : ""}, `
     + `${scene.scripts.length} script(s) (${attachedScriptCount} attaché(s)), `
     + `${prefabs.length} prefab(s)${blueprintId ? `, Blueprint ID ${blueprintId}` : ", sans Blueprint ID"}`
     + `${exactScene ? " — round-trip exact de l'export de l'éditeur" : " — import générique Unity/VRChat"}.`;
@@ -934,6 +1611,7 @@ async function importProjectZipInner(
     scenes,
     exactRoundTrip: Boolean(exactScene),
     attachedScriptCount,
+    assets: [...importedAssets.values()],
     warnings,
     summary,
   };

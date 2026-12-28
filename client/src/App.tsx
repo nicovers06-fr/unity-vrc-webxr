@@ -80,6 +80,9 @@ import {
   importProjectZip, ProjectZipError,
   type ImportedProject,
 } from "./projectZip";
+import {
+  loadImportedSourceFiles, saveImportedAssets,
+} from "./importedAssetStore";
 import { readAiEnabled, writeAiEnabled } from "./aiAgent";
 import {
   CUSTOM_SHADER_TEMPLATE, SHADER_CATALOG, SHADER_IDS, customShaderAssetFileName,
@@ -1967,10 +1970,24 @@ export function App() {
 
   // Même export que le bouton « Builder pour VRChat » ; download=false sert
   // aux outils WebMCP qui récupèrent le résumé (ou le zip en base64).
-  const buildVRChat = useCallback((download = true) => {
+  const buildVRChat = useCallback(async (download = true) => {
+    // Assets importés d'un projet Unity (ADR-0038) : fichiers d'origine
+    // relus depuis IndexedDB et réinclus tels quels dans le zip.
+    const sourceGuids = new Set<string>();
+    for (const o of sceneRef.current.objects) {
+      if (o.meshAsset?.sourceGuid) sourceGuids.add(o.meshAsset.sourceGuid);
+      const textureId = o.material?.textureId ?? "";
+      if (textureId.startsWith("imported:tex:")) {
+        sourceGuids.add(textureId.slice("imported:tex:".length));
+      }
+    }
+    const importedSourceFiles = sourceGuids.size
+      ? await loadImportedSourceFiles([...sourceGuids])
+      : [];
     const files = buildUnityExport(sceneRef.current, {
       blueprintId: blueprintRef.current,
       prefabs: prefabsRef.current,
+      importedSourceFiles,
     });
     const blob = zipFiles(files);
     const filename = `${sceneRef.current.name}-VRChat.zip`;
@@ -2817,6 +2834,19 @@ export function App() {
     fileName: string,
   ): Promise<ImportedProject> => {
     const code = roomCodeRef.current;
+    // Géométries/textures/sources importées -> IndexedDB de ce navigateur
+    // (ADR-0038) : rouvrir sans le zip, réexport fidèle. Un échec de
+    // stockage ne bloque pas l'ouverture (placeholders bounds affichés).
+    if (result.assets.length) {
+      try {
+        await saveImportedAssets(result.assets);
+      } catch (err) {
+        log(
+          `Assets importés non conservés localement (${result.assets.length}) : ${err instanceof Error ? err.message : String(err)} Les modèles restent affichés pour cette session ; réimporte le zip pour les retrouver après rechargement.`,
+          "warning",
+        );
+      }
+    }
     const project: ProjectSnapshot = {
       scene: structuredClone(result.scene),
       blueprintId: result.blueprintId,
@@ -3617,6 +3647,17 @@ export function App() {
       sdkPrefab: sdkPrefabById(o.sdkPrefabId)
         ? { id: o.sdkPrefabId, label: sdkPrefabById(o.sdkPrefabId)?.label, fileName: sdkPrefabById(o.sdkPrefabId)?.fileName, packagePath: sdkPrefabById(o.sdkPrefabId)?.packagePath }
         : null,
+      // Mesh importé d'un projet Unity (ADR-0038) : géométrie en
+      // IndexedDB locale, placeholder bounds si unresolved.
+      meshAsset: o.meshAsset
+        ? {
+            name: o.meshAsset.name, sourcePath: o.meshAsset.sourcePath,
+            sourceGuid: o.meshAsset.sourceGuid,
+            triangleCount: o.meshAsset.triangleCount,
+            boundsMin: o.meshAsset.boundsMin, boundsMax: o.meshAsset.boundsMax,
+            unresolved: o.meshAsset.unresolved ?? null,
+          }
+        : null,
     });
     const roomState = () => {
       const a = A();
@@ -3648,6 +3689,8 @@ export function App() {
         roomCode: a.roomCode,
         soloProjectName: a.roomCode ? a.soloProjectName : a.scene.name,
         objectCount: a.scene.objects.length,
+        importedMeshes: a.scene.objects.filter((o) => o.meshAsset?.assetId).length,
+        unresolvedMeshes: a.scene.objects.filter((o) => o.meshAsset?.unresolved).length,
         selection: sel ? summary(sel) : null,
         tool: a.tool, snap: { enabled: a.snapOn, increment: a.snapInc },
         playState: a.playState, centerTab: a.centerTab, bottomTab: a.bottomTab,
@@ -4461,7 +4504,7 @@ export function App() {
         annotations: { consequential: true },
         execute: async (args) => {
           const download = asBool(args, "download") ?? true;
-          const { filename, files, blob } = A().buildVRChat(download);
+          const { filename, files, blob } = await A().buildVRChat(download);
           let base64: string | undefined;
           if (asBool(args, "includeBase64")) {
             const bytes = new Uint8Array(await blob.arrayBuffer());
@@ -8581,6 +8624,22 @@ function InspectorBody(props: {
           </button>
         </>
       ), [{ label: "Remove Component", action: () => { props.attachScript(null); update({ vrc: { ...vrc, udonBehaviour: false } }); } }])}
+
+      {obj.meshAsset && (
+        <div className="px-3 py-2 text-[12px] border-t border-[var(--border)]">
+          <div className="font-semibold">Mesh importé</div>
+          <div className="text-[var(--dim)] break-all">
+            {obj.meshAsset.name}
+            {obj.meshAsset.sourcePath ? ` — ${obj.meshAsset.sourcePath}` : ""}
+            {obj.meshAsset.triangleCount ? ` · ${obj.meshAsset.triangleCount} triangles` : ""}
+          </div>
+          {obj.meshAsset.unresolved && (
+            <div className="text-amber-300 mt-1">
+              Placeholder à l'échelle des bounds : {obj.meshAsset.unresolved}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Add Component, comme Unity */}
       <div className="p-3 relative">

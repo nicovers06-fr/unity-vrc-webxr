@@ -40,7 +40,8 @@ compteurs).
 | `client/src/shaders.ts`, `viewportResize.ts` | Catalogue des 31 shaders Unity/VRChat (source unique Inspector/aperçu/export/import/validations/WebMCP) + gate de resize anti-clignotement |
 | `client/src/udon.ts`, `udonAssist.ts`, `highlight.ts`, `ScriptEditor.tsx` | Sous-ensemble TS → UdonSharp, aide à l'écriture, coloration syntaxique |
 | `client/src/playSim.ts` | Simulation Play des scripts + interaction paramétrable par objet |
-| `client/src/projectZip.ts` | Import/export zip projet Unity (round-trip exact de notre export) : **aucune limite de poids** (ADR-0034), Blob lu par tranches, répertoire + extraction des seuls fichiers reconnus en flux, zip64, progression, menu Open Project unique dans File |
+| `client/src/projectZip.ts` | Import/export zip projet Unity (round-trip exact de notre export) : **aucune limite de poids** (ADR-0034), Blob lu par tranches, répertoire + extraction en flux, zip64, progression, menu Open Project unique dans File ; index GUID (.meta), dépliage des instances de prefab + résolution meshes/textures/terrains (ADR-0038) |
+| `client/src/importedAssets.ts`, `importedAssetStore.ts` | Assets importés d'un projet réel (ADR-0038) : parseurs maison FBX binaire/ASCII, OBJ, glTF/GLB, TerrainData, mesh .asset clair ; persistance IndexedDB des géométries/textures/sources hors scène JSON (références + bounds dans la scène, placeholders à la bonne échelle si absent, export avec fichiers d'origine) |
 | `client/src/network.ts`, `projectSync.ts`, `roomLink.ts`, `pseudoStorage.ts` | Mesh WebRTC P2P, ops de sync (dont op `order` du réordonnancement Hierarchy), lien `?room=CODE`, pseudo local |
 | `client/src/projectPayload.ts`, `projectBackup.ts`, `api.ts` | Gros projets (ADR-0036) : sceneJson/prefabsJson compressés gzip+base64 `gz1:` à la frontière API (stockés opaques par les deux serveurs, aucune migration), retry 502/503/504 idempotent, copie locale IndexedDB + bandeau Réessayer si la sauvegarde échoue (projet jamais perdu) |
 | `client/src/sceneCompassModel.ts`, `SceneCompass.tsx` | Boussole d'orientation Unity (ADR-0035) : modèle pur axes X/Y/Z + vues alignées + cadrage ortho, overlay SVG haut-droite de la vue Scene (clic axe = vue alignée, centre = perspective/orthographique, glisser = orbiter, boutons clavier/aria) ; caméra ortho réelle dans Editor3D, Play/VR toujours perspective ; desktop/tablette édition uniquement, jamais téléphone spectateur |
@@ -219,6 +220,17 @@ ci-dessus font foi.
     (lecture/extraction/analyse/construction/sauvegarde locale/envoi
     room) : pourcentage uniquement si octets connus, sinon phase
     indéterminée — jamais de faux pourcentage.
+
+21. **Import projet réel jamais vide** (ADR-0038) : index GUID de tous
+    les `.meta` Assets/Packages ; instances de prefab dépliées
+    (modifications par fileID, imbriqués, enfants stripped reparentés,
+    source absente = placeholder nommé/transformé, VRCWorld =
+    spawn+descriptor) ; meshes FBX/OBJ/glTF/terrain et textures
+    `_MainTex` réellement chargés, persistés en IndexedDB hors scène
+    JSON (en room, placeholders bounds pour les autres créateurs) ;
+    export réincluant les fichiers d'origine par GUID ; tout
+    non-résolu = placeholder visible + raison en Console, jamais un
+    GameObject fantôme stripped ni une échelle 0.
 
 ## Workflow de changement
 

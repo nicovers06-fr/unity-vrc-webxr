@@ -670,6 +670,32 @@ export interface GameObjectData {
   // la synchronisation room ; l'export référence le prefab d'origine du
   // package com.vrchat.worlds au lieu d'en inventer une copie.
   sdkPrefabId?: string;
+  // Mesh importé d'un projet Unity réel (FBX/OBJ/glTF/terrain/mesh asset,
+  // ADR-0038) : la géométrie parsée et le fichier d'origine vivent dans
+  // IndexedDB (importedAssetStore.ts), la scène ne porte que la
+  // référence + les bounds (placeholder à la bonne échelle quand la
+  // géométrie n'est pas disponible localement, ex. autre créateur en
+  // room). kind reste un kind mesh (cube) pour les catalogues/comptages.
+  meshAsset?: ImportedMeshRef;
+}
+
+/** Référence d'un mesh importé (voir GameObjectData.meshAsset). */
+export interface ImportedMeshRef {
+  /** Id dans IndexedDB (mesh:<guid>:<nom>) ; "" si non résolu. */
+  assetId: string;
+  /** Nom de la géométrie dans le modèle source. */
+  name: string;
+  /** Chemin du fichier source dans le projet d'origine. */
+  sourcePath: string;
+  /** GUID Unity de l'asset source (référence exportée telle quelle). */
+  sourceGuid: string;
+  /** fileID du sous-asset mesh dans le fichier source (export). */
+  sourceFileId: number;
+  boundsMin: Vec3;
+  boundsMax: Vec3;
+  triangleCount: number;
+  /** Raison honnête si la géométrie n'a pas pu être résolue/décodée. */
+  unresolved?: string;
 }
 
 export interface SceneData {
@@ -1350,6 +1376,7 @@ export function materialName(o: GameObjectData): string {
   if (shaderSpec(m.shaderId).preview === "cutout") name += `_cut${Math.round(m.cutoff * 100)}`;
   if (m.tilingX !== 1 || m.tilingY !== 1) name += `_t${m.tilingX}x${m.tilingY}`;
   if (m.textureId === DEFAULT_GROUND_TEXTURE_ID) name += "_udon-ts";
+  if (m.textureId.startsWith("imported:tex:")) name += `_tex${m.textureId.slice(13, 21)}`;
   if (m.shaderId === "custom") name += `_${guidFrom(`shader:${m.customShaderName}:${m.customShaderCode}`).slice(0, 8)}`;
   return name;
 }
@@ -1360,6 +1387,10 @@ export interface UnityExportOptions {
   blueprintId?: string;
   // Prefabs du projet : exportés en Assets/Prefabs/*.prefab + métadonnées.
   prefabs?: ProjectPrefab[];
+  // Fichiers d'origine des assets importés (modèles, textures, terrains,
+  // ADR-0038) relus depuis IndexedDB : réinclus tels quels, avec leur
+  // .meta, pour que les références GUID de la scène restent valides.
+  importedSourceFiles?: { path: string; bytes: Uint8Array; metaText?: string; guid: string }[];
 }
 
 export function buildUnityExport(scene: SceneData, opts: UnityExportOptions = {}): ExportFile[] {
@@ -1433,7 +1464,9 @@ MeshFilter:
   m_PrefabInstance: {fileID: 0}
   m_PrefabAsset: {fileID: 0}
   m_GameObject: {fileID: ${id.go}}
-  m_Mesh: {fileID: ${BUILTIN_MESH[o.kind] ?? 10202}, guid: ${BUILTIN_GUID}, type: 0}`);
+  m_Mesh: ${o.meshAsset?.sourceGuid
+        ? `{fileID: ${o.meshAsset.sourceFileId || 4300000}, guid: ${o.meshAsset.sourceGuid}, type: 3}`
+        : `{fileID: ${BUILTIN_MESH[o.kind] ?? 10202}, guid: ${BUILTIN_GUID}, type: 0}`}`);
       const matGuid = guidFrom(materialName(o));
       compDocs.push(`--- !u!23 &${mr}
 MeshRenderer:
@@ -1771,7 +1804,11 @@ ${docs.join("\n")}
       colors.push(`    - _EmissionColor: {r: ${f(er * m.emissionIntensity)}, g: ${f(eg * m.emissionIntensity)}, b: ${f(eb * m.emissionIntensity)}, a: 1}`);
     }
     const hasGroundTexture = m.textureId === DEFAULT_GROUND_TEXTURE_ID;
-    const texEnvs = hasGroundTexture
+    const importedTextureGuid = m.textureId.startsWith("imported:tex:")
+      ? m.textureId.slice("imported:tex:".length) : "";
+    const texEnvs = importedTextureGuid
+      ? `    m_TexEnvs:\n    - _MainTex:\n        m_Texture: {fileID: 2800000, guid: ${importedTextureGuid}, type: 3}\n        m_Scale: {x: ${f(m.tilingX)}, y: ${f(m.tilingY)}}\n        m_Offset: {x: 0, y: 0}`
+      : hasGroundTexture
       ? `    m_TexEnvs:\n    - _MainTex:\n        m_Texture: {fileID: 2800000, guid: ${groundTextureGuid}, type: 3}\n        m_Scale: {x: ${f(m.tilingX)}, y: ${f(m.tilingY)}}\n        m_Offset: {x: 0, y: 0}`
       : spec.props.includes("tiling") && (m.tilingX !== 1 || m.tilingY !== 1)
         ? `    m_TexEnvs:\n    - _MainTex:\n        m_Texture: {fileID: 0}\n        m_Scale: {x: ${f(m.tilingX)}, y: ${f(m.tilingY)}}\n        m_Offset: {x: 0, y: 0}`
@@ -1871,6 +1908,33 @@ ${colors.join("\n")}
     });
   }
 
+  // Assets importés d'un projet Unity réel (ADR-0038) : fichiers
+  // d'origine réinclus tels quels (modèles FBX/OBJ/glTF, textures,
+  // terrains) à leur chemin d'origine, .meta d'origine si connu (sinon
+  // .meta minimal portant le GUID référencé) — la scène exportée les
+  // référence par GUID, Unity les retrouve sans réassignation.
+  const importedSources = opts.importedSourceFiles ?? [];
+  const exportedPaths = new Set(files.map((file) => file.path));
+  for (const source of importedSources) {
+    if (!exportedPaths.has(source.path)) {
+      files.push({ path: source.path, content: "", binary: source.bytes });
+      exportedPaths.add(source.path);
+    }
+    const metaPath = `${source.path}.meta`;
+    if (!exportedPaths.has(metaPath)) {
+      files.push({
+        path: metaPath,
+        content: source.metaText
+          ?? `fileFormatVersion: 2\nguid: ${source.guid}\nDefaultImporter:\n  externalObjects: {}\n  userData: \n  assetBundleName: \n  assetBundleVariant: \n`,
+      });
+      exportedPaths.add(metaPath);
+    }
+  }
+  const importedMeshObjects = scene.objects.filter((o) => o.meshAsset);
+  const missingImportedSources = importedMeshObjects.filter(
+    (o) => o.meshAsset && !importedSources.some((src) => src.guid === o.meshAsset?.sourceGuid),
+  );
+
   // Métadonnées du projet pour rouvrir ce zip dans l'éditeur
   // (File > Open Project…) avec un round-trip exact : Blueprint ID et
   // prefabs du projet, que le YAML Unity seul ne porte pas fidèlement.
@@ -1948,7 +2012,9 @@ au mieux depuis les fichiers Unity.
 
 ## Limites honnêtes
 - Les composants VRChat / Dynamics / Unity allowlistés (VRC_SceneDescriptor, VRC_Pickup, VRC Object Pool, PlayerObject, Placement Zone, Billboard, PhysBones, Contacts, Constraints, Canvas, TextMeshPro, Animator, Particle System…) ne sont **pas** générés : chaque composant actif est un placeholder documenté à l'emplacement exact de l'objet, avec les réglages de l'éditeur reportés en commentaires. Remplace chaque placeholder par le vrai composant dans Unity (SDK Worlds pour les VRC_*, Unity pour Canvas/TextMeshPro/Animator/Particle System).
-- Les objets prêts à poser composites (escalier, canapé, lit, table, porte…) s'exportent en primitive Unity simple aux dimensions de l'objet : remplace le mesh par ton modèle dans Unity si tu veux le détail. Aucun mesh externe n'est inclus (seule texture : celle du sol par défaut / des Floor quand un matériau l'utilise, \`Assets/Textures/${DEFAULT_GROUND_TEXTURE_FILE}\` générée procéduralement), et les prefabs officiels du SDK ne sont pas copiés : ils sont référencés par leur chemin dans le package com.vrchat.worlds (voir « Prefabs SDK VRChat instanciés » ci-dessus). Les GUID des matériaux générés sont stables pour ce zip ; si tu déplaces les fichiers sans leurs \`.meta\`, Unity régénérera les GUID et les références casseront.
+- Les objets prêts à poser composites (escalier, canapé, lit, table, porte…) s'exportent en primitive Unity simple aux dimensions de l'objet : remplace le mesh par ton modèle dans Unity si tu veux le détail. ${importedMeshObjects.length
+    ? `Les ${importedMeshObjects.length} objet(s) à mesh importé d'un projet Unity référencent leur asset d'origine par GUID${importedSources.length ? ` et les ${importedSources.length} fichier(s) source sont réinclus tels quels dans ce zip (copie aussi leurs dossiers dans ton projet Unity, .meta compris)` : ""}${missingImportedSources.length ? ` ; ATTENTION : ${missingImportedSources.length} source(s) absente(s) du stockage local de ce navigateur (${missingImportedSources.slice(0, 5).map((o) => o.meshAsset?.sourcePath).join(", ")}) — leurs références GUID ne se résoudront que dans le projet Unity d'origine` : ""}.`
+    : `Aucun mesh externe n'est inclus (seule texture : celle du sol par défaut / des Floor quand un matériau l'utilise, \`Assets/Textures/${DEFAULT_GROUND_TEXTURE_FILE}\` générée procéduralement).`} Les prefabs officiels du SDK ne sont pas copiés : ils sont référencés par leur chemin dans le package com.vrchat.worlds (voir « Prefabs SDK VRChat instanciés » ci-dessus). Les GUID des matériaux générés sont stables pour ce zip ; si tu déplaces les fichiers sans leurs \`.meta\`, Unity régénérera les GUID et les références casseront.
 - Les Layers utilisent les index par défaut d'Unity ; si ton projet définit d'autres layers, réassigne-les.
 - L'éclairage n'est pas baké : lance un bake Lightmapping dans Unity si tu veux des lightmaps.
 `,
@@ -1980,6 +2046,12 @@ export function parseSceneJson(text: string): SceneData {
       vrc: normalizeVrc(o.vrc),
       material: normalizeMaterial(o.material, kind),
       interaction: normalizeInteraction(o.interaction),
+      // Mesh importé (ADR-0038) : référence conservée si bien formée,
+      // géométrie relue depuis IndexedDB par assetId.
+      meshAsset: o.meshAsset && typeof o.meshAsset === "object"
+        && typeof o.meshAsset.sourceGuid === "string"
+        && Array.isArray(o.meshAsset.boundsMin) && Array.isArray(o.meshAsset.boundsMax)
+        ? o.meshAsset : undefined,
       id: typeof o.id === "string" && o.id ? o.id : newId(),
     });
   });
@@ -2017,7 +2089,55 @@ export interface UnityYamlImportOptions {
   scriptIdByGuid?: Map<string, string>;
   // Repli par nom de fichier (placeholder UdonBehaviour de notre export).
   scriptIdByFileName?: Map<string, string>;
+  // Nom de fichier source par GUID (prefab/modèle du zip) : nomme les
+  // placeholders d'instances de prefab et reconnaît les prefabs SDK.
+  sourceNameByGuid?: Map<string, string>;
+  // Vrai quand l'appelant (projectZip) va déplier les instances de
+  // prefab : pas d'avertissement « non déplié » ici.
+  prefabExpansionPlanned?: boolean;
   onWarning?: (message: string) => void;
+}
+
+/** Une modification d'instance de prefab (m_Modifications Unity). */
+export interface UnityPrefabModification {
+  targetFileId: number;
+  targetGuid: string;
+  propertyPath: string;
+  value: string;
+  objectReference?: { fileId: number; guid: string };
+}
+
+/** Instance de prefab lue dans un YAML (scène ou prefab imbriqué). */
+export interface UnityPrefabInstanceInfo {
+  fileId: number;
+  sourceGuid: string;
+  transformParentFileId: number;
+  modifications: UnityPrefabModification[];
+  /** Objet placeholder créé en attendant le dépliage (projectZip). */
+  placeholderObjectId: string;
+}
+
+/**
+ * Résultat détaillé du parse YAML : la scène + les correspondances
+ * fileID Unity -> objets, indispensables pour déplier les instances de
+ * prefab (modifications ciblées par fileID), reparenter les enfants
+ * ajoutés sous un transform « stripped » et résoudre les meshes/terrains
+ * par GUID (ADR-0038).
+ */
+export interface UnityYamlDetailed {
+  scene: SceneData;
+  goFileIdToObjectId: Map<number, string>;
+  transformFileIdToObjectId: Map<number, string>;
+  componentFileIdToObjectId: Map<number, string>;
+  fatherFileIdByObjectId: Map<string, number>;
+  prefabInstances: UnityPrefabInstanceInfo[];
+  strippedFileIdToPrefab: Map<number, {
+    prefabInstanceFileId: number; correspondingFileId: number;
+    correspondingGuid: string; cls: number;
+  }>;
+  meshRefByObjectId: Map<string, { fileId: number; guid: string }>;
+  terrainRefByObjectId: Map<string, { fileId: number; guid: string }>;
+  materialGuidsByObjectId: Map<string, string[]>;
 }
 
 // Classes réelles du SDK/Unity (m_EditorClassIdentifier) -> composants de
@@ -2062,15 +2182,26 @@ export function parseUnityYaml(
   fileName: string,
   opts: UnityYamlImportOptions = {},
 ): SceneData {
+  return parseUnityYamlDetailed(text, fileName, opts).scene;
+}
+
+export function parseUnityYamlDetailed(
+  text: string,
+  fileName: string,
+  opts: UnityYamlImportOptions = {},
+): UnityYamlDetailed {
   if (!text.startsWith("%YAML")) {
     throw new Error("Fichier .unity binaire (ou non-YAML) : réexporte la scène en Force Text (Project Settings > Editor > Asset Serialization = Force Text) puis réimporte-la. Aucun export corrompu n'a été produit.");
   }
-  const docs = text.split(/^--- !u!(\d+) &(-?\d+)(?: stripped)?\s*$/m);
-  // docs: [prefix, classId, fileId, body, classId, fileId, body, ...]
-  interface Doc { cls: number; fileId: number; body: string }
+  const docs = text.split(/^--- !u!(\d+) &(-?\d+)( stripped)?\s*$/m);
+  // docs: [prefix, classId, fileId, stripped?, body, ...]
+  interface Doc { cls: number; fileId: number; body: string; stripped: boolean }
   const parsed: Doc[] = [];
-  for (let i = 1; i + 2 <= docs.length - 1; i += 3) {
-    parsed.push({ cls: Number(docs[i]), fileId: Number(docs[i + 1]), body: docs[i + 2] ?? "" });
+  for (let i = 1; i + 3 <= docs.length - 1; i += 4) {
+    parsed.push({
+      cls: Number(docs[i]), fileId: Number(docs[i + 1]),
+      stripped: Boolean(docs[i + 2]), body: docs[i + 3] ?? "",
+    });
   }
   const field = (body: string, name: string) => new RegExp(`^\\s*${name}:\\s*(.*)$`, "m").exec(body)?.[1]?.trim();
   const num = (body: string, name: string): number | undefined => {
@@ -2079,9 +2210,19 @@ export function parseUnityYaml(
     const value = Number(raw);
     return Number.isFinite(value) ? value : undefined;
   };
-  const vec = (body: string, name: string): Vec3 => {
+  const vec = (body: string, name: string, fallback: Vec3 = [0, 0, 0]): Vec3 => {
     const m = new RegExp(`${name}: \\{x: ([-\\d.eE]+), y: ([-\\d.eE]+), z: ([-\\d.eE]+)`).exec(body);
-    return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : [0, 0, 0];
+    return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : fallback;
+  };
+  const quatToEulerDeg = (x: number, y: number, z: number, w: number): Vec3 => {
+    const sinr = 2 * (w * x + y * z), cosr = 1 - 2 * (x * x + y * y);
+    const sinp = Math.max(-1, Math.min(1, 2 * (w * y - z * x)));
+    const siny = 2 * (w * z + x * y), cosy = 1 - 2 * (y * y + z * z);
+    return [
+      (Math.atan2(sinr, cosr) * 180) / Math.PI,
+      (Math.asin(sinp) * 180) / Math.PI,
+      (Math.atan2(siny, cosy) * 180) / Math.PI,
+    ];
   };
   const rgbToHex = (body: string, name: string): string | undefined => {
     const m = new RegExp(`${name}: \\{r: ([-\\d.eE]+), g: ([-\\d.eE]+), b: ([-\\d.eE]+)`).exec(body);
@@ -2101,21 +2242,67 @@ export function parseUnityYaml(
   const cameraByGo = new Map<number, number>();
   const monoByGo = new Map<number, Doc[]>();
   const unityCompByGo = new Map<number, VrcComponentKey[]>();
+  const meshRefByGo = new Map<number, { fileId: number; guid: string }>();
+  const terrainRefByGo = new Map<number, { fileId: number; guid: string }>();
+  const materialGuidsByGo = new Map<number, string[]>();
+  const componentToGo = new Map<number, number>();
+  const prefabDocs: Doc[] = [];
+  const strippedFileIdToPrefab: UnityYamlDetailed["strippedFileIdToPrefab"] = new Map();
   for (const d of parsed) {
+    if (d.stripped) {
+      // Document « stripped » : enfant d'une instance de prefab présent
+      // dans le fichier pour porter overrides/ajouts. Il ne devient pas
+      // un GameObject fantôme (nom par défaut, échelle 0 : le bug qui
+      // rendait les projets réels quasi vides) ; le dépliage du prefab
+      // (projectZip) le rattache à l'objet cloné correspondant.
+      const corr = /m_CorrespondingSourceObject: \{fileID: (-?\d+)(?:, guid: ([0-9a-fA-F]{32}))?/.exec(d.body);
+      const inst = Number(/m_PrefabInstance: \{fileID: (-?\d+)\}/.exec(d.body)?.[1] ?? 0);
+      strippedFileIdToPrefab.set(d.fileId, {
+        prefabInstanceFileId: inst,
+        correspondingFileId: Number(corr?.[1] ?? 0),
+        correspondingGuid: (corr?.[2] ?? "").toLowerCase(),
+        cls: d.cls,
+      });
+      continue;
+    }
+    if (d.cls === 1001) { prefabDocs.push(d); continue; }
     if (d.cls === 1) gameObjects.set(d.fileId, d);
     const goRef = Number(/m_GameObject: \{fileID: (-?\d+)\}/.exec(d.body)?.[1] ?? 0);
+    if (goRef) componentToGo.set(d.fileId, goRef);
     if (d.cls === 4 || d.cls === 224) { // Transform / RectTransform
       transforms.set(d.fileId, d);
       if (goRef) trByGo.set(goRef, d);
     }
     if (!goRef) continue;
     if (d.cls === 33 || d.cls === 137) { // MeshFilter / SkinnedMeshRenderer
-      const meshId = Number(/m_Mesh: \{fileID: (\d+)/.exec(d.body)?.[1] ?? 0);
-      meshByGo.set(goRef, MESH_KIND[meshId] ?? "cube");
+      const meshRef = /m_Mesh: \{fileID: (-?\d+)(?:, guid: ([0-9a-fA-F]{32}))?/.exec(d.body);
+      const meshId = Number(meshRef?.[1] ?? 0);
+      const meshGuid = (meshRef?.[2] ?? "").toLowerCase();
+      if (meshGuid && meshGuid !== "0000000000000000f000000000000000") {
+        // Mesh d'asset (FBX/OBJ/glTF/.asset) : résolu par GUID côté
+        // projectZip ; en attendant, placeholder bounds 1 m signalé.
+        meshRefByGo.set(goRef, { fileId: meshId, guid: meshGuid });
+        meshByGo.set(goRef, "cube");
+      } else {
+        meshByGo.set(goRef, MESH_KIND[meshId] ?? "cube");
+      }
     }
-    if (d.cls === 23 || d.cls === 137) { // MeshRenderer : premier matériau
-      const guid = /m_Materials:\s*\n\s*- \{fileID: \d+, guid: ([0-9a-fA-F]{32})/.exec(d.body)?.[1];
-      if (guid) materialByGo.set(goRef, guid.toLowerCase());
+    if (d.cls === 218) { // Terrain : TerrainData par GUID
+      const terrainRef = /m_TerrainData: \{fileID: (-?\d+)(?:, guid: ([0-9a-fA-F]{32}))?/.exec(d.body);
+      if (terrainRef?.[2]) {
+        terrainRefByGo.set(goRef, {
+          fileId: Number(terrainRef[1] ?? 0), guid: terrainRef[2].toLowerCase(),
+        });
+        meshByGo.set(goRef, "cube");
+      }
+    }
+    if (d.cls === 23 || d.cls === 137) { // MeshRenderer : matériaux
+      const guids = [...d.body.matchAll(/- \{fileID: \d+, guid: ([0-9a-fA-F]{32})/g)]
+        .map((m) => (m[1] ?? "").toLowerCase());
+      if (guids.length) {
+        materialByGo.set(goRef, guids[0] ?? "");
+        materialGuidsByGo.set(goRef, guids);
+      }
     }
     if (d.cls === 65 || d.cls === 135 || d.cls === 136) {
       colliderByGo.set(goRef, {
@@ -2159,12 +2346,13 @@ export function parseUnityYaml(
       unityCompByGo.set(goRef, list);
     }
   }
-  if (!gameObjects.size) throw new Error("Aucun GameObject trouvé dans ce .unity YAML.");
+  if (!gameObjects.size && !prefabDocs.length) throw new Error("Aucun GameObject trouvé dans ce .unity YAML.");
   const idByGo = new Map<number, string>();
   for (const fileId of gameObjects.keys()) idByGo.set(fileId, newId());
   const goByTransform = new Map<number, number>();
   for (const [go, tr] of trByGo) goByTransform.set(tr.fileId, go);
 
+  const fatherFileIdByObjectId = new Map<string, number>();
   const unrecognized = new Set<string>();
   const scene: SceneData = {
     name: fileName.replace(/\.(unity|prefab)$/i, "") || "ImportedScene",
@@ -2279,27 +2467,116 @@ export function parseUnityYaml(
       else if (vrc.portalMarker && kind === "empty") o.kind = "portal";
       else if (vrc.avatarPedestal && kind === "empty") o.kind = "pedestal";
     }
+    const meshRef = meshRefByGo.get(fileId);
+    const terrainRef = terrainRefByGo.get(fileId);
+    if (meshRef || terrainRef) {
+      const ref = meshRef ?? terrainRef;
+      if (ref) {
+        o.meshAsset = {
+          assetId: "", name: o.name, sourcePath: "", sourceGuid: ref.guid,
+          sourceFileId: ref.fileId,
+          boundsMin: [-0.5, -0.5, -0.5], boundsMax: [0.5, 0.5, 0.5],
+          triangleCount: 0,
+          unresolved: terrainRef
+            ? "terrain non résolu (asset TerrainData absent ou import sans zip)"
+            : "mesh non résolu (asset absent du zip ou import sans zip)",
+        };
+      }
+    }
     const tr = trByGo.get(fileId);
     if (tr) {
       o.pos = vec(tr.body, "m_LocalPosition");
-      o.scale = vec(tr.body, "m_LocalScale");
+      // Échelle absente = 1 (jamais 0 : un objet à échelle 0 est invisible).
+      o.scale = vec(tr.body, "m_LocalScale", [1, 1, 1]);
       const q = /m_LocalRotation: \{x: ([-\d.eE]+), y: ([-\d.eE]+), z: ([-\d.eE]+), w: ([-\d.eE]+)\}/.exec(tr.body);
-      if (q) {
-        const [x, y, z, w] = [Number(q[1]), Number(q[2]), Number(q[3]), Number(q[4])];
-        const sinr = 2 * (w * x + y * z), cosr = 1 - 2 * (x * x + y * y);
-        const sinp = Math.max(-1, Math.min(1, 2 * (w * y - z * x)));
-        const siny = 2 * (w * z + x * y), cosy = 1 - 2 * (y * y + z * z);
-        o.rot = [
-          (Math.atan2(sinr, cosr) * 180) / Math.PI,
-          (Math.asin(sinp) * 180) / Math.PI,
-          (Math.atan2(siny, cosy) * 180) / Math.PI,
-        ];
-      }
+      if (q) o.rot = quatToEulerDeg(Number(q[1]), Number(q[2]), Number(q[3]), Number(q[4]));
       const father = Number(/m_Father: \{fileID: (-?\d+)\}/.exec(tr.body)?.[1] ?? 0);
+      if (father) fatherFileIdByObjectId.set(o.id, father);
       const parentGo = father ? goByTransform.get(father) : undefined;
       o.parentId = parentGo ? (idByGo.get(parentGo) ?? null) : null;
     }
     scene.objects.push(o);
+  }
+  // Instances de prefab : placeholder visible au bon endroit (nom et
+  // transform issus des modifications) en attendant le dépliage complet
+  // par projectZip (prefab source du zip + overrides). Sans dépliage
+  // (import .unity seul, source absente), le placeholder reste : jamais
+  // un GameObject vide à l'origine.
+  const prefabInstances: UnityPrefabInstanceInfo[] = [];
+  for (const doc of prefabDocs) {
+    const sourceGuid = (/m_SourcePrefab: \{fileID: -?\d+, guid: ([0-9a-fA-F]{32})/.exec(doc.body)?.[1] ?? "").toLowerCase();
+    const transformParentFileId = Number(
+      /m_TransformParent: \{fileID: (-?\d+)\}/.exec(doc.body)?.[1] ?? 0,
+    );
+    const modifications: UnityPrefabModification[] = [];
+    const modRe = /- target: \{fileID: (-?\d+)(?:, guid: ([0-9a-fA-F]{32}))?[^}]*\}\s*\n\s*propertyPath: (.+)\s*\n\s*value: (.*)\s*\n\s*objectReference: \{fileID: (-?\d+)(?:, guid: ([0-9a-fA-F]{32}))?/g;
+    for (const m of doc.body.matchAll(modRe)) {
+      modifications.push({
+        targetFileId: Number(m[1]),
+        targetGuid: (m[2] ?? "").toLowerCase(),
+        propertyPath: (m[3] ?? "").trim(),
+        value: (m[4] ?? "").trim(),
+        objectReference: m[6]
+          ? { fileId: Number(m[5] ?? 0), guid: m[6].toLowerCase() }
+          : undefined,
+      });
+    }
+    const sourceName = opts.sourceNameByGuid?.get(sourceGuid) ?? "";
+    const nameMod = modifications.find((mod) => mod.propertyPath === "m_Name")?.value;
+    const displayName = nameMod
+      || sourceName.replace(/\.(prefab|fbx|obj|gltf|glb)$/i, "")
+      || "Prefab (source absente)";
+    const sdkSpec = SDK_PREFABS.find((pf) => pf.fileName === sourceName)
+      ?? SDK_PREFABS.find((pf) => pf.rootName === displayName);
+    const placeholder = makeObject(
+      /^vrc[\s_-]*world(\s*\(\d+\))?$/i.test(displayName) ? "spawn" : "cube",
+      scene,
+    );
+    placeholder.name = displayName;
+    if (sdkSpec) placeholder.sdkPrefabId = sdkSpec.id;
+    const pos: Vec3 = [0, 0, 0];
+    const scale: Vec3 = [1, 1, 1];
+    const quat = [0, 0, 0, 1];
+    let hasQuat = false;
+    for (const mod of modifications) {
+      const value = Number(mod.value);
+      if (!Number.isFinite(value)) {
+        if (mod.propertyPath === "m_IsActive") placeholder.active = mod.value !== "0";
+        continue;
+      }
+      const axis = (path: string): number =>
+        path.endsWith(".x") ? 0 : path.endsWith(".y") ? 1 : path.endsWith(".z") ? 2 : -1;
+      if (mod.propertyPath.startsWith("m_LocalPosition.")) {
+        const a = axis(mod.propertyPath); if (a >= 0) pos[a] = value;
+      } else if (mod.propertyPath.startsWith("m_LocalScale.")) {
+        const a = axis(mod.propertyPath); if (a >= 0) scale[a] = value;
+      } else if (mod.propertyPath.startsWith("m_LocalRotation.")) {
+        const a = mod.propertyPath.endsWith(".w") ? 3 : axis(mod.propertyPath);
+        if (a >= 0) { quat[a] = value; hasQuat = true; }
+      } else if (mod.propertyPath === "m_IsActive") {
+        placeholder.active = value !== 0;
+      }
+    }
+    placeholder.pos = pos;
+    placeholder.scale = scale;
+    if (hasQuat) placeholder.rot = quatToEulerDeg(quat[0] ?? 0, quat[1] ?? 0, quat[2] ?? 0, quat[3] ?? 1);
+    placeholder.meshAsset = {
+      assetId: "", name: displayName, sourcePath: sourceName,
+      sourceGuid, sourceFileId: 0,
+      boundsMin: [-0.5, -0.5, -0.5], boundsMax: [0.5, 0.5, 0.5],
+      triangleCount: 0,
+      unresolved: "instance de prefab non dépliée (source absente du zip ou import sans zip)",
+    };
+    if (transformParentFileId) {
+      fatherFileIdByObjectId.set(placeholder.id, transformParentFileId);
+      const parentGo = goByTransform.get(transformParentFileId);
+      placeholder.parentId = parentGo ? (idByGo.get(parentGo) ?? null) : null;
+    }
+    scene.objects.push(placeholder);
+    prefabInstances.push({
+      fileId: doc.fileId, sourceGuid, transformParentFileId,
+      modifications, placeholderObjectId: placeholder.id,
+    });
   }
   // VRCWorld importé (prefab déplié, placeholder descriptor, GUID SDK
   // inconnu…) : descriptor + spawn inhérents, enfant Spawn Point repéré.
@@ -2309,7 +2586,48 @@ export function parseUnityYaml(
       `Composants MonoBehaviour non reconnus (ignorés, objets conservés) : ${[...unrecognized].slice(0, 12).join(", ")}${unrecognized.size > 12 ? "…" : ""}.`,
     );
   }
-  return scene;
+  if (prefabInstances.length && !opts.prefabExpansionPlanned) {
+    opts.onWarning?.(
+      `${prefabInstances.length} instance(s) de prefab non dépliée(s) (import sans le zip complet du projet) : placeholder visible au nom et au transform de l'instance — ouvre le zip du projet (File > Open Project…) pour déplier les prefabs et charger les modèles.`,
+    );
+  }
+  const transformFileIdToObjectId = new Map<number, string>();
+  for (const [trFileId, goFileId] of goByTransform) {
+    const objectId = idByGo.get(goFileId);
+    if (objectId) transformFileIdToObjectId.set(trFileId, objectId);
+  }
+  const componentFileIdToObjectId = new Map<number, string>();
+  for (const [compFileId, goFileId] of componentToGo) {
+    const objectId = idByGo.get(goFileId);
+    if (objectId) componentFileIdToObjectId.set(compFileId, objectId);
+  }
+  const meshRefByObjectId = new Map<string, { fileId: number; guid: string }>();
+  for (const [goFileId, ref] of meshRefByGo) {
+    const objectId = idByGo.get(goFileId);
+    if (objectId) meshRefByObjectId.set(objectId, ref);
+  }
+  const terrainRefByObjectId = new Map<string, { fileId: number; guid: string }>();
+  for (const [goFileId, ref] of terrainRefByGo) {
+    const objectId = idByGo.get(goFileId);
+    if (objectId) terrainRefByObjectId.set(objectId, ref);
+  }
+  const materialGuidsByObjectId = new Map<string, string[]>();
+  for (const [goFileId, guids] of materialGuidsByGo) {
+    const objectId = idByGo.get(goFileId);
+    if (objectId) materialGuidsByObjectId.set(objectId, guids);
+  }
+  return {
+    scene,
+    goFileIdToObjectId: idByGo,
+    transformFileIdToObjectId,
+    componentFileIdToObjectId,
+    fatherFileIdByObjectId,
+    prefabInstances,
+    strippedFileIdToPrefab,
+    meshRefByObjectId,
+    terrainRefByObjectId,
+    materialGuidsByObjectId,
+  };
 }
 
 // ---------- Zip "stored" (sans compression) ----------

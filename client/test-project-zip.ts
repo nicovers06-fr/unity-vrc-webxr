@@ -204,7 +204,7 @@ MonoBehaviour:
     && imported.projectName === "Mon Monde VRChat"
     && imported.blueprintId === blueprintId);
   check("générique : asset binaire signalé, pas perdu en silence",
-    imported.warnings.some((w) => /asset\(s\) binaire/.test(w)));
+    imported.warnings.some((w) => /asset\(s\) du zip non chargé/.test(w)));
   const other = await importProjectZip(bytes, { scenePath: "MonMonde/Assets/Scenes/Other.unity" });
   check("générique : choix explicite de l'autre scène",
     other.scene.objects.some((o) => o.name === "AutreCube")
@@ -397,7 +397,7 @@ Transform:
     });
     check("sans limite : zip > 100 Mio ouvert, asset binaire signalé non chargé",
       imported.scene.objects.some((o) => o.name === "GrosProjet")
-      && imported.warnings.some((w) => /asset\(s\) binaire/.test(w)));
+      && imported.warnings.some((w) => /asset\(s\) du zip non chargé/.test(w)));
     check("sans limite : progression rapportée (répertoire, extraction, analyse)",
       phases.join(",") === "repertoire,extraction,analyse", phases.join(","));
   }
@@ -518,5 +518,319 @@ Transform:
   }
 }
 
-console.log(failed ? "TEST ZIP PROJET : ÉCHEC" : "TEST ZIP PROJET : OK (round-trip exact, générique Unity, refus propres, aucune limite de poids)");
+
+  // 6. Projet réel type vallée alpine (ADR-0038) : instances de prefab
+  // dépliées (chalet + enfant stripped + enfant ajouté), VRCWorld sans
+  // source dans le zip (placeholder spawn), terrain, gros modèle FBX,
+  // OBJ + matériau texturé, prefab inconnu en placeholder motivé.
+  {
+    const GUID = {
+      chaletPrefab: "a".repeat(32),
+      chaletFbx: "b".repeat(32),
+      rockObj: "c".repeat(32),
+      terrain: "d".repeat(32),
+      material: "e".repeat(32),
+      texture: "f".repeat(32),
+      vrcWorldAbsent: "1".repeat(32),
+      unknownPrefab: "2".repeat(32),
+    };
+    const meta = (guid: string) =>
+      `fileFormatVersion: 2\nguid: ${guid}\nDefaultImporter:\n  externalObjects: {}\n  userData: \n  assetBundleName: \n  assetBundleVariant: \n`;
+    const fbxAscii = `FBXHeaderExtension:  {
+  FBXVersion: 7400
+}
+GlobalSettings:  {
+  Properties70:  {
+    P: "UnitScaleFactor", "double", "Number", "",100
+  }
+}
+Objects:  {
+  Geometry: 1001, "Geometry::Toit", "Mesh" {
+    Vertices: *12 {
+      a: 0,0,0, 8,0,0, 8,0,6, 4,3,3
+    }
+    PolygonVertexIndex: *6 {
+      a: 0,1,-3, 0,2,-4
+    }
+  }
+  Model: 2001, "Model::Toit", "Mesh" {
+    Properties70:  {
+      P: "Lcl Translation", "Lcl Translation", "", "A",0,0,0
+    }
+  }
+}
+Connections:  {
+  C: "OO",1001,2001
+  C: "OO",2001,0
+}
+`;
+    const chaletPrefab = `%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!1 &1000
+GameObject:
+  m_Name: Chalet
+  m_TagString: Untagged
+  m_Layer: 0
+  m_IsActive: 1
+--- !u!4 &1001
+Transform:
+  m_GameObject: {fileID: 1000}
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 0, y: 0, z: 0}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_Children:
+  - {fileID: 2001}
+  m_Father: {fileID: 0}
+--- !u!1 &2000
+GameObject:
+  m_Name: Toit
+  m_TagString: Untagged
+  m_Layer: 0
+  m_IsActive: 1
+--- !u!4 &2001
+Transform:
+  m_GameObject: {fileID: 2000}
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 0, y: 2.5, z: 0}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_Children: []
+  m_Father: {fileID: 1001}
+--- !u!33 &2002
+MeshFilter:
+  m_GameObject: {fileID: 2000}
+  m_Mesh: {fileID: 4300000, guid: ${GUID.chaletFbx}, type: 3}
+--- !u!23 &2003
+MeshRenderer:
+  m_GameObject: {fileID: 2000}
+  m_Materials:
+  - {fileID: 2100000, guid: ${GUID.material}, type: 2}
+`;
+    const heights = new Uint16Array([0, 32768, 65535, 0, 32768, 65535, 0, 32768, 65535]);
+    const heightHex = [...new Uint8Array(heights.buffer)]
+      .map((b) => b.toString(16).padStart(2, "0")).join("");
+    const sceneYamlValley = `%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!1001 &9001
+PrefabInstance:
+  m_Modification:
+    m_TransformParent: {fileID: 0}
+    m_Modifications:
+    - target: {fileID: 1000, guid: ${GUID.chaletPrefab}, type: 3}
+      propertyPath: m_Name
+      value: Chalet de la vallée
+      objectReference: {fileID: 0}
+    - target: {fileID: 1001, guid: ${GUID.chaletPrefab}, type: 3}
+      propertyPath: m_LocalPosition.x
+      value: 10
+      objectReference: {fileID: 0}
+    - target: {fileID: 1001, guid: ${GUID.chaletPrefab}, type: 3}
+      propertyPath: m_LocalPosition.z
+      value: 5
+      objectReference: {fileID: 0}
+    - target: {fileID: 1001, guid: ${GUID.chaletPrefab}, type: 3}
+      propertyPath: m_LocalScale.x
+      value: 2
+      objectReference: {fileID: 0}
+    m_RemovedComponents: []
+  m_SourcePrefab: {fileID: 100100000, guid: ${GUID.chaletPrefab}, type: 3}
+--- !u!4 &7001 stripped
+Transform:
+  m_CorrespondingSourceObject: {fileID: 2001, guid: ${GUID.chaletPrefab}, type: 3}
+  m_PrefabInstance: {fileID: 9001}
+  m_PrefabAsset: {fileID: 0}
+--- !u!1 &3000
+GameObject:
+  m_Name: Panneau ajouté
+  m_TagString: Untagged
+  m_Layer: 0
+  m_IsActive: 1
+--- !u!4 &3001
+Transform:
+  m_GameObject: {fileID: 3000}
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 1, y: 4, z: 0}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_Children: []
+  m_Father: {fileID: 7001}
+--- !u!1001 &9002
+PrefabInstance:
+  m_Modification:
+    m_TransformParent: {fileID: 0}
+    m_Modifications:
+    - target: {fileID: 111, guid: ${GUID.vrcWorldAbsent}, type: 3}
+      propertyPath: m_Name
+      value: VRCWorld
+      objectReference: {fileID: 0}
+    - target: {fileID: 112, guid: ${GUID.vrcWorldAbsent}, type: 3}
+      propertyPath: m_LocalPosition.y
+      value: 1
+      objectReference: {fileID: 0}
+    m_RemovedComponents: []
+  m_SourcePrefab: {fileID: 100100000, guid: ${GUID.vrcWorldAbsent}, type: 3}
+--- !u!1001 &9003
+PrefabInstance:
+  m_Modification:
+    m_TransformParent: {fileID: 0}
+    m_Modifications:
+    - target: {fileID: 222, guid: ${GUID.unknownPrefab}, type: 3}
+      propertyPath: m_Name
+      value: Mystère
+      objectReference: {fileID: 0}
+    m_RemovedComponents: []
+  m_SourcePrefab: {fileID: 100100000, guid: ${GUID.unknownPrefab}, type: 3}
+--- !u!1 &4000
+GameObject:
+  m_Name: Sol vallée
+  m_TagString: Untagged
+  m_Layer: 0
+  m_IsActive: 1
+--- !u!4 &4001
+Transform:
+  m_GameObject: {fileID: 4000}
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: -50, y: 0, z: -40}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_Children: []
+  m_Father: {fileID: 0}
+--- !u!218 &4002
+Terrain:
+  m_GameObject: {fileID: 4000}
+  m_TerrainData: {fileID: 15600000, guid: ${GUID.terrain}, type: 2}
+--- !u!1 &5000
+GameObject:
+  m_Name: Rocher
+  m_TagString: Untagged
+  m_Layer: 0
+  m_IsActive: 1
+--- !u!4 &5001
+Transform:
+  m_GameObject: {fileID: 5000}
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 3, y: 0, z: -2}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_Children: []
+  m_Father: {fileID: 0}
+--- !u!33 &5002
+MeshFilter:
+  m_GameObject: {fileID: 5000}
+  m_Mesh: {fileID: 4300000, guid: ${GUID.rockObj}, type: 3}
+--- !u!23 &5003
+MeshRenderer:
+  m_GameObject: {fileID: 5000}
+  m_Materials:
+  - {fileID: 2100000, guid: ${GUID.material}, type: 2}
+`;
+    const imported = await importProjectZip(await makeZip([
+      { path: "Vallee/Assets/Scenes/Vallee.unity", content: sceneYamlValley },
+      { path: "Vallee/Assets/Prefabs/Chalet.prefab", content: chaletPrefab },
+      { path: "Vallee/Assets/Prefabs/Chalet.prefab.meta", content: meta(GUID.chaletPrefab) },
+      { path: "Vallee/Assets/Models/chalet.fbx", content: fbxAscii },
+      { path: "Vallee/Assets/Models/chalet.fbx.meta", content: meta(GUID.chaletFbx) },
+      {
+        path: "Vallee/Assets/Models/rocher.obj",
+        content: "o Rocher\nv 0 0 0\nv 3 0 0\nv 0 4 0\nf 1 2 3\n",
+      },
+      { path: "Vallee/Assets/Models/rocher.obj.meta", content: meta(GUID.rockObj) },
+      {
+        path: "Vallee/Assets/Terrain/ValleeTerrain.asset",
+        content: `%YAML 1.1\n--- !u!156 &15600000\nTerrainData:\n  m_Name: ValleeTerrain\n  m_Heightmap:\n    m_HeightmapResolution: 3\n    m_HeightData: ${heightHex}\n  m_Size: {x: 100, y: 20, z: 80}\n`,
+      },
+      { path: "Vallee/Assets/Terrain/ValleeTerrain.asset.meta", content: meta(GUID.terrain) },
+      {
+        path: "Vallee/Assets/Materials/Bois.mat",
+        content: `%YAML 1.1\n--- !u!21 &2100000\nMaterial:\n  m_Name: Bois\n  m_Shader: {fileID: 46, guid: 0000000000000000f000000000000000, type: 0}\n  m_SavedProperties:\n    m_TexEnvs:\n    - _MainTex:\n        m_Texture: {fileID: 2800000, guid: ${GUID.texture}, type: 3}\n        m_Scale: {x: 2, y: 2}\n        m_Offset: {x: 0, y: 0}\n    m_Colors:\n    - _Color: {r: 0.5, g: 0.25, b: 0.1, a: 1}\n`,
+      },
+      { path: "Vallee/Assets/Materials/Bois.mat.meta", content: meta(GUID.material) },
+      { path: "Vallee/Assets/Textures/bois.png", content: "PNG-FACTICE" },
+      { path: "Vallee/Assets/Textures/bois.png.meta", content: meta(GUID.texture) },
+      {
+        path: "Vallee/ProjectSettings/ProjectSettings.asset",
+        content: "PlayerSettings:\n  productName: Portfolio XR - Vallée alpine\n",
+      },
+    ]));
+    const byName = (name: string) =>
+      imported.scene.objects.find((o) => o.name === name);
+    const chalet = byName("Chalet de la vallée");
+    const toit = byName("Toit");
+    const panneau = byName("Panneau ajouté");
+    check("vallée : prefab chalet déplié (nom/pos/échelle des modifications)",
+      Boolean(chalet) && chalet?.pos[0] === 10 && chalet.pos[2] === 5
+      && chalet.scale[0] === 2,
+      JSON.stringify(chalet && { pos: chalet.pos, scale: chalet.scale }));
+    check("vallée : enfant du prefab présent, mesh FBX résolu par GUID",
+      Boolean(toit) && toit?.parentId === chalet?.id
+      && Boolean(toit?.meshAsset?.assetId)
+      && toit?.meshAsset?.boundsMax[0] === 8
+      && !toit?.meshAsset?.unresolved,
+      JSON.stringify(toit?.meshAsset));
+    check("vallée : enfant ajouté sous transform stripped reparenté sur Toit",
+      panneau?.parentId === toit?.id);
+    check("vallée : aucun GameObject fantôme stripped",
+      !imported.scene.objects.some((o) => /^GameObject( \(\d+\))?$/.test(o.name))
+      && imported.scene.objects.every((o) => o.scale.some((v) => v !== 0)));
+    const vrcWorld = byName("VRCWorld");
+    check("vallée : VRCWorld présent (spawn + descriptor) malgré source absente",
+      vrcWorld?.kind === "spawn"
+      && vrcWorld?.sdkPrefabId === "vrcWorld"
+      && vrcWorld?.vrc.sceneDescriptor.enabled === true
+      && vrcWorld?.pos[1] === 1);
+    const sol = byName("Sol vallée");
+    check("vallée : terrain résolu (bounds 100×80, hauteur)",
+      Boolean(sol?.meshAsset?.assetId)
+      && sol?.meshAsset?.boundsMax[0] === 100
+      && sol?.meshAsset?.boundsMax[2] === 80);
+    const rocher = byName("Rocher");
+    check("vallée : OBJ résolu + matériau texturé importé",
+      Boolean(rocher?.meshAsset?.assetId)
+      && rocher?.material.textureId === `imported:tex:${GUID.texture}`);
+    const mystere = byName("Mystère");
+    check("vallée : prefab inconnu en placeholder motivé, pas vide",
+      Boolean(mystere?.meshAsset?.unresolved)
+      && imported.warnings.some((w) => /non dépliée/.test(w)));
+    check("vallée : assets à persister (mesh/texture/sources)",
+      imported.assets.some((a) => a.kind === "mesh")
+      && imported.assets.some((a) => a.kind === "texture")
+      && imported.assets.some((a) => a.kind === "source" && a.sourcePath.endsWith("chalet.fbx"))
+      && imported.assets.some((a) => a.kind === "source" && a.sourcePath.endsWith("bois.png")),
+      imported.assets.map((a) => a.id).join(", "));
+    check("vallée : résumé chiffré (prefabs dépliés, meshes, terrain)",
+      /1 instance\(s\) de prefab dépliée\(s\)/.test(imported.summary)
+      && /terrain\(s\)/.test(imported.summary),
+      imported.summary);
+
+    // Export fidèle : sources réincluses + références GUID.
+    const sourceFiles = imported.assets
+      .filter((a) => a.kind === "source" && a.bytes)
+      .map((a) => ({
+        path: a.sourcePath, bytes: new Uint8Array(a.bytes as ArrayBuffer),
+        metaText: a.metaText, guid: a.sourceGuid,
+      }));
+    const files = buildUnityExport(imported.scene, {
+      blueprintId: imported.blueprintId,
+      prefabs: imported.prefabs,
+      importedSourceFiles: sourceFiles,
+    });
+    const sceneFile = files.find((f) => f.path.endsWith(".unity"));
+    check("vallée export : modèle/texture/terrain d'origine réinclus + .meta",
+      files.some((f) => f.path === "Assets/Models/chalet.fbx" && f.binary)
+      && files.some((f) => f.path === "Assets/Models/chalet.fbx.meta")
+      && files.some((f) => f.path === "Assets/Textures/bois.png")
+      && files.some((f) => f.path === "Assets/Terrain/ValleeTerrain.asset"));
+    check("vallée export : m_Mesh et _MainTex référencent les GUID d'origine",
+      Boolean(sceneFile?.content.includes(`guid: ${GUID.chaletFbx}`))
+      && files.some((f) => f.path.endsWith(".mat")
+        && f.content.includes(`guid: ${GUID.texture}`)));
+    // Réouverture du zip exporté (autre navigateur) : meshes relus
+    // depuis les sources réincluses.
+    const reopened = await importProjectZip(
+      new Uint8Array(await zipFiles(files).arrayBuffer()),
+    );
+    const toit2 = reopened.scene.objects.find((o) => o.name === "Toit");
+    check("vallée réouverture : round-trip exact + mesh relu depuis la source",
+      reopened.exactRoundTrip && Boolean(toit2?.meshAsset?.assetId)
+      && !toit2?.meshAsset?.unresolved,
+      JSON.stringify(toit2?.meshAsset));
+  }
+
+console.log(failed ? "TEST ZIP PROJET : ÉCHEC" : "TEST ZIP PROJET : OK (round-trip exact, générique Unity, prefabs/meshes/terrain/textures ADR-0038, refus propres, aucune limite de poids)");
 process.exit(failed ? 1 : 0);

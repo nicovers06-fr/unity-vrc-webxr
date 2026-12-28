@@ -10,6 +10,10 @@ import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { isLightKind, isMeshKind, type GameObjectData, type SceneData, type Vec3 } from "./model";
 import { normalizeMaterial, shaderSpec } from "./shaders";
 import { DEFAULT_GROUND_TEXTURE_ID, renderDefaultGroundPixels } from "./groundTexture";
+import {
+  cachedImportedMesh, cachedImportedTexture, ensureImportedMesh,
+  ensureImportedTexture, onImportedAssetsLoaded,
+} from "./importedAssetStore";
 import { ViewportResizeGate } from "./viewportResize";
 import {
   alignedSceneView, orthoHalfHeight, projectCompassAxes, SCENE_VIEW_SPECS,
@@ -562,6 +566,11 @@ export class Editor3D {
   } | null = null;
   private lastScene: SceneData | null = null;
   private lastSelectedId: string | null = null;
+  // Géométries/textures importées (ADR-0038) : caches Three.js par assetId,
+  // re-sync quand IndexedDB livre un asset (placeholder -> vraie géométrie).
+  private importedGeometries = new Map<string, THREE.BufferGeometry>();
+  private importedTextures = new Map<string, THREE.Texture>();
+  private unsubscribeImportedAssets: (() => void) | null = null;
   // Simulation Play : interactifs effectifs (fournis par App/playSim).
   private interactables = new Map<string, InteractableInfo>();
   private hoverInteractId: string | null = null;
@@ -598,9 +607,11 @@ export class Editor3D {
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
     this.scene.background = new THREE.Color("#54687e");
-    this.scene.fog = new THREE.Fog("#54687e", 45, 140);
+    // Brouillard lointain : les grosses maps importées (vallée, terrain)
+    // ne doivent pas disparaître dans le fog à 45 m.
+    this.scene.fog = new THREE.Fog("#54687e", 90, 600);
 
-    this.perspCamera = new THREE.PerspectiveCamera(60, 1, 0.1, 400);
+    this.perspCamera = new THREE.PerspectiveCamera(60, 1, 0.1, 3000);
     this.perspCamera.position.set(6, 5, -8);
     // near négatif : en ortho, rien ne doit être clippé entre la caméra
     // et le point focal quand on zoome fort (la distance ne sert qu'au
@@ -655,6 +666,9 @@ export class Editor3D {
     window.addEventListener("pointerup", this.onPointerUp);
     window.addEventListener("pointercancel", this.onPointerUp);
     window.addEventListener("blur", this.onBlur);
+    this.unsubscribeImportedAssets = onImportedAssetsLoaded(() => {
+      if (!this.disposed && this.lastScene) this.sync(this.lastScene, this.lastSelectedId);
+    });
     this.resize();
     this.applyPendingResize();
     // Boucle UNIQUE : setAnimationLoop = requestAnimationFrame fenêtre
@@ -1214,9 +1228,16 @@ export class Editor3D {
       const panelText = panelTextOf(o);
       const previewFamily = shaderSpec(normalizeMaterial(o.material, o.kind).shaderId).preview;
       const textureId = normalizeMaterial(o.material, o.kind).textureId;
+      const meshAssetKey = o.meshAsset
+        ? `${o.meshAsset.assetId}|${o.meshAsset.assetId && cachedImportedMesh(o.meshAsset.assetId) ? "geo" : "bounds"}|${o.meshAsset.boundsMin.join(",")}|${o.meshAsset.boundsMax.join(",")}`
+        : "";
+      const textureKey = textureId.startsWith("imported:")
+        ? `${textureId}|${cachedImportedTexture(textureId.slice("imported:".length)) ? "tex" : "wait"}`
+        : textureId;
       if (!group || group.userData.kind !== o.kind || group.userData.panelText !== panelText
         || group.userData.previewFamily !== previewFamily
-        || group.userData.textureId !== textureId) {
+        || group.userData.textureId !== textureKey
+        || group.userData.meshAssetKey !== meshAssetKey) {
         if (group) { group.parent?.remove(group); }
         group = this.buildObject(o);
         this.objects.set(o.id, group);
@@ -1277,6 +1298,44 @@ export class Editor3D {
   // lit/custom = PBR approché, unlit/toon/transparent/cutout/additive =
   // couleur plate. Approximation honnête : le vrai shader Unity/VRChat
   // ne tourne pas dans le navigateur, il s'applique à l'export .mat.
+  private importedGeometry(assetId: string): THREE.BufferGeometry | null {
+    const cached = this.importedGeometries.get(assetId);
+    if (cached) return cached;
+    const data = cachedImportedMesh(assetId);
+    if (!data) return null;
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute("position", new THREE.BufferAttribute(data.positions, 3));
+    if (data.normals) geometry.setAttribute("normal", new THREE.BufferAttribute(data.normals, 3));
+    else geometry.computeVertexNormals();
+    if (data.uvs) geometry.setAttribute("uv", new THREE.BufferAttribute(data.uvs, 2));
+    geometry.setIndex(new THREE.BufferAttribute(data.index, 1));
+    geometry.computeBoundingSphere();
+    this.importedGeometries.set(assetId, geometry);
+    return geometry;
+  }
+
+  private importedTexture(assetId: string, tilingX: number, tilingY: number): THREE.Texture | undefined {
+    let base = this.importedTextures.get(assetId);
+    if (!base) {
+      const data = cachedImportedTexture(assetId);
+      if (!data) {
+        ensureImportedTexture(assetId);
+        return undefined;
+      }
+      const url = URL.createObjectURL(new Blob([data.bytes as BlobPart], { type: data.mime }));
+      base = new THREE.TextureLoader().load(url, () => URL.revokeObjectURL(url));
+      base.colorSpace = THREE.SRGBColorSpace;
+      base.wrapS = THREE.RepeatWrapping;
+      base.wrapT = THREE.RepeatWrapping;
+      base.anisotropy = 8;
+      this.importedTextures.set(assetId, base);
+    }
+    const tex = base.clone();
+    tex.repeat.set(tilingX, tilingY);
+    tex.needsUpdate = true;
+    return tex;
+  }
+
   private previewMaterial(o: GameObjectData): THREE.MeshStandardMaterial | THREE.MeshBasicMaterial {
     const material = normalizeMaterial(o.material, o.kind);
     const family = shaderSpec(material.shaderId).preview;
@@ -1285,7 +1344,9 @@ export class Editor3D {
     const map = material.textureId === DEFAULT_GROUND_TEXTURE_ID
       ? groundTexture(material.tilingX, material.tilingY,
         o.kind === "plane" || o.kind === "floor" || o.kind === "ceiling")
-      : undefined;
+      : material.textureId.startsWith("imported:")
+        ? this.importedTexture(material.textureId.slice("imported:".length), material.tilingX, material.tilingY)
+        : undefined;
     if (family === "lit" || family === "custom") {
       return new THREE.MeshStandardMaterial({ color: o.color, map, roughness: o.roughness, metalness: o.metalness, side: THREE.DoubleSide });
     }
@@ -1298,7 +1359,54 @@ export class Editor3D {
     group.userData.kind = o.kind;
     group.userData.panelText = panelTextOf(o);
     group.userData.previewFamily = shaderSpec(normalizeMaterial(o.material, o.kind).shaderId).preview;
-    group.userData.textureId = normalizeMaterial(o.material, o.kind).textureId;
+    const textureId = normalizeMaterial(o.material, o.kind).textureId;
+    group.userData.textureId = textureId.startsWith("imported:")
+      ? `${textureId}|${cachedImportedTexture(textureId.slice("imported:".length)) ? "tex" : "wait"}`
+      : textureId;
+    group.userData.meshAssetKey = o.meshAsset
+      ? `${o.meshAsset.assetId}|${o.meshAsset.assetId && cachedImportedMesh(o.meshAsset.assetId) ? "geo" : "bounds"}|${o.meshAsset.boundsMin.join(",")}|${o.meshAsset.boundsMax.join(",")}`
+      : "";
+    // Mesh importé d'un projet Unity (ADR-0038) : vraie géométrie quand
+    // elle est en cache/IndexedDB, sinon placeholder filaire aux bounds
+    // (bonne échelle, jamais invisible) le temps du chargement ou si
+    // l'asset est absent de ce navigateur.
+    if (o.meshAsset) {
+      const assetId = o.meshAsset.assetId;
+      const geometry = assetId ? this.importedGeometry(assetId) : null;
+      if (geometry) {
+        const mesh = new THREE.Mesh(geometry, this.previewMaterial(o));
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+        mesh.name = "mesh";
+        group.add(mesh);
+      } else {
+        if (assetId) ensureImportedMesh(assetId);
+        const [minX, minY, minZ] = o.meshAsset.boundsMin;
+        const [maxX, maxY, maxZ] = o.meshAsset.boundsMax;
+        const size: Vec3 = [
+          Math.max(0.05, maxX - minX), Math.max(0.05, maxY - minY), Math.max(0.05, maxZ - minZ),
+        ];
+        const box = new THREE.Mesh(
+          new THREE.BoxGeometry(...size),
+          new THREE.MeshBasicMaterial({
+            color: "#ff7a1a", wireframe: true, transparent: true, opacity: 0.75,
+          }),
+        );
+        box.position.set((minX + maxX) / 2, (minY + maxY) / 2, (minZ + maxZ) / 2);
+        box.name = "mesh-placeholder";
+        group.add(box);
+        const fill = new THREE.Mesh(
+          new THREE.BoxGeometry(...size),
+          new THREE.MeshBasicMaterial({
+            color: o.color, transparent: true, opacity: 0.18, depthWrite: false,
+          }),
+        );
+        fill.position.copy(box.position);
+        fill.name = "mesh-placeholder-fill";
+        group.add(fill);
+      }
+      return group;
+    }
     const parts = COMPOSITE_PARTS[o.kind];
     if (parts) {
       for (const part of parts) {
@@ -2213,6 +2321,8 @@ export class Editor3D {
 
   dispose() {
     this.disposed = true;
+    this.unsubscribeImportedAssets?.();
+    this.unsubscribeImportedAssets = null;
     this.renderer.xr.removeEventListener("sessionstart", this.onVrSessionStart);
     this.renderer.xr.removeEventListener("sessionend", this.onVrSessionEnd);
     this.renderer.setAnimationLoop(null);
