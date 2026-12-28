@@ -117,8 +117,14 @@ Doc utilisateur : `docs/utilisateur/shaders.md` (`/docs/shaders`).
 - Modèles manquants : LODGroup (classe 205) aperçu sur le niveau le
   plus fin, niveaux supérieurs masqués aperçu seulement ;
   SkinnedMeshRenderer en pose de repos dite comme telle ;
-  placeholder orange toujours visible/sélectionnable (depthTest
-  false, même inactif/renderer désactivé), géométrie vide et formats
-  non décodés (.blend/.dae…) nommés dans le rapport `[Meshes]`.
+  placeholder orange visible/sélectionnable (même inactif/renderer
+  désactivé) en profondeur normale, étiquette du nom bornée à 3 m
+  monde contre-échelonnée et compensation de taille minimale en
+  monde ancêtres compris (`previewScale.ts`, ADR-0047 — jamais
+  dimensionnées en local puis multipliées par l'échelle glTF) ;
+  Canvas/texte pur RectTransform sans fond blanc ; géométrie vide
+  et formats non décodés (.blend/.dae…) nommés dans le rapport
+  `[Meshes]`.
 - Tests : `bun client/test-unity-transform.ts`,
-  `bun client/test-unity-to-three.ts`, `bun client/test-scene-compass.ts`.
+  `bun client/test-unity-to-three.ts`, `bun client/test-scene-compass.ts`,
+  `bun client/test-preview-scale.ts`.
