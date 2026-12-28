@@ -40,7 +40,7 @@ compteurs).
 | `client/src/shaders.ts`, `viewportResize.ts` | Catalogue des 31 shaders Unity/VRChat (source unique Inspector/aperçu/export/import/validations/WebMCP) + gate de resize anti-clignotement |
 | `client/src/udon.ts`, `udonAssist.ts`, `highlight.ts`, `ScriptEditor.tsx` | Sous-ensemble TS → UdonSharp, aide à l'écriture, coloration syntaxique |
 | `client/src/playSim.ts` | Simulation Play des scripts + interaction paramétrable par objet |
-| `client/src/projectZip.ts` | Import/export zip projet Unity (round-trip exact de notre export) |
+| `client/src/projectZip.ts` | Import/export zip projet Unity (round-trip exact de notre export) : **aucune limite de poids** (ADR-0034), Blob lu par tranches, répertoire + extraction des seuls fichiers reconnus en flux, zip64, progression, menu Open Project unique dans File |
 | `client/src/network.ts`, `projectSync.ts`, `roomLink.ts`, `pseudoStorage.ts` | Mesh WebRTC P2P, ops de sync (dont op `order` du réordonnancement Hierarchy), lien `?room=CODE`, pseudo local |
 | `client/src/hierarchy.ts` | Hiérarchie Unity-like (ADR-0033) : réordonner/parenter/déparenter/grouper (Empty parent), transform monde préservé au reparentage, cible de dépôt du drag — logique pure partagée UI/clavier/WebMCP |
 | `client/src/aiAgent.ts`, `AiPanel.tsx` | Agent IA intégré : LanguageModel Chrome d'abord, proxy Gemini ensuite |

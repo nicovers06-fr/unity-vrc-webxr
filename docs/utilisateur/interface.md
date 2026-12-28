@@ -56,7 +56,7 @@ Déplace par exemple Scripts ou Project dans la zone de droite (étroite) : le c
 ### File
 
 - **New Project…** : crée un nouveau projet (nom + modèle de départ, avec confirmation). Voir [Créer et gérer un projet](projet.md).
-- **Open Project… (.zip VRChat/Unity)** : ouvre un projet VRChat/Unity en zip — décompressé dans le navigateur, résumé + confirmation avant remplacement du projet courant (solo ou room), choix de scène si le zip en contient plusieurs. Notre export zip se rouvre en round-trip exact. Voir [Créer et gérer un projet](projet.md).
+- **Open Project… (.zip VRChat/Unity)** : ouvre un projet VRChat/Unity en zip, **sans limite de poids** (lu par tranches, seuls les fichiers reconnus sont extraits, progression affichée sur les gros zips, zip64 accepté) — résumé + confirmation avant remplacement du projet courant (solo ou room), choix de scène si le zip en contient plusieurs. Notre export zip se rouvre en round-trip exact. Voir [Créer et gérer un projet](projet.md).
 - **New Scene** : remplace la scène par le modèle Map VRChat par défaut (annulable par Undo).
 - **Open Scene… (.unity / .json)** : importe une scène exportée d'ici (JSON) ou une scène Unity en YAML texte (Force Text).
 - **Save** (Ctrl+S) : sauvegarde le projet côté serveur si tu es propriétaire.
@@ -72,7 +72,6 @@ Déplace par exemple Scripts ou Project dans la zone de droite (étroite) : le c
 
 - **Create** : même menu de création que GameObject.
 - **Import New Asset… (.unity / .json)** : comme File > Open Scene.
-- **Open Project… (.zip VRChat/Unity)** : comme File > Open Project.
 - **Create Prefab from Selected** : transforme l'objet sélectionné en prefab personnel réutilisable (Assets/Prefabs).
 - **Prefabs SDK VRChat (Packages)** : instancier un des 9 prefabs officiels du SDK Worlds (VRCWorld, VRCMirror, lecteurs vidéo AVPro/Unity, AvatarPedestal, VRCChair3, VRCPortalMarker, SimplePenSystem, Udon Variable Sync), ou ouvrir leur dossier dans Project.
 

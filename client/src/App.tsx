@@ -68,7 +68,8 @@ import {
 import { LayoutSeparator } from "./LayoutSeparator";
 import { AiPanel } from "./AiPanel";
 import {
-  importProjectZip, ProjectZipError, type ImportedProject,
+  importProjectZip, ProjectZipError,
+  type ImportedProject, type ProjectZipProgress,
 } from "./projectZip";
 import { readAiEnabled, writeAiEnabled } from "./aiAgent";
 import {
@@ -83,6 +84,16 @@ import {
   shouldShowCustomTitlebar, shouldShowFrameCustomHint, titlebarInsets, usePwa,
   writeFrameCustomHintDismissed,
 } from "./pwa";
+
+/** Taille lisible (o/Kio/Mio/Gio) pour la progression des gros imports. */
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return "?";
+  const units = ["o", "Kio", "Mio", "Gio", "Tio"];
+  let value = bytes;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) { value /= 1024; unit++; }
+  return `${value >= 100 || unit === 0 ? Math.round(value) : value.toFixed(1).replace(".", ",")} ${units[unit]}`;
+}
 
 type LogType = "log" | "warning" | "error";
 interface LogEntry { id: number; type: LogType; text: string; time: string }
@@ -484,11 +495,64 @@ export function App() {
   // choix de scène si le zip en contient plusieurs).
   const [pendingImport, setPendingImport] = useState<{
     fileName: string;
-    bytes: Uint8Array;
+    // Le File/Blob d'origine, relu par tranches si l'utilisateur change
+    // de scène : le zip n'est jamais gardé en entier en mémoire, quelle
+    // que soit sa taille (aucune limite de poids, ADR-0034).
+    source: Blob;
     result: ImportedProject;
   } | null>(null);
   const [importingProject, setImportingProject] = useState(false);
   const [importProjectError, setImportProjectError] = useState("");
+  // Progression d'import (zip projet, scène .unity/.json) : visible dès
+  // que l'import dure (gros fichiers), sans flash pour les petits.
+  const [importProgress, setImportProgress] = useState<{
+    fileName: string;
+    fileSize: number;
+    message: string;
+    file?: string;
+    doneBytes: number;
+    totalBytes: number;
+    doneFiles: number;
+    totalFiles: number;
+    visible: boolean;
+  } | null>(null);
+  const importProgressToken = useRef(0);
+  const importProgressLastAt = useRef(0);
+  const beginImportProgress = useCallback((fileName: string, fileSize: number): number => {
+    const token = ++importProgressToken.current;
+    importProgressLastAt.current = 0;
+    setImportProgress({
+      fileName, fileSize, message: "Ouverture du fichier…",
+      doneBytes: 0, totalBytes: 0, doneFiles: 0, totalFiles: 0, visible: false,
+    });
+    window.setTimeout(() => {
+      if (importProgressToken.current === token) {
+        setImportProgress((current) => (current ? { ...current, visible: true } : current));
+      }
+    }, 250);
+    return token;
+  }, []);
+  const updateImportProgress = useCallback((token: number, progress: ProjectZipProgress) => {
+    if (importProgressToken.current !== token) return;
+    const now = Date.now();
+    const finished = progress.totalBytes > 0 && progress.doneBytes >= progress.totalBytes;
+    if (!finished && now - importProgressLastAt.current < 80) return;
+    importProgressLastAt.current = now;
+    setImportProgress((current) => (current ? {
+      ...current,
+      message: progress.message,
+      file: progress.file,
+      doneBytes: progress.doneBytes,
+      totalBytes: progress.totalBytes,
+      doneFiles: progress.doneFiles,
+      totalFiles: progress.totalFiles,
+    } : current));
+  }, []);
+  const endImportProgress = useCallback((token: number) => {
+    if (importProgressToken.current !== token) return;
+    importProgressToken.current++;
+    setImportProgress(null);
+  }, []);
 
   // Pseudo STRICTEMENT local : pré-rempli depuis le localStorage de ce
   // navigateur uniquement (pseudoStorage.ts), jamais lu/écrit côté serveur.
@@ -1495,17 +1559,51 @@ export function App() {
     return imported;
   }, [setScene, log]);
 
+  // Import d'une scène seule (.unity YAML / .json) : lecture en flux
+  // avec progression, sans limite de poids imposée ; si le navigateur
+  // sature réellement, erreur française + détail brut, projet intact.
   const importFile = useCallback(async (file: File) => {
-    const text = await file.text();
+    const token = beginImportProgress(file.name, file.size);
     try {
-      importSceneText(text, file.name);
+      const decoder = new TextDecoder("utf-8");
+      const parts: string[] = [];
+      let done = 0;
+      const reader = file.stream().getReader();
+      for (;;) {
+        const { done: finished, value } = await reader.read();
+        if (finished) break;
+        if (!value || value.length === 0) continue;
+        done += value.length;
+        parts.push(decoder.decode(value, { stream: true }));
+        updateImportProgress(token, {
+          phase: "extraction",
+          message: `Lecture de la scène ${file.name}…`,
+          file: file.name,
+          doneBytes: done, totalBytes: file.size, doneFiles: 0, totalFiles: 1,
+        });
+      }
+      parts.push(decoder.decode());
+      updateImportProgress(token, {
+        phase: "analyse",
+        message: `Reconstruction de la scène ${file.name}…`,
+        file: file.name,
+        doneBytes: file.size, totalBytes: file.size, doneFiles: 1, totalFiles: 1,
+      });
+      importSceneText(parts.join(""), file.name);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      log(`Import refusé : ${msg}`, "error");
+      const raw = err instanceof Error ? `${err.name} : ${err.message}` : String(err);
+      const saturated = err instanceof RangeError
+        || /out of memory|allocation failed|invalid array length|string length/i.test(raw);
+      const msg = saturated
+        ? `Le navigateur a saturé en mémoire pendant la lecture de « ${file.name} » (${formatBytes(file.size)}) : l'éditeur n'impose aucune limite de poids, mais cette scène dépasse la mémoire disponible dans cet onglet. Ferme d'autres onglets puis réessaie. Projet courant intact.`
+        : err instanceof Error ? err.message : String(err);
+      log(`Import refusé (${file.name}) : ${msg} Détail brut : ${raw}`, "error");
       setNotice(msg);
       activateTab("console");
+    } finally {
+      endImportProgress(token);
     }
-  }, [importSceneText, log, activateTab]);
+  }, [importSceneText, log, activateTab, beginImportProgress, updateImportProgress, endImportProgress]);
 
   // ---- Play / Pause / Step ----
   const physicsStep = useCallback((dt: number) => {
@@ -2136,22 +2234,32 @@ export function App() {
   // tant que l'utilisateur n'a pas confirmé dans le dialogue (résumé,
   // choix de scène si plusieurs, avertissements). Un zip invalide laisse
   // le projet courant intact, erreur française + détail brut en Console.
-  const openProjectZipBytes = useCallback(async (
-    bytes: Uint8Array,
+  const openProjectZipSource = useCallback(async (
+    source: Blob,
     fileName: string,
     scenePath?: string,
   ): Promise<ImportedProject> => {
-    const result = await importProjectZip(bytes, { fileName, scenePath });
-    setImportProjectError("");
-    setPendingImport({ fileName, bytes, result });
-    return result;
-  }, []);
+    const token = beginImportProgress(fileName, source.size);
+    try {
+      const result = await importProjectZip(source, {
+        fileName,
+        scenePath,
+        onProgress: (progress) => updateImportProgress(token, progress),
+      });
+      setImportProjectError("");
+      setPendingImport({ fileName, source, result });
+      return result;
+    } finally {
+      endImportProgress(token);
+    }
+  }, [beginImportProgress, updateImportProgress, endImportProgress]);
 
   const openProjectZipFile = useCallback(async (file: File) => {
     try {
-      const bytes = new Uint8Array(await file.arrayBuffer());
-      const result = await openProjectZipBytes(bytes, file.name);
-      log(`Zip lu : ${file.name} — ${result.summary} Confirmation demandée avant de remplacer le projet courant.`);
+      // Le File est lu par tranches (projectZip.ts) : aucune limite de
+      // poids, les assets binaires du zip ne sont jamais chargés.
+      const result = await openProjectZipSource(file, file.name);
+      log(`Zip lu : ${file.name} (${formatBytes(file.size)}) — ${result.summary} Confirmation demandée avant de remplacer le projet courant.`);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       const detail = err instanceof ProjectZipError && err.detail ? ` Détail brut : ${err.detail}` : "";
@@ -2159,7 +2267,7 @@ export function App() {
       setNotice(msg);
       activateTab("console");
     }
-  }, [openProjectZipBytes, log, activateTab]);
+  }, [openProjectZipSource, log, activateTab]);
 
   // Applique un projet importé comme projet courant (confirmation UI ou
   // outil WebMCP consequential) : contexte solo ou room respecté, en room
@@ -2202,16 +2310,47 @@ export function App() {
     fileName: string,
     scenePath?: string,
   ): Promise<ImportedProject> => {
-    let bytes: Uint8Array;
+    // Décodage par morceaux vers un Blob, sans limite de poids imposée :
+    // jamais la chaîne binaire entière ni un second tableau complet.
+    const clean = base64.replace(/\s/g, "");
+    const token = beginImportProgress(fileName, Math.floor(clean.length * 3 / 4));
     try {
-      const binary = atob(base64.replace(/\s/g, ""));
-      bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0));
-    } catch {
-      throw new Error("zipBase64 illisible : ce n'est pas du base64 valide.");
+      const parts: Uint8Array[] = [];
+      const CHUNK = 1024 * 1024; // multiple de 4 : tranches base64 alignées
+      for (let at = 0; at < clean.length; at += CHUNK) {
+        let binary: string;
+        try {
+          binary = atob(clean.slice(at, at + CHUNK));
+        } catch (err) {
+          const raw = err instanceof Error ? `${err.name} : ${err.message}` : String(err);
+          if (err instanceof RangeError || /out of memory|allocation/i.test(raw)) {
+            throw new Error(`Le navigateur a saturé en mémoire pendant le décodage du zip en base64 « ${fileName} » : l'éditeur n'impose aucune limite de poids, mais ce zip dépasse la mémoire disponible dans cet onglet. Ouvre-le plutôt par File > Open Project… (lecture par tranches). Détail brut : ${raw}`);
+          }
+          throw new Error("zipBase64 illisible : ce n'est pas du base64 valide.");
+        }
+        parts.push(Uint8Array.from(binary, (c) => c.charCodeAt(0)));
+        updateImportProgress(token, {
+          phase: "repertoire",
+          message: "Décodage du zip reçu en base64…",
+          doneBytes: Math.min(clean.length, at + CHUNK),
+          totalBytes: clean.length,
+          doneFiles: 0, totalFiles: 0,
+        });
+        if (at + CHUNK < clean.length) {
+          await new Promise((resolve) => { setTimeout(resolve, 0); });
+        }
+      }
+      const source = new Blob(parts as BlobPart[]);
+      const result = await importProjectZip(source, {
+        fileName,
+        scenePath,
+        onProgress: (progress) => updateImportProgress(token, progress),
+      });
+      return await applyImportedProject(result, fileName);
+    } finally {
+      endImportProgress(token);
     }
-    const result = await importProjectZip(bytes, { fileName, scenePath });
-    return applyImportedProject(result, fileName);
-  }, [applyImportedProject]);
+  }, [applyImportedProject, beginImportProgress, updateImportProgress, endImportProgress]);
 
   const confirmPendingImport = useCallback(async () => {
     if (!pendingImport || importingProject) return;
@@ -2229,16 +2368,18 @@ export function App() {
     }
   }, [pendingImport, importingProject, applyImportedProject, log]);
 
-  // Choix d'une autre scène du même zip : réimport depuis les mêmes
-  // octets, toujours sans toucher au projet courant.
+  // Choix d'une autre scène du même zip : réimport depuis le même
+  // File/Blob, relu par tranches, toujours sans toucher au projet courant.
   const choosePendingImportScene = useCallback(async (scenePath: string) => {
     if (!pendingImport || importingProject) return;
     setImportingProject(true);
     setImportProjectError("");
+    const token = beginImportProgress(pendingImport.fileName, pendingImport.source.size);
     try {
-      const result = await importProjectZip(pendingImport.bytes, {
+      const result = await importProjectZip(pendingImport.source, {
         fileName: pendingImport.fileName,
         scenePath,
+        onProgress: (progress) => updateImportProgress(token, progress),
       });
       setPendingImport({ ...pendingImport, result });
     } catch (err) {
@@ -2247,9 +2388,10 @@ export function App() {
       setImportProjectError(`${msg}${detail}`);
       log(`Changement de scène du zip refusé : ${msg}${detail}`, "error");
     } finally {
+      endImportProgress(token);
       setImportingProject(false);
     }
-  }, [pendingImport, importingProject, log]);
+  }, [pendingImport, importingProject, log, beginImportProgress, updateImportProgress, endImportProgress]);
 
   const submitNewProject = useCallback(async () => {
     const name = cleanProjectName(newProjectName);
@@ -3803,7 +3945,7 @@ export function App() {
       },
       {
         name: "import_project_zip",
-        description: "Ouvre un projet VRChat/Unity depuis un zip en base64 (File > Open Project…) et l'importe comme projet courant du contexte solo ou room : décompression côté client, Assets/Scenes/*.unity YAML (scenePath pour choisir si plusieurs scènes, sinon la première en le signalant), scripts .cs Udon#/*.ts retrouvés attachés, matériaux, prefabs, ProjectSettings (nom, Blueprint ID). Notre propre export zip se rouvre en round-trip exact (scène, scripts attachés, Blueprint ID, prefabs). En room, seul le projet de la room est remplacé, diffusé aux autres créateurs et sauvegardé dans la room ; le solo mis de côté n'est pas touché. Zip invalide/sans scène/.unity binaire : refus en français, projet courant intact. DESTRUCTIF pour le projet du contexte courant.",
+        description: "Ouvre un projet VRChat/Unity depuis un zip en base64 (File > Open Project…) et l'importe comme projet courant du contexte solo ou room : décompression côté client en flux, sans aucune limite de poids imposée (seuls les fichiers reconnus sont extraits, les assets binaires ne sont jamais chargés, progression affichée), Assets/Scenes/*.unity YAML (scenePath pour choisir si plusieurs scènes, sinon la première en le signalant), scripts .cs Udon#/*.ts retrouvés attachés, matériaux, prefabs, ProjectSettings (nom, Blueprint ID). Notre propre export zip se rouvre en round-trip exact (scène, scripts attachés, Blueprint ID, prefabs). En room, seul le projet de la room est remplacé, diffusé aux autres créateurs et sauvegardé dans la room ; le solo mis de côté n'est pas touché. Zip invalide/sans scène/.unity binaire : refus en français, projet courant intact. DESTRUCTIF pour le projet du contexte courant.",
         inputSchema: schema({
           zipBase64: { type: "string", description: "Contenu du fichier .zip encodé en base64." },
           fileName: { type: "string", description: "Nom du fichier zip d'origine (défaut projet.zip, sert aux messages)." },
@@ -4571,7 +4713,6 @@ export function App() {
     Assets: [
       { label: "Create", children: createMenu(null) },
       { label: "Import New Asset… (.unity / .json)", action: () => fileInputRef.current?.click() },
-      { label: "Open Project… (.zip VRChat/Unity)", action: () => projectZipInputRef.current?.click() },
       { sep: true, label: "" },
       {
         label: "Create Prefab from Selected",
@@ -5997,6 +6138,9 @@ export function App() {
   // Haut de la barre de menus (pour les dropdowns fixed) : sous la
   // barre de titre maison quand elle est affichée (spacer overlay/aperçu).
   const menuBarTop = titlebar ? titlebar.spacerHeight : 0;
+  const importPercent = importProgress && importProgress.totalBytes > 0
+    ? Math.min(100, Math.floor(importProgress.doneBytes / importProgress.totalBytes * 100))
+    : null;
   return (
     <div className="flex flex-col h-dvh-safe bg-[var(--bg)] overflow-hidden select-none" onClick={() => { setOpenMenu(null); setContextMenu(null); setCompMenu(null); }}>
       <input
@@ -6799,6 +6943,51 @@ export function App() {
         </div>
       )}
 
+      {/* Progression d'import (gros zip projet / grosse scène) : lecture
+          en flux sans limite de poids, avancement visible. */}
+      {importProgress?.visible && (
+        <div className="fixed inset-0 z-[80] bg-black/55 flex items-center justify-center p-4" role="dialog" aria-label="Import en cours">
+          <div className="bg-[var(--surface)] border border-[var(--border)] rounded-md shadow-2xl w-full max-w-[480px] p-5 text-[13px]">
+            <h2 className="font-semibold">Ouverture de « {importProgress.fileName} »</h2>
+            <p className="text-[var(--dim)] mt-2" role="status" aria-live="polite">
+              {importProgress.message}
+            </p>
+            {importProgress.file && (
+              <p className="mono text-[11.5px] text-[var(--dim)] mt-1 truncate" title={importProgress.file}>
+                {importProgress.file}
+              </p>
+            )}
+            <div
+              className="mt-4 h-2.5 rounded bg-[var(--header)] overflow-hidden"
+              role="progressbar"
+              aria-label="Progression de l'import"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={importPercent ?? undefined}
+            >
+              <div
+                className="h-full bg-[var(--accent)] transition-[width] duration-150"
+                style={{ width: importPercent === null ? "8%" : `${Math.max(2, importPercent)}%` }}
+              />
+            </div>
+            <p className="text-[var(--dim)] mt-2 flex flex-wrap justify-between gap-2">
+              <span>
+                {importProgress.totalBytes > 0
+                  ? `${formatBytes(importProgress.doneBytes)} / ${formatBytes(importProgress.totalBytes)}${importPercent !== null ? ` (${importPercent} %)` : ""}`
+                  : "Préparation…"}
+                {importProgress.totalFiles > 0
+                  ? ` · ${importProgress.doneFiles}/${importProgress.totalFiles} fichier(s)`
+                  : ""}
+              </span>
+              <span>Fichier : {formatBytes(importProgress.fileSize)}, sans limite de poids</span>
+            </p>
+            <p className="text-[var(--dim)] mt-2">
+              Seuls les fichiers reconnus du projet sont extraits ; les assets binaires ne sont pas chargés. Ton projet courant ne changera qu'après confirmation.
+            </p>
+          </div>
+        </div>
+      )}
+
       {/* File > Open Project… (.zip) : résumé + confirmation avant
           remplacement du projet courant, choix de scène si plusieurs. */}
       {pendingImport && (
@@ -7163,7 +7352,7 @@ export function App() {
               <li>Multi : mesh P2P WebRTC, ~8 joueurs max. Sans TURN, certains NAT stricts bloquent le P2P direct (présence et scène restent synchronisées via le serveur, le vocal peut échouer).</li>
               <li>WebXR : bouton « Entrer en VR » si le navigateur/casque supporte immersive-vr, avec les deux manettes (rayons, sélection, saisie au grip, déplacement aux sticks). Dans une fenêtre intégrée sans permission WebXR, l'entrée VR est bloquée par le navigateur : ouvre l'espace en plein écran dans le navigateur du casque pour l'activer, sinon bureau complet.</li>
               <li>Import .unity : YAML texte uniquement ; un .unity binaire est refusé avec explication.</li>
-              <li>File &gt; Open Project… : ouvre un projet VRChat/Unity en .zip (décompressé dans le navigateur, confirmation avant remplacement du projet courant solo ou room, choix de scène si plusieurs). Notre export zip se rouvre en round-trip exact ; un zip Unity générique est relu au mieux (scène, scripts attachés, matériaux, prefabs, Blueprint ID), assets binaires signalés non importés.</li>
+              <li>File &gt; Open Project… : ouvre un projet VRChat/Unity en .zip, <strong>sans limite de poids</strong> (le fichier est lu par tranches, seuls les fichiers reconnus sont extraits en flux avec progression affichée, les assets binaires ne sont jamais chargés ; zip64 accepté). Confirmation avant remplacement du projet courant solo ou room, choix de scène si plusieurs. Notre export zip se rouvre en round-trip exact ; un zip Unity générique est relu au mieux (scène, scripts attachés, matériaux, prefabs, Blueprint ID), assets binaires signalés non importés.</li>
               <li>Agent IA : l'explication « IA locale indisponible » n'apparaît qu'une fois au début de la conversation ; actions et statuts avant la réponse finale se replient dans le bloc Réflexion (déplié pendant le travail, replié ensuite).</li>
             </ul>
           </div>

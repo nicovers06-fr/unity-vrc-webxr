@@ -25,11 +25,19 @@ Fichiers : `client/src/projectZip.ts`, `model.ts` (`buildUnityExport`,
 
 ## Import
 
-- `File > Open Project…` / outil `import_project_zip` : zip base64,
-  `fileName`/`scenePath` optionnels, résumé + avertissements renvoyés,
-  confirmation avant remplacement du contexte courant (solo ou room,
-  jamais l'autre). Round-trip exact de **notre** export ; un projet Unity
-  tiers est importé au mieux avec avertissements explicites.
+- `File > Open Project…` (menu unique, pas dans Assets) / outil
+  `import_project_zip` : zip base64, `fileName`/`scenePath` optionnels,
+  résumé + avertissements renvoyés, confirmation avant remplacement du
+  contexte courant (solo ou room, jamais l'autre). Round-trip exact de
+  **notre** export ; un projet Unity tiers est importé au mieux avec
+  avertissements explicites.
+- **Aucune limite de poids** (ADR-0034) : ne jamais réintroduire de
+  plafond (taille zip/entrées/décompressé/fichier/scripts). Source
+  `Blob`/`File` lue par tranches, répertoire central en flux, seuls les
+  fichiers reconnus extraits en flux (CRC + décodage incrémentaux),
+  assets binaires jamais lus, zip64 accepté, progression affichée.
+  Garde-fous conservés : zip slip, CRC, multi-disques/chiffré. Saturation
+  navigateur réelle = erreur française + détail brut.
 - `.unity` binaire = refus expliqué (YAML texte uniquement) ; JSON de
   scène rétrocompatible (`normalizeVrc`, anciens champs tolérés).
 

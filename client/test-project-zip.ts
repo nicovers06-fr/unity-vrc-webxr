@@ -5,7 +5,10 @@
 // Round-trip exact export -> import (scène, scripts attachés, Blueprint ID,
 // prefabs), import générique Unity déflaté (multi-scènes + choix, scripts
 // retrouvés attachés par GUID, matériaux, prefabs, ProjectSettings), zip
-// invalide / sans scène / .unity binaire / zip slip refusés proprement.
+// invalide / sans scène / .unity binaire / zip slip refusés proprement,
+// et AUCUNE limite de poids (ADR-0034) : zip > 100 Mio lu par tranches
+// depuis un Blob, zip64, > 5 000 entrées, > 500 scripts, fichier texte
+// > 20 Mio, progression rapportée, menu Open Project unique (File).
 import {
   buildUnityExport, defaultScene, makeObject, validateVRChat, zipFiles,
   type ProjectPrefab,
@@ -182,7 +185,7 @@ MonoBehaviour:
     { path: "MonMonde/ProjectSettings/ProjectVersion.txt", content: "m_EditorVersion: 2022.3.22f1\n" },
     { path: "MonMonde/Assets/Textures/mur.png", content: "PNG factice" },
   ]);
-  check("générique : 2 scènes listées", listProjectZipScenes(bytes).length === 2);
+  check("générique : 2 scènes listées", (await listProjectZipScenes(bytes)).length === 2);
   const imported = await importProjectZip(bytes);
   check("générique : première scène par défaut + avertissement multi-scènes",
     imported.scenePath.endsWith("Main.unity")
@@ -332,5 +335,188 @@ Transform:
   await expectError("refus : CRC incohérent", corrupted, /CRC|corrompu/);
 }
 
-console.log(failed ? "TEST ZIP PROJET : ÉCHEC" : "TEST ZIP PROJET : OK (round-trip exact, générique Unity, refus propres)");
+// 5. Aucune limite de poids (ADR-0034) : anciens plafonds tous dépassés.
+{
+  const sceneYaml = "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!1 &100\nGameObject:\n  m_Component:\n  - component: {fileID: 101}\n  m_Layer: 0\n  m_Name: GrosProjet\n  m_TagString: Untagged\n  m_IsActive: 1\n--- !u!4 &101\nTransform:\n  m_GameObject: {fileID: 100}\n  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}\n  m_LocalPosition: {x: 0, y: 0, z: 0}\n  m_LocalScale: {x: 1, y: 1, z: 1}\n  m_Children: []\n  m_Father: {fileID: 0}\n";
+  const encoder = new TextEncoder();
+
+  // 5a. Zip de plus de 100 Mio (ancien plafond) : un gros asset binaire
+  // stocké, jamais lu ; la source Blob est lue par tranches.
+  {
+    const sceneData = encoder.encode(sceneYaml);
+    const bigSize = 112 * 1024 * 1024;
+    const entriesMeta = [
+      { path: "Assets/Scenes/Main.unity", data: sceneData, size: sceneData.length, crc: crc32(sceneData) },
+      { path: "Assets/Textures/enorme.png", data: null, size: bigSize, crc: 0 },
+    ];
+    const parts: BlobPart[] = [];
+    const central: Uint8Array[] = [];
+    let offset = 0;
+    for (const meta of entriesMeta) {
+      const name = encoder.encode(meta.path);
+      const local = new DataView(new ArrayBuffer(30));
+      local.setUint32(0, 0x04034b50, true);
+      local.setUint16(4, 20, true);
+      local.setUint16(8, 0, true);
+      local.setUint32(14, meta.crc, true);
+      local.setUint32(18, meta.size, true);
+      local.setUint32(22, meta.size, true);
+      local.setUint16(26, name.length, true);
+      parts.push(new Uint8Array(local.buffer), name);
+      if (meta.data) parts.push(meta.data as BlobPart);
+      else {
+        const chunk = new Uint8Array(8 * 1024 * 1024);
+        for (let sent = 0; sent < bigSize; sent += chunk.length) parts.push(chunk as BlobPart);
+      }
+      const cen = new DataView(new ArrayBuffer(46));
+      cen.setUint32(0, 0x02014b50, true);
+      cen.setUint16(4, 20, true);
+      cen.setUint16(6, 20, true);
+      cen.setUint32(16, meta.crc, true);
+      cen.setUint32(20, meta.size, true);
+      cen.setUint32(24, meta.size, true);
+      cen.setUint16(28, name.length, true);
+      cen.setUint32(42, offset, true);
+      central.push(new Uint8Array(cen.buffer), name);
+      offset += 30 + name.length + meta.size;
+    }
+    const centralSize = central.reduce((sum, c) => sum + c.length, 0);
+    const end = new DataView(new ArrayBuffer(22));
+    end.setUint32(0, 0x06054b50, true);
+    end.setUint16(8, entriesMeta.length, true);
+    end.setUint16(10, entriesMeta.length, true);
+    end.setUint32(12, centralSize, true);
+    end.setUint32(16, offset, true);
+    const blob = new Blob([...parts, ...central, new Uint8Array(end.buffer)]);
+    check("sans limite : zip de plus de 100 Mio construit", blob.size > 100 * 1024 * 1024,
+      `${Math.round(blob.size / 1024 / 1024)} Mio`);
+    const phases: string[] = [];
+    const imported = await importProjectZip(blob, {
+      fileName: "gros-projet.zip",
+      onProgress: (p) => { if (phases[phases.length - 1] !== p.phase) phases.push(p.phase); },
+    });
+    check("sans limite : zip > 100 Mio ouvert, asset binaire signalé non chargé",
+      imported.scene.objects.some((o) => o.name === "GrosProjet")
+      && imported.warnings.some((w) => /asset\(s\) binaire/.test(w)));
+    check("sans limite : progression rapportée (répertoire, extraction, analyse)",
+      phases.join(",") === "repertoire,extraction,analyse", phases.join(","));
+  }
+
+  // 5b. Zip64 : sentinelles dans l'EOCD et le répertoire central,
+  // vraies valeurs dans l'enregistrement zip64 et les champs extra.
+  {
+    const files = [
+      { path: "Assets/Scenes/Main.unity", content: sceneYaml },
+      { path: "Assets/Scripts/Zip64.cs", content: "public class Zip64 : UdonSharpBehaviour {}\n" },
+    ];
+    const chunks: Uint8Array[] = [];
+    const central: Uint8Array[] = [];
+    let offset = 0;
+    for (const file of files) {
+      const name = encoder.encode(file.path);
+      const data = encoder.encode(file.content);
+      const crc = crc32(data);
+      const local = new DataView(new ArrayBuffer(30));
+      local.setUint32(0, 0x04034b50, true);
+      local.setUint16(4, 45, true);
+      local.setUint32(14, crc, true);
+      local.setUint32(18, data.length, true);
+      local.setUint32(22, data.length, true);
+      local.setUint16(26, name.length, true);
+      chunks.push(new Uint8Array(local.buffer), name, data);
+      const extra = new DataView(new ArrayBuffer(4 + 24));
+      extra.setUint16(0, 0x0001, true);
+      extra.setUint16(2, 24, true);
+      extra.setBigUint64(4, BigInt(data.length), true);
+      extra.setBigUint64(12, BigInt(data.length), true);
+      extra.setBigUint64(20, BigInt(offset), true);
+      const cen = new DataView(new ArrayBuffer(46));
+      cen.setUint32(0, 0x02014b50, true);
+      cen.setUint16(4, 45, true);
+      cen.setUint16(6, 45, true);
+      cen.setUint32(16, crc, true);
+      cen.setUint32(20, 0xffffffff, true);
+      cen.setUint32(24, 0xffffffff, true);
+      cen.setUint16(28, name.length, true);
+      cen.setUint16(30, extra.byteLength, true);
+      cen.setUint32(42, 0xffffffff, true);
+      central.push(new Uint8Array(cen.buffer), name, new Uint8Array(extra.buffer));
+      offset += 30 + name.length + data.length;
+    }
+    const centralSize = central.reduce((sum, c) => sum + c.length, 0);
+    const zip64Record = new DataView(new ArrayBuffer(56));
+    zip64Record.setUint32(0, 0x06064b50, true);
+    zip64Record.setBigUint64(4, 44n, true);
+    zip64Record.setUint16(12, 45, true);
+    zip64Record.setUint16(14, 45, true);
+    zip64Record.setBigUint64(24, BigInt(files.length), true);
+    zip64Record.setBigUint64(32, BigInt(files.length), true);
+    zip64Record.setBigUint64(40, BigInt(centralSize), true);
+    zip64Record.setBigUint64(48, BigInt(offset), true);
+    const locator = new DataView(new ArrayBuffer(20));
+    locator.setUint32(0, 0x07064b50, true);
+    locator.setBigUint64(8, BigInt(offset + centralSize), true);
+    locator.setUint32(16, 1, true);
+    const end = new DataView(new ArrayBuffer(22));
+    end.setUint32(0, 0x06054b50, true);
+    end.setUint16(8, 0xffff, true);
+    end.setUint16(10, 0xffff, true);
+    end.setUint32(12, 0xffffffff, true);
+    end.setUint32(16, 0xffffffff, true);
+    const all = [...chunks, ...central,
+      new Uint8Array(zip64Record.buffer), new Uint8Array(locator.buffer),
+      new Uint8Array(end.buffer)];
+    const bytes = new Uint8Array(all.reduce((sum, c) => sum + c.length, 0));
+    let pos = 0;
+    for (const chunk of all) { bytes.set(chunk, pos); pos += chunk.length; }
+    const imported = await importProjectZip(bytes);
+    check("sans limite : zip64 ouvert (scène + script)",
+      imported.scene.objects.some((o) => o.name === "GrosProjet")
+      && imported.scene.scripts.some((s) => s.name === "Zip64"));
+  }
+
+  // 5c. Plus de 5 000 entrées et plus de 500 scripts : tous importés.
+  {
+    const files = [{ path: "Assets/Scenes/Main.unity", content: sceneYaml }];
+    for (let i = 0; i < 501; i++) {
+      files.push({
+        path: `Assets/Scripts/Script${i}.cs`,
+        content: `public class Script${i} : UdonSharpBehaviour {}\n`,
+      });
+    }
+    for (let i = 0; i < 4600; i++) {
+      files.push({ path: `Assets/Docs/note${i}.txt`, content: "note\n" });
+    }
+    const imported = await importProjectZip(await makeZip(files));
+    check("sans limite : > 5 000 entrées, 501 scripts tous importés",
+      imported.scene.scripts.length === 501
+      && !imported.warnings.some((w) => /seuls les/.test(w)),
+      `${imported.scene.scripts.length} scripts`);
+  }
+
+  // 5d. Fichier texte de plus de 20 Mio une fois décompressé.
+  {
+    const bigScript = `public class Enorme : UdonSharpBehaviour {}\n//${"a".repeat(21 * 1024 * 1024)}\n`;
+    const imported = await importProjectZip(await makeZip([
+      { path: "Assets/Scenes/Main.unity", content: sceneYaml },
+      { path: "Assets/Scripts/Enorme.cs", content: bigScript },
+    ]));
+    check("sans limite : script de plus de 20 Mio importé en entier",
+      (imported.scene.scripts[0]?.source.length ?? 0) > 20 * 1024 * 1024);
+  }
+
+  // 5e. Menu Open Project unique : dans File, plus dans Assets.
+  {
+    const { readFileSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const app = readFileSync(join(import.meta.dir, "src", "App.tsx"), "utf8");
+    const occurrences = app.split('{ label: "Open Project… (.zip VRChat/Unity)"').length - 1;
+    const assetsMenu = app.slice(app.indexOf("    Assets: ["), app.indexOf("    GameObject:"));
+    check("menu : Open Project une seule fois, dans File (absent d'Assets)",
+      occurrences === 1 && !assetsMenu.includes("Open Project"),
+      `${occurrences} occurrence(s)`);
+  }
+}
+
+console.log(failed ? "TEST ZIP PROJET : ÉCHEC" : "TEST ZIP PROJET : OK (round-trip exact, générique Unity, refus propres, aucune limite de poids)");
 process.exit(failed ? 1 : 0);

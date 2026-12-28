@@ -30,7 +30,7 @@ Ce que fait la création, en toute transparence :
 
 Tu peux **ouvrir un projet VRChat/Unity sous forme de zip** : il est décompressé dans ton navigateur et importé comme **projet courant**.
 
-1. Menu **File > Open Project… (.zip VRChat/Unity)** (aussi dans **Assets**), puis choisis le fichier `.zip` du projet.
+1. Menu **File > Open Project… (.zip VRChat/Unity)**, puis choisis le fichier `.zip` du projet. **Aucune limite de poids** : un gros projet Unity (plusieurs centaines de Mio, voire plusieurs Gio en zip64) s'ouvre aussi — le fichier est lu par tranches, seuls les fichiers reconnus du projet sont extraits (avec une **progression affichée** pendant les gros imports), les textures/meshes/audio du zip ne sont jamais chargés en mémoire.
 2. Un dialogue résume ce qui a été lu — nom du projet, scène, nombre d'objets, scripts (et combien sont attachés), prefabs, Blueprint ID, avertissements éventuels — et ce qui va arriver à ton projet actuel. **Rien n'est remplacé tant que tu n'as pas cliqué sur « Ouvrir le projet »** ; Annuler laisse tout intact.
 3. Si le zip contient **plusieurs scènes**, le dialogue te laisse **choisir celle à ouvrir** (la première de `Assets/Scenes` est proposée par défaut).
 
@@ -39,7 +39,7 @@ Ce qui est reconnu dans le zip :
 - **Notre propre export** (Builder pour VRChat) : réouverture en **round-trip exact** — même scène, mêmes scripts attachés, même Blueprint ID, mêmes prefabs. Exporter puis rouvrir redonne le même projet.
 - **Un zip de projet Unity/VRChat générique** : scène `Assets/Scenes/*.unity` en **YAML texte** (Force Text ; un `.unity` binaire est refusé avec explication), scripts `Assets/**/*.cs` (Udon#) et `*.ts` — **retrouvés attachés** à leurs objets via les GUID des `.meta` —, matériaux `.mat` (couleur, roughness, metalness), prefabs `.prefab` (objet racine), `ProjectSettings` (nom du projet, version Unity), et le **Blueprint ID** s'il est présent dans la scène, le descriptor ou les réglages.
 - Les **assets binaires** (textures, meshes FBX, audio, animations…) ne sont pas importés — l'éditeur travaille en primitives — mais ils sont **comptés et signalés** dans le dialogue, jamais perdus en silence : réimporte-les dans Unity au moment du Build & Publish.
-- Garde-fous : zip de 100 Mio maximum, 5 000 fichiers, chemins dangereux refusés. Un zip invalide, sans scène ou corrompu est refusé avec un message en français (détail brut en Console) et **ton projet courant reste intact**.
+- Garde-fous (ce ne sont pas des limites de poids) : chemins dangereux (traversée de dossier) refusés, sommes de contrôle vérifiées. Un zip invalide, sans scène ou corrompu est refusé avec un message en français (détail brut en Console) et **ton projet courant reste intact**. Si le navigateur sature réellement en mémoire sur un projet énorme, le message le dit tel quel, avec le détail brut.
 
 L'ouverture remplace le projet du **contexte courant** uniquement, comme New Project : en room, seul le projet de la room est remplacé, diffusé aux autres créateurs et sauvegardé dans la room (ton solo mis de côté n'est pas touché) ; en solo, seul ton projet solo est remplacé. Les prefabs importés remplacent ceux du contexte courant, le Blueprint ID vient du zip, sélection et historique Undo/Redo sont réinitialisés. Un agent peut faire la même chose avec l'outil WebMCP `import_project_zip` (zip en base64, confirmation requise).
 
