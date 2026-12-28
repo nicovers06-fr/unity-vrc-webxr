@@ -641,6 +641,7 @@ function parseMaterial(
     `#${chan(c[0])}${chan(c[1])}${chan(c[2])}`;
   const baseColor = colors.get("_Color") ?? colors.get("_BaseColor")
     ?? colors.get("_TintColor") ?? colors.get("_MainColor")
+    ?? colors.get("_Tint") ?? colors.get("_AlbedoColor")
     ?? [1, 1, 1, 1] as [number, number, number, number];
   const material: Partial<MaterialSettings> = {
     opacity: Math.max(0, Math.min(1, baseColor[3])),
@@ -660,9 +661,15 @@ function parseMaterial(
   const bumpScale = floats.get("_BumpScale") ?? floats.get("_NormalScale");
   if (bumpScale !== undefined) material.normalScale = bumpScale;
   if (floats.get("_Cull") === 0) material.doubleSided = true;
-  const keywords = new Set(
-    [...text.matchAll(/^ {2}- (_[A-Z0-9_]+)\s*$/gm)].map((m) => m[1] ?? ""),
-  );
+  // Mots-clés actifs seulement : m_ValidKeywords (m_InvalidKeywords
+  // liste les mots-clés REFUSÉS par le shader — les compter rendait
+  // transparent un matériau opaque, ou l'inverse selon le cas).
+  const keywords = new Set<string>();
+  const validBlock = /^ {2}m_ValidKeywords:\s*\n((?: {2}- _[A-Z0-9_]+\s*\n?)+)/m
+    .exec(text)?.[1] ?? "";
+  for (const m of validBlock.matchAll(/- (_[A-Z0-9_]+)/g)) {
+    keywords.add(m[1] ?? "");
+  }
   // Ancien format Unity : m_ShaderKeywords: _ALPHABLEND_ON _EMISSION
   // sur une seule ligne (matériaux créés avant m_ValidKeywords) —
   // sans lui, un matériau transparent/invisible redevenait opaque
@@ -672,12 +679,34 @@ function parseMaterial(
       if (/^_[A-Z0-9_]+$/.test(kw)) keywords.add(kw);
     }
   }
-  const mode = floats.get("_Mode") ?? floats.get("_Surface");
-  if (keywords.has("_ALPHATEST_ON") || mode === 1) material.renderMode = "cutout";
+  // _Mode (Standard Built-in) : 0 opaque, 1 cutout, 2 fade,
+  // 3 transparent. _Surface (URP) : 0 opaque, 1 transparent — les
+  // confondre rendait un transparent URP en cutout (alpha ignoré,
+  // blanc opaque, ADR-0052). _AlphaClip (URP) = 1 : cutout.
+  const mode = floats.get("_Mode");
+  const surface = floats.get("_Surface");
+  if (keywords.has("_ALPHATEST_ON") || mode === 1
+    || floats.get("_AlphaClip") === 1) material.renderMode = "cutout";
   else if (keywords.has("_ALPHABLEND_ON") || mode === 2) material.renderMode = "fade";
-  else if (keywords.has("_ALPHAPREMULTIPLY_ON") || mode === 3) {
+  else if (keywords.has("_ALPHAPREMULTIPLY_ON") || mode === 3
+    || (mode === undefined && surface === 1)) {
     material.renderMode = "transparent";
-  } else if (mode === 0) material.renderMode = "opaque";
+  } else if (mode === 0 || surface === 0) material.renderMode = "opaque";
+  // Blend explicite du .mat (Standard réglé à la main, shaders
+  // VRChat/Poiyomi, Legacy Transparent) : _SrcBlend/_DstBlend en
+  // enum BlendMode Unity (SrcAlpha=5, One=1, OneMinusSrcAlpha=10).
+  // SrcAlpha/OneMinusSrcAlpha ou One/OneMinusSrcAlpha = alpha
+  // blending même sans _Mode ni mot-clé ni queue personnalisée
+  // (m_CustomRenderQueue: -1 = queue du shader, ADR-0052).
+  if (!material.renderMode || material.renderMode === "opaque") {
+    const src = floats.get("_SrcBlend");
+    const dst = floats.get("_DstBlend");
+    if ((src === 5 || src === 1) && dst === 10) {
+      material.renderMode = src === 1 ? "transparent" : "fade";
+    } else if (src === 5 && dst === 1) {
+      material.renderMode = "transparent";
+    }
+  }
   // File de rendu personnalisée (shaders Legacy/Transparent, VRChat
   // Mobile…) : queue >= 3000 = transparent dans Unity même sans
   // _Mode ni mot-clé ; 2450 = alpha-test. Sans ça, l'alpha de la
@@ -803,6 +832,26 @@ function parseMaterial(
       material.shaderId = spec.id;
       material.sourceShaderName = spec.name;
     }
+  }
+  // Shader custom du zip : sa transparence vit dans le ShaderLab
+  // (Tags RenderType/Queue, Blend, ZWrite, Cull), pas dans le .mat
+  // (m_CustomRenderQueue: -1, aucun _Mode) — sans la relire, un
+  // support transparent custom (TunnelOverlay de la vallée :
+  // RenderType=Transparent, Blend SrcAlpha OneMinusSrcAlpha,
+  // ZWrite Off, _Color.a piloté) rendait blanc opaque (ADR-0052).
+  if (custom && (!material.renderMode || material.renderMode === "opaque")) {
+    const code = custom.code;
+    if (/RenderType\s*=\s*"?TransparentCutout/i.test(code)
+      || /Queue\s*=\s*"?AlphaTest/i.test(code)) {
+      material.renderMode = "cutout";
+      if (material.cutoff === undefined) material.cutoff = 0.5;
+    } else if (/RenderType\s*=\s*"?Transparent/i.test(code)
+      || /Queue\s*=\s*"?(Transparent|Overlay)/i.test(code)
+      || /Blend\s+(SrcAlpha|One)\s+OneMinusSrcAlpha/i.test(code)
+      || /Blend\s+SrcAlpha\s+One\b/i.test(code)) {
+      material.renderMode = "transparent";
+    }
+    if (/^\s*Cull\s+Off\b/im.test(code)) material.doubleSided = true;
   }
   const gloss = floats.get("_Glossiness") ?? floats.get("_Smoothness");
   const metallic = floats.get("_Metallic");
@@ -998,6 +1047,9 @@ async function importProjectZipInner(
     terrains: 0, textures: 0,
   };
   const unresolvedMeshReasons = new Map<string, number>();
+  // Supports FBX sans matériau rendus invisibles (ADR-0052) :
+  // information, pas un échec — ligne dédiée du rapport.
+  const invisibleSupportReasons = new Map<string, number>();
   const unresolvedPrefabReasons = new Map<string, number>();
   // Noms d'exemple par raison (rapport regroupé mais concret : on sait
   // QUELS objets/assets manquent, sans 41 lignes).
@@ -2077,12 +2129,29 @@ async function importProjectZipInner(
     importStats.meshesResolved++;
     // Matériaux embarqués du modèle (nœud portant cette géométrie) :
     // appliqués si le renderer de la scène n'a pas de .mat explicite.
-    const node = model.nodes.find(
-      (n) => n.geometryIndex === pick.index && n.materialIndices?.length,
-    ) ?? model.nodes.find((n) => n.materialIndices?.length);
+    // Le nœud exact fait foi : géométrie FBX sans matériau connecté
+    // = support invisible (ADR-0052), pas le matériau d'un autre
+    // nœud pris en repli (il peignait le support en bois/dalle).
+    const exactNode = model.nodes.find(
+      (n) => n.geometryIndex === pick.index,
+    );
+    const node = exactNode?.materialIndices?.length
+      ? exactNode
+      : exactNode
+        ? undefined
+        : model.nodes.find((n) => n.materialIndices?.length);
     if (node?.materialIndices?.length) {
       applyEmbeddedSlots(
         o, await embeddedMaterialSlots(model, node.materialIndices, path),
+      );
+    } else if (exactNode && model.format === "fbx"
+      && exactNode.materialIndices !== undefined
+      && !o.materials?.length && !o.material.sourceMaterialGuid) {
+      o.rendererEnabled = false;
+      noteReason(
+        invisibleSupportReasons,
+        "géométrie FBX sans matériau connecté (support de collision invisible dans Unity, renderer désactivé dans l'aperçu, mesh et collider conservés)",
+        `« ${o.name} » (${baseName(path)})`,
       );
     }
   };
@@ -3123,6 +3192,25 @@ async function importProjectZipInner(
                 o,
                 await embeddedMaterialSlots(model, node.materialIndices, path),
               );
+            } else if (model.format === "fbx"
+              && node.materialIndices !== undefined) {
+              // Géométrie FBX sans aucun matériau connecté : support
+              // de collision invisible dans Unity (« Collision
+              // tablier passerelle », « Collision escalier
+              // terrasse » de la vallée — les seuls nœuds sans
+              // matériau du FBX réel, panneaux blancs entre les
+              // garde-corps et marches blanches sur la capture
+              // v50). Sans ça, l'objet gardait la couleur par
+              // défaut opaque. Mesh/collider/sélection conservés,
+              // renderer désactivé comme Unity (ADR-0052). OBJ et
+              // glTF gardent leur matériau par défaut (spec glTF :
+              // blanc) : seul le FBX sans matériau est un support.
+              o.rendererEnabled = false;
+              noteReason(
+                invisibleSupportReasons,
+                "géométrie FBX sans matériau connecté (support de collision invisible dans Unity, renderer désactivé dans l'aperçu, mesh et collider conservés)",
+                `« ${node.name} » (${baseName(path)})`,
+              );
             }
           }
           nodeObjects.push(o);
@@ -3389,6 +3477,11 @@ async function importProjectZipInner(
   if (importStats.prefabsUnresolved > 0) {
     warnings.push(
       `[Prefabs] ${importStats.prefabsUnresolved} instance(s) non dépliée(s), placeholder visible au nom/transform de l'instance : ${grouped(unresolvedPrefabReasons)}.`,
+    );
+  }
+  if (invisibleSupportReasons.size > 0) {
+    warnings.push(
+      `[Meshes] Supports invisibles : ${grouped(invisibleSupportReasons)}.`,
     );
   }
   if (importStats.meshesUnresolved > 0) {

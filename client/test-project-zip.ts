@@ -1716,5 +1716,207 @@ ${texSlot("_Texture2D_9f3a", G.sgTex)}    m_Colors:
     JSON.stringify(byName("ImageEnfant")?.material));
 }
 
+
+// 13. Supports transparents pont/escalier (ADR-0052, capture v50) :
+// dans le FBX réel de la vallée, « Collision tablier passerelle »
+// (432 tris) et « Collision escalier terrasse » (30 tris) sont les
+// seuls nœuds géométrie SANS matériau connecté — rendus blancs
+// opaques (panneaux entre garde-corps, marches blanches). Plus :
+// blend _SrcBlend/_DstBlend sans _Mode, shader custom transparent
+// (Tags/Blend ShaderLab, _Color.a 0 type TunnelOverlay réel),
+// _Surface URP transparent (pas cutout), mot-clé invalide ignoré.
+{
+  const G = {
+    fbx: "e1".repeat(16), blendMat: "e2".repeat(16),
+    overlayMat: "e3".repeat(16), overlayShader: "e4".repeat(16),
+    urpMat: "e5".repeat(16), invalidMat: "e6".repeat(16),
+  };
+  const geom = (id: number, name: string) => `
+  Geometry: ${id}, "Geometry::${name}", "Mesh" {
+    Vertices: *9 { a: 0,0,0, 100,0,0, 0,100,0 }
+    PolygonVertexIndex: *3 { a: 0,1,-3 }
+  }`;
+  const model = (id: number, name: string, x: number) => `
+  Model: ${id}, "Model::${name}", "Mesh" {
+    Properties70:  {
+      P: "Lcl Translation", "Lcl Translation", "", "A",${x},0,0
+    }
+  }`;
+  const fbx = `; FBX 7.4.0 project file
+GlobalSettings:  {
+  Properties70:  {
+    P: "UnitScaleFactor", "double", "Number", "",100
+  }
+}
+Objects:  {${geom(1001, "Passerelle tablier")}${geom(1002, "Collision tablier passerelle")}${geom(1003, "Collision escalier terrasse")}
+  Material: 3001, "Material::Bois clair", "" {
+    Properties70:  {
+      P: "DiffuseColor", "Color", "", "A",0.56,0.31,0.13
+    }
+  }${model(2001, "Passerelle · tablier cintré et garde-corps", 0)}${model(2002, "Collision tablier passerelle", 200)}${model(2003, "Collision escalier terrasse", 400)}
+}
+Connections:  {
+  C: "OO",1001,2001
+  C: "OO",1002,2002
+  C: "OO",1003,2003
+  C: "OO",3001,2001
+  C: "OO",2001,0
+  C: "OO",2002,0
+  C: "OO",2003,0
+}
+`;
+  const go = (id: number, name: string, matGuid: string) => `--- !u!1 &${id}
+GameObject:
+  m_Component:
+  - component: {fileID: ${id + 1}}
+  - component: {fileID: ${id + 2}}
+  - component: {fileID: ${id + 3}}
+  m_Layer: 0
+  m_Name: ${name}
+  m_TagString: Untagged
+  m_IsActive: 1
+--- !u!4 &${id + 1}
+Transform:
+  m_GameObject: {fileID: ${id}}
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 0, y: 0, z: 0}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_Children: []
+  m_Father: {fileID: 0}
+--- !u!33 &${id + 2}
+MeshFilter:
+  m_GameObject: {fileID: ${id}}
+  m_Mesh: {fileID: 10202, guid: 0000000000000000e000000000000000, type: 0}
+--- !u!23 &${id + 3}
+MeshRenderer:
+  m_GameObject: {fileID: ${id}}
+  m_Enabled: 1
+  m_Materials:
+  - {fileID: 2100000, guid: ${matGuid}, type: 2}
+`;
+  const sceneYaml = `%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!1001 &9001
+PrefabInstance:
+  m_Modification:
+    m_TransformParent: {fileID: 0}
+    m_Modifications:
+    - target: {fileID: 100000, guid: ${G.fbx}, type: 3}
+      propertyPath: m_Name
+      value: Vallee
+      objectReference: {fileID: 0}
+    m_RemovedComponents: []
+  m_SourcePrefab: {fileID: 100100000, guid: ${G.fbx}, type: 3}
+${go(1000, "BlendTransparent", G.blendMat)}${go(2000, "OverlayCustom", G.overlayMat)}${go(3000, "UrpTransparent", G.urpMat)}${go(4000, "MotCleInvalide", G.invalidMat)}`;
+  const mat = (name: string, body: string) => `%YAML 1.1
+--- !u!21 &2100000
+Material:
+  m_Name: ${name}
+${body}`;
+  const bytes = await makeZip([
+    { path: "Assets/Scenes/Main.unity", content: sceneYaml },
+    { path: "Assets/Models/Vallee.fbx", content: fbx },
+    { path: "Assets/Models/Vallee.fbx.meta", content: `fileFormatVersion: 2\nguid: ${G.fbx}\n` },
+    {
+      path: "Assets/Materials/Blend.mat",
+      content: mat("Blend", `  m_CustomRenderQueue: -1
+  m_SavedProperties:
+    m_Floats:
+    - _SrcBlend: 5
+    - _DstBlend: 10
+    - _ZWrite: 0
+    m_Colors:
+    - _Color: {r: 1, g: 1, b: 1, a: 0.25}
+`),
+    },
+    { path: "Assets/Materials/Blend.mat.meta", content: `fileFormatVersion: 2\nguid: ${G.blendMat}\n` },
+    {
+      path: "Assets/Materials/Overlay.mat",
+      content: mat("Overlay", `  m_Shader: {fileID: 4800000, guid: ${G.overlayShader}, type: 3}
+  m_CustomRenderQueue: -1
+  m_SavedProperties:
+    m_Colors:
+    - _Color: {r: 0.77, g: 0.6, b: 1, a: 0}
+`),
+    },
+    { path: "Assets/Materials/Overlay.mat.meta", content: `fileFormatVersion: 2\nguid: ${G.overlayMat}\n` },
+    {
+      path: "Assets/Shaders/TunnelOverlay.shader",
+      content: `Shader "Nicovers06/TunnelOverlay"
+{
+    Properties { _Color ("Color", Color) = (1, 0.68, 0.40, 0) }
+    SubShader
+    {
+        Tags { "RenderType"="Transparent" "Queue"="Overlay" }
+        Cull Off
+        ZWrite Off
+        Blend SrcAlpha OneMinusSrcAlpha
+        Pass { CGPROGRAM
+        ENDCG }
+    }
+}
+`,
+    },
+    { path: "Assets/Shaders/TunnelOverlay.shader.meta", content: `fileFormatVersion: 2\nguid: ${G.overlayShader}\n` },
+    {
+      path: "Assets/Materials/Urp.mat",
+      content: mat("Urp", `  m_SavedProperties:
+    m_Floats:
+    - _Surface: 1
+    m_Colors:
+    - _BaseColor: {r: 1, g: 1, b: 1, a: 0.5}
+`),
+    },
+    { path: "Assets/Materials/Urp.mat.meta", content: `fileFormatVersion: 2\nguid: ${G.urpMat}\n` },
+    {
+      path: "Assets/Materials/Invalid.mat",
+      content: mat("Invalid", `  m_ValidKeywords: []
+  m_InvalidKeywords:
+  - _ALPHABLEND_ON
+  m_SavedProperties:
+    m_Colors:
+    - _Color: {r: 0.5, g: 0.25, b: 0.1, a: 1}
+`),
+    },
+    { path: "Assets/Materials/Invalid.mat.meta", content: `fileFormatVersion: 2\nguid: ${G.invalidMat}\n` },
+  ]);
+  const imported = await importProjectZip(bytes);
+  const byName = (name: string) =>
+    imported.scene.objects.find((o) => o.name === name);
+  check("support pont : géométrie FBX sans matériau invisible, mesh conservé",
+    byName("Collision tablier passerelle")?.rendererEnabled === false
+    && Boolean(byName("Collision tablier passerelle")?.meshAsset?.assetId),
+    JSON.stringify(byName("Collision tablier passerelle")?.rendererEnabled));
+  check("support escalier : géométrie FBX sans matériau invisible",
+    byName("Collision escalier terrasse")?.rendererEnabled === false,
+    JSON.stringify(byName("Collision escalier terrasse")?.rendererEnabled));
+  check("pont bois : nœud FBX avec matériau toujours visible",
+    byName("Passerelle · tablier cintré et garde-corps")?.rendererEnabled !== false
+    && byName("Passerelle · tablier cintré et garde-corps")?.material.sourceMaterialName === "Bois clair",
+    JSON.stringify(byName("Passerelle · tablier cintré et garde-corps")?.material));
+  check("supports invisibles nommés dans le rapport d'import",
+    imported.warnings.some((w) => w.includes("Supports invisibles")
+      && w.includes("Collision tablier passerelle")
+      && w.includes("Collision escalier terrasse")),
+    JSON.stringify(imported.warnings));
+  check("transparent : blend SrcAlpha/OneMinusSrcAlpha sans _Mode = fade alpha 0.25",
+    byName("BlendTransparent")?.material.renderMode === "fade"
+    && byName("BlendTransparent")?.material.opacity === 0.25,
+    JSON.stringify(byName("BlendTransparent")?.material));
+  check("transparent : shader custom Tags/Blend + _Color.a 0 = transparent invisible",
+    byName("OverlayCustom")?.material.renderMode === "transparent"
+    && byName("OverlayCustom")?.material.opacity === 0
+    && byName("OverlayCustom")?.material.doubleSided === true,
+    JSON.stringify(byName("OverlayCustom")?.material));
+  check("transparent : _Surface URP = transparent, pas cutout",
+    byName("UrpTransparent")?.material.renderMode === "transparent"
+    && byName("UrpTransparent")?.material.opacity === 0.5,
+    JSON.stringify(byName("UrpTransparent")?.material));
+  check("opaque : mot-clé invalide _ALPHABLEND_ON ignoré",
+    byName("MotCleInvalide")?.material.renderMode !== "fade"
+    && byName("MotCleInvalide")?.material.opacity === 1,
+    JSON.stringify(byName("MotCleInvalide")?.material));
+}
+
 console.log(failed ? "TEST ZIP PROJET : ÉCHEC" : "TEST ZIP PROJET : OK (round-trip exact, générique Unity, prefabs/meshes/terrain/textures ADR-0038, placement + textures ADR-0039, restes d'import ADR-0040, refus propres, aucune limite de poids)");
 process.exit(failed ? 1 : 0);

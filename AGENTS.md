@@ -437,6 +437,21 @@ ci-dessus font foi.
     texture FBX `baseColor`/`albedo` (préfixes Maya/3dsMax) et
     matériau connecté à la Geometry rattachés.
 
+34. **Supports FBX sans matériau + transparence .mat** (ADR-0052) :
+    géométrie FBX sans aucun matériau connecté = support de
+    collision invisible (`rendererEnabled false`, mesh/collider/
+    sélection/export conservés, rapport « [Meshes] Supports
+    invisibles » nommé) — « Collision tablier passerelle » /
+    « Collision escalier terrasse » de la vallée, seuls nœuds sans
+    matériau du FBX réel, rendus blancs opaques en v50 ; OBJ/glTF
+    gardent leur matériau par défaut, nœud exact fait foi (pas de
+    repli matériau d'un autre nœud). `.mat` : blend
+    `_SrcBlend/_DstBlend` relu sans `_Mode`, transparence du
+    shader custom relue dans le ShaderLab (Tags RenderType/Queue,
+    Blend, Cull Off), `_Surface` URP (1 = transparent) distingué
+    de `_Mode` Built-in (1 = cutout), seuls `m_ValidKeywords`
+    comptent (jamais `m_InvalidKeywords`).
+
 ## Workflow de changement
 
 1. Lis la spec du domaine (`docs/specs/`) et les ADR liés avant de coder ;
