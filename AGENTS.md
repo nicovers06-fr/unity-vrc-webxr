@@ -34,14 +34,15 @@ compteurs).
 | Zone | Rôle |
 | --- | --- |
 | `client/src/App.tsx` | Éditeur React complet + registre des 71 outils WebMCP (mêmes fonctions que l'UI) |
-| `client/src/model.ts` | Modèle de scène, catalogues (42 prêts à poser, 42 composants, 9 prefabs SDK), validations/budgets VRChat, export `.unity` YAML |
-| `client/src/Editor3D.ts` | Rendu Three.js (boucle rAF unique, resize coalescé dans la frame : `viewportResize.ts`, anti-clignotement), gizmos, WebXR, avatars, aperçu matériau par famille de shader |
+| `client/src/model.ts` | Modèle de scène, catalogues (42 prêts à poser, 42 composants, 9 prefabs SDK), validations/budgets VRChat, export `.unity` YAML (multi-matériaux par slot, `.mat` source réutilisé si non édité) |
+| `client/src/unityTransform.ts` | Algèbre de transform Unity pure (ADR-0039) : Euler ZXY/YXZ, quaternion, matrices 4×4, décomposition — source unique import/aperçu/gizmo/reparentage/prefabs |
+| `client/src/Editor3D.ts` | Rendu Three.js (boucle rAF unique, resize coalescé dans la frame : `viewportResize.ts`, anti-clignotement), gizmos, WebXR, avatars, aperçu matériau par famille de shader, rotation YXZ, multi-matériaux par groupe, normal/émission, terrain multi-couches alphamap |
 | `client/src/groundTexture.ts` | Texture procédurale du sol par défaut et du preset Floor (damier gris Udon/TypeScript alternés, ADR-0031/0032) : même raster aperçu Scene + PNG export Unity, aucun binaire source ; Ground des nouveaux projets + Floor (anciens Floor au défaut exact migrés à la relecture, matériau personnalisé intact) |
 | `client/src/shaders.ts`, `viewportResize.ts` | Catalogue des 31 shaders Unity/VRChat (source unique Inspector/aperçu/export/import/validations/WebMCP) + gate de resize anti-clignotement |
 | `client/src/udon.ts`, `udonAssist.ts`, `highlight.ts`, `ScriptEditor.tsx` | Sous-ensemble TS → UdonSharp, aide à l'écriture, coloration syntaxique |
 | `client/src/playSim.ts` | Simulation Play des scripts + interaction paramétrable par objet |
-| `client/src/projectZip.ts` | Import/export zip projet Unity (round-trip exact de notre export) : **aucune limite de poids** (ADR-0034), Blob lu par tranches, répertoire + extraction en flux, zip64, progression, menu Open Project unique dans File ; index GUID (.meta), dépliage des instances de prefab + résolution meshes/textures/terrains (ADR-0038) |
-| `client/src/importedAssets.ts`, `importedAssetStore.ts` | Assets importés d'un projet réel (ADR-0038) : parseurs maison FBX binaire/ASCII, OBJ, glTF/GLB, TerrainData, mesh .asset clair ; persistance IndexedDB des géométries/textures/sources hors scène JSON (références + bounds dans la scène, placeholders à la bonne échelle si absent, export avec fichiers d'origine) |
+| `client/src/projectZip.ts` | Import/export zip projet Unity (round-trip exact de notre export) : **aucune limite de poids** (ADR-0034), Blob lu par tranches, répertoire + extraction en flux, zip64, progression, menu Open Project unique dans File ; index GUID (.meta), dépliage des instances de prefab (racine synthétique modèle, modifications imbriquées par GUID) + résolution meshes/textures/matériaux/terrains façon Unity (ADR-0038/0039) |
+| `client/src/importedAssets.ts`, `importedAssetStore.ts` | Assets importés d'un projet réel (ADR-0038/0039) : parseurs maison FBX binaire/ASCII (transforms complets, axes, matériaux/textures, groupes), OBJ+MTL, glTF/GLB (PBR, node.matrix), TGA/PSD, TerrainData, mesh .asset clair ; persistance IndexedDB des géométries/textures/sources hors scène JSON (références + bounds dans la scène, placeholders à la bonne échelle si absent, export avec fichiers d'origine) |
 | `client/src/network.ts`, `projectSync.ts`, `roomLink.ts`, `pseudoStorage.ts` | Mesh WebRTC P2P, ops de sync (dont op `order` du réordonnancement Hierarchy), lien `?room=CODE`, pseudo local |
 | `client/src/projectPayload.ts`, `projectBackup.ts`, `api.ts` | Gros projets (ADR-0036) : sceneJson/prefabsJson compressés gzip+base64 `gz1:` à la frontière API (stockés opaques par les deux serveurs, aucune migration), retry 502/503/504 idempotent, copie locale IndexedDB + bandeau Réessayer si la sauvegarde échoue (projet jamais perdu) |
 | `client/src/sceneCompassModel.ts`, `SceneCompass.tsx` | Boussole d'orientation Unity (ADR-0035) : modèle pur axes X/Y/Z + vues alignées + cadrage ortho, overlay SVG haut-droite de la vue Scene (clic axe = vue alignée, centre = perspective/orthographique, glisser = orbiter, boutons clavier/aria) ; caméra ortho réelle dans Editor3D, Play/VR toujours perspective ; desktop/tablette édition uniquement, jamais téléphone spectateur |
@@ -231,6 +232,24 @@ ci-dessus font foi.
     export réincluant les fichiers d'origine par GUID ; tout
     non-résolu = placeholder visible + raison en Console, jamais un
     GameObject fantôme stripped ni une échelle 0.
+
+22. **Placement Unity + textures façon Unity** (ADR-0039) : rotations
+    en algèbre Unity (Euler ZXY = ordre YXZ Three.js) partout —
+    jamais XYZ/ZYX ; transforms FBX complets (Pre/PostRotation,
+    pivots, offsets, RotationOrder, géométrique cuit par nœud, axes
+    GlobalSettings), ModelImporter `.meta` (`globalScale`/
+    `useFileScale`), instance de modèle = racine synthétique identité
+    (modifications d'instance dessus, pas sur le nœud racine du
+    modèle), modifications de prefabs imbriqués par `guid:fileID`.
+    Textures/matériaux comme Unity : `.mat` complet
+    (`_MainTex`/`_BaseMap`, normal, émission, slots, tiling + offset,
+    cutoff, mode de rendu, double face), matériaux embarqués
+    FBX/OBJ/glTF extraits (le YAML de scène ne les contient pas),
+    multi-matériaux par sous-mesh (groupes), couches de terrain +
+    alphamap, TGA/PSD décodés maison, réglages TextureImporter
+    (sRGB/wrap/filtre/aniso, normal linéaire) ; `.mat` d'origine
+    réutilisé tel quel tant que non édité, édition = provenance
+    détachée + `.mat` régénéré.
 
 ## Workflow de changement
 

@@ -13,11 +13,17 @@ export const UNITY_REFERENCE_LABEL = `Unity ${UNITY_REFERENCE_VERSION} · VRChat
 import { compileScript, TS_TEMPLATE, type ScriptAsset } from "./udon";
 import {
   BUILTIN_SHADER_GUID, customShaderAssetFileName, customShaderFileName, defaultMaterial,
-  normalizeCustomShaders, normalizeMaterial,
-  shaderSpec, validateCustomShader, validateCustomShaderAsset,
-  type CustomShaderAsset, type MaterialSettings,
+  materialSourceGuids, normalizeCustomShaders, normalizeMaterial,
+  normalizeMaterialSlot, shaderSpec, validateCustomShader,
+  validateCustomShaderAsset,
+  type CustomShaderAsset, type MaterialSettings, type MaterialSlotSettings,
 } from "./shaders";
-export type { CustomShaderAsset, MaterialSettings } from "./shaders";
+export type {
+  CustomShaderAsset, MaterialSettings, MaterialSlotSettings,
+} from "./shaders";
+import {
+  eulerDegFromQuatUnity, quatFromEulerDegUnity,
+} from "./unityTransform";
 import {
   DEFAULT_FLOOR_TILING, DEFAULT_GROUND_COLOR, DEFAULT_GROUND_TEXTURE_FILE,
   DEFAULT_GROUND_TEXTURE_ID, DEFAULT_GROUND_TILING, defaultGroundPngBytes,
@@ -651,6 +657,11 @@ export interface GameObjectData {
   metalness: number;
   // Shader Unity/VRChat du matériau + ses propriétés (shaders.ts).
   material: MaterialSettings;
+  // Multi-matériaux du renderer (sous-meshes, ADR-0039) : liste complète
+  // dans l'ordre Unity quand il y en a plusieurs (ou un matériau importé
+  // à préserver) ; material/color/roughness/metalness reflètent le
+  // premier slot. Absent = matériau unique historique.
+  materials?: MaterialSlotSettings[];
   collider: "none" | "box" | "sphere" | "capsule";
   isTrigger: boolean;
   rigidbody: { enabled: boolean; mass: number; gravity: boolean; kinematic: boolean };
@@ -1348,16 +1359,12 @@ function hexToRgb(hex: string): [number, number, number] {
   return [((v >> 16) & 255) / 255, ((v >> 8) & 255) / 255, (v & 255) / 255];
 }
 const f = (n: number) => (Number.isInteger(n) ? String(n) : n.toFixed(5).replace(/0+$/, "").replace(/\.$/, ""));
-const quat = (rot: Vec3): [number, number, number, number] => {
-  const [x, y, z] = rot.map((d) => (d * Math.PI) / 360) as unknown as Vec3; // demi-angles
-  const cx = Math.cos(x), sx = Math.sin(x), cy = Math.cos(y), sy = Math.sin(y), cz = Math.cos(z), sz = Math.sin(z);
-  return [
-    sx * cy * cz + cx * sy * sz,
-    cx * sy * cz - sx * cy * sz,
-    cx * cy * sz + sx * sy * cz,
-    cx * cy * cz - sx * sy * sz,
-  ];
-};
+// Euler degrés -> quaternion, ordre Unity Z puis X puis Y
+// (q = qy·qx·qz, unityTransform.ts) : le m_LocalRotation exporté est
+// exactement la rotation de l'Inspector, et l'import la relit à
+// l'identique (ADR-0039).
+const quat = (rot: Vec3): [number, number, number, number] =>
+  quatFromEulerDegUnity(rot);
 
 export interface ExportFile {
   path: string;
@@ -1367,18 +1374,70 @@ export interface ExportFile {
   binary?: Uint8Array;
 }
 
-export function materialName(o: GameObjectData): string {
-  const m = normalizeMaterial(o.material, o.kind);
-  let name = `Mat_${o.color.replace("#", "")}_r${Math.round(o.roughness * 100)}_m${Math.round(o.metalness * 100)}`;
+/** Nom du .mat généré pour un slot matériau (dédup export/Inspector). */
+export function materialNameForSlot(
+  slot: MaterialSlotSettings, kind?: string,
+): string {
+  const m = normalizeMaterial(slot.settings, kind);
+  let name = `Mat_${slot.color.replace("#", "")}_r${Math.round(slot.roughness * 100)}_m${Math.round(slot.metalness * 100)}`;
   if (m.shaderId !== "standard") name += `_${m.shaderId.replace(/[^a-z0-9]+/gi, "-")}`;
   if (m.opacity < 1) name += `_a${Math.round(m.opacity * 100)}`;
   if (m.emissionIntensity > 0) name += `_e${m.emissionColor.replace("#", "")}x${Math.round(m.emissionIntensity * 10)}`;
-  if (shaderSpec(m.shaderId).preview === "cutout") name += `_cut${Math.round(m.cutoff * 100)}`;
+  if (shaderSpec(m.shaderId).preview === "cutout" || m.renderMode === "cutout") {
+    name += `_cut${Math.round(m.cutoff * 100)}`;
+  }
   if (m.tilingX !== 1 || m.tilingY !== 1) name += `_t${m.tilingX}x${m.tilingY}`;
+  if (m.offsetX !== 0 || m.offsetY !== 0) name += `_o${m.offsetX}x${m.offsetY}`;
   if (m.textureId === DEFAULT_GROUND_TEXTURE_ID) name += "_udon-ts";
   if (m.textureId.startsWith("imported:tex:")) name += `_tex${m.textureId.slice(13, 21)}`;
+  if (m.normalTextureId) name += `_n${m.normalTextureId.slice(13, 21)}`;
+  if (m.emissionTextureId) name += `_em${m.emissionTextureId.slice(13, 21)}`;
+  if (m.extraTextureSlots.length) {
+    name += `_x${guidFrom(m.extraTextureSlots.map((s) => `${s.property}:${s.textureId}`).join("|")).slice(0, 8)}`;
+  }
+  if (m.doubleSided) name += "_ds";
   if (m.shaderId === "custom") name += `_${guidFrom(`shader:${m.customShaderName}:${m.customShaderCode}`).slice(0, 8)}`;
   return name;
+}
+
+export function materialName(o: GameObjectData): string {
+  return materialNameForSlot(objectMaterialSlots(o)[0]!, o.kind);
+}
+
+/**
+ * Slots matériau d'un objet, ordre du renderer Unity. Le premier slot
+ * reflète toujours material/color/roughness/metalness de l'objet (les
+ * champs historiques édités par l'Inspector/WebMCP) ; les suivants
+ * viennent de `materials` (multi-matériaux importés).
+ */
+export function objectMaterialSlots(o: GameObjectData): MaterialSlotSettings[] {
+  const first: MaterialSlotSettings = {
+    color: o.color,
+    roughness: o.roughness,
+    metalness: o.metalness,
+    settings: normalizeMaterial(o.material, o.kind),
+  };
+  if (!o.materials?.length) return [first];
+  const rest = o.materials.slice(1)
+    .map((slot) => normalizeMaterialSlot(slot, o.kind))
+    .filter((slot): slot is MaterialSlotSettings => slot !== null);
+  return [first, ...rest];
+}
+
+/**
+ * GUID des fichiers d'origine à réinclure à l'export (modèles,
+ * textures de tous les slots, .mat sources, terrains) : relus depuis
+ * IndexedDB par l'appelant (loadImportedSourceFiles).
+ */
+export function collectImportedSourceGuids(scene: SceneData): string[] {
+  const guids = new Set<string>();
+  for (const o of scene.objects) {
+    if (o.meshAsset?.sourceGuid) guids.add(o.meshAsset.sourceGuid);
+    for (const slot of objectMaterialSlots(o)) {
+      for (const guid of materialSourceGuids(slot.settings)) guids.add(guid);
+    }
+  }
+  return [...guids];
 }
 
 export interface UnityExportOptions {
@@ -1395,6 +1454,21 @@ export interface UnityExportOptions {
 
 export function buildUnityExport(scene: SceneData, opts: UnityExportOptions = {}): ExportFile[] {
   const files: ExportFile[] = [];
+  // Matériau importé non édité : le .mat d'origine est réinclus tel
+  // quel (importedSourceFiles) et référencé par son GUID — shader,
+  // textures et réglages Unity exacts. Édité ici (sourceMaterialGuid
+  // effacé) ou source absente : .mat régénéré depuis les réglages.
+  const includedSourceGuids = new Set(
+    (opts.importedSourceFiles ?? []).map((src) => src.guid),
+  );
+  const materialGuidForSlot = (
+    slot: MaterialSlotSettings, kind?: string,
+  ): string => {
+    const m = normalizeMaterial(slot.settings, kind);
+    return m.sourceMaterialGuid && includedSourceGuids.has(m.sourceMaterialGuid)
+      ? m.sourceMaterialGuid
+      : guidFrom(materialNameForSlot(slot, kind));
+  };
   // fileIDs stables par objet
   const ids = new Map<string, { go: number; tr: number; extra: number[] }>();
   scene.objects.forEach((o, i) => {
@@ -1467,7 +1541,9 @@ MeshFilter:
   m_Mesh: ${o.meshAsset?.sourceGuid
         ? `{fileID: ${o.meshAsset.sourceFileId || 4300000}, guid: ${o.meshAsset.sourceGuid}, type: 3}`
         : `{fileID: ${BUILTIN_MESH[o.kind] ?? 10202}, guid: ${BUILTIN_GUID}, type: 0}`}`);
-      const matGuid = guidFrom(materialName(o));
+      const materialRefs = objectMaterialSlots(o)
+        .map((slot) => `  - {fileID: 2100000, guid: ${materialGuidForSlot(slot, o.kind)}, type: 2}`)
+        .join("\n");
       compDocs.push(`--- !u!23 &${mr}
 MeshRenderer:
   m_ObjectHideFlags: 0
@@ -1480,7 +1556,7 @@ MeshRenderer:
   m_ReceiveShadows: 1
   m_DynamicOccludee: 1
   m_Materials:
-  - {fileID: 2100000, guid: ${matGuid}, type: 2}
+${materialRefs}
   m_SortingLayerID: 0
   m_SortingOrder: 0`);
     }
@@ -1728,8 +1804,18 @@ ${docs.join("\n")}
     content: `fileFormatVersion: 2\nguid: ${sceneGuid}\nDefaultImporter:\n  externalObjects: {}\n  userData: \n  assetBundleName: \n  assetBundleVariant: \n`,
   });
 
-  const mats = new Map<string, GameObjectData>();
-  for (const o of scene.objects) if (isMeshKind(o.kind)) mats.set(materialName(o), o);
+  const mats = new Map<string, { slot: MaterialSlotSettings; kind: Kind }>();
+  for (const o of scene.objects) {
+    if (!isMeshKind(o.kind)) continue;
+    for (const slot of objectMaterialSlots(o)) {
+      const m = normalizeMaterial(slot.settings, o.kind);
+      // .mat source réinclus tel quel : pas de régénération.
+      if (m.sourceMaterialGuid && includedSourceGuids.has(m.sourceMaterialGuid)) {
+        continue;
+      }
+      mats.set(materialNameForSlot(slot, o.kind), { slot, kind: o.kind });
+    }
+  }
   // Shaders custom ShaderLab : vrais fichiers Assets/Shaders/*.shader
   // (+ .meta), référencés par GUID depuis les .mat qui les utilisent.
   // Union : assets du projet (créés dans le clone VS Code, exportés même
@@ -1740,8 +1826,8 @@ ${docs.join("\n")}
   for (const asset of normalizeCustomShaders(scene.customShaders)) {
     customShaders.set(customShaderAssetFileName(asset), { name: asset.name, code: asset.code });
   }
-  for (const o of mats.values()) {
-    const m = normalizeMaterial(o.material, o.kind);
+  for (const { slot, kind } of mats.values()) {
+    const m = normalizeMaterial(slot.settings, kind);
     if (m.shaderId === "custom") {
       customShaders.set(customShaderFileName(m), { name: m.customShaderName, code: m.customShaderCode });
     }
@@ -1759,7 +1845,7 @@ ${docs.join("\n")}
   // le _MainTex des matériaux qui l'utilisent.
   const groundTextureGuid = guidFrom(`texture:${DEFAULT_GROUND_TEXTURE_FILE}`);
   const usesGroundTexture = [...mats.values()]
-    .some((o) => normalizeMaterial(o.material, o.kind).textureId === DEFAULT_GROUND_TEXTURE_ID);
+    .some(({ slot, kind }) => normalizeMaterial(slot.settings, kind).textureId === DEFAULT_GROUND_TEXTURE_ID);
   if (usesGroundTexture) {
     files.push({
       path: `Assets/Textures/${DEFAULT_GROUND_TEXTURE_FILE}`,
@@ -1771,9 +1857,9 @@ ${docs.join("\n")}
       content: `fileFormatVersion: 2\nguid: ${groundTextureGuid}\nTextureImporter:\n  internalIDToNameTable: []\n  externalObjects: {}\n  serializedVersion: 13\n  mipmaps:\n    mipMapMode: 0\n    enableMipMap: 1\n    sRGBTexture: 1\n    linearTexture: 0\n    fadeOut: 0\n    borderMipMap: 0\n    mipMapsPreserveCoverage: 0\n    alphaTestReferenceValue: 0.5\n    mipMapFadeDistanceStart: 1\n    mipMapFadeDistanceEnd: 3\n  bumpmap:\n    convertToNormalMap: 0\n    externalNormalMap: 0\n    heightScale: 0.25\n    normalMapFilter: 0\n  isReadable: 0\n  streamingMipmaps: 0\n  streamingMipmapsPriority: 0\n  vTOnly: 0\n  ignoreMasterTextureLimit: 0\n  grayScaleToAlpha: 0\n  generateCubemap: 6\n  cubemapConvolution: 0\n  seamlessCubemap: 0\n  textureFormat: 1\n  maxTextureSize: 2048\n  textureSettings:\n    serializedVersion: 2\n    filterMode: 1\n    aniso: 4\n    mipBias: 0\n    wrapU: 0\n    wrapV: 0\n    wrapW: 0\n  nPOTScale: 1\n  lightmap: 0\n  compressionQuality: 50\n  spriteMode: 0\n  spriteExtrude: 1\n  spriteMeshType: 1\n  alignment: 0\n  spritePivot: {x: 0.5, y: 0.5}\n  spritePixelsToUnits: 100\n  spriteBorder: {x: 0, y: 0, z: 0, w: 0}\n  spriteGenerateFallbackPhysicsShape: 1\n  alphaUsage: 1\n  alphaIsTransparency: 0\n  spriteTessellationDetail: -1\n  textureType: 0\n  textureShape: 1\n  singleChannelComponent: 0\n  flipbookRows: 1\n  flipbookColumns: 1\n  maxTextureSizeSet: 0\n  compressionQualitySet: 0\n  textureFormatSet: 0\n  ignorePngGamma: 0\n  applyGammaDecoding: 0\n  swizzle: 50462976\n  cookieLightType: 0\n  platformSettings: []\n  spriteSheet:\n    serializedVersion: 2\n    sprites: []\n    outline: []\n    physicsShape: []\n    bones: []\n    spriteID: \n    internalID: 0\n    vertices: []\n    indices: \n    edges: []\n    weights: []\n    secondaryTextures: []\n    nameFileIdTable: {}\n  spritePackingTag: \n  pSDRemoveMatte: 0\n  pSDShowRemoveMatteOption: 0\n  userData: \n  assetBundleName: \n  assetBundleVariant: \n`,
     });
   }
-  for (const [name, o] of mats) {
-    const [r, g, b] = hexToRgb(o.color);
-    const m = normalizeMaterial(o.material, o.kind);
+  for (const [name, { slot, kind }] of mats) {
+    const [r, g, b] = hexToRgb(slot.color);
+    const m = normalizeMaterial(slot.settings, kind);
     const spec = shaderSpec(m.shaderId);
     const [er, eg, eb] = hexToRgb(m.emissionColor);
     // Référence shader : fileID built-in vérifié, GUID du .shader custom,
@@ -1796,23 +1882,73 @@ ${docs.join("\n")}
           : `  # (Le GUID/fileID exact de ce shader n'est pas documenté de façon fiable hors Unity : la référence ci-dessous pointe sur Standard en attendant, propriétés déjà reportées.)\n`);
     }
     const floats: string[] = [];
-    if (spec.props.includes("smoothness") || m.shaderId === "standard") floats.push(`    - _Glossiness: ${f(1 - o.roughness)}`);
-    if (spec.props.includes("metallic") || m.shaderId === "standard") floats.push(`    - _Metallic: ${f(o.metalness)}`);
-    if (spec.props.includes("cutoff")) floats.push(`    - _Cutoff: ${f(m.cutoff)}`);
+    if (spec.props.includes("smoothness") || m.shaderId === "standard") floats.push(`    - _Glossiness: ${f(1 - slot.roughness)}`);
+    if (spec.props.includes("metallic") || m.shaderId === "standard") floats.push(`    - _Metallic: ${f(slot.metalness)}`);
+    if (spec.props.includes("cutoff") || m.renderMode === "cutout") floats.push(`    - _Cutoff: ${f(m.cutoff)}`);
+    if (m.normalTextureId) floats.push(`    - _BumpScale: ${f(m.normalScale)}`);
+    if (m.renderMode) {
+      const modeValue = { opaque: 0, cutout: 1, fade: 2, transparent: 3 }[m.renderMode];
+      floats.push(`    - _Mode: ${modeValue}`);
+    }
+    if (m.doubleSided) floats.push("    - _Cull: 0");
     const colors = [`    - _Color: {r: ${f(r)}, g: ${f(g)}, b: ${f(b)}, a: ${f(m.opacity)}}`];
-    if (spec.props.includes("emission") || m.emissionIntensity > 0) {
+    if (m.albedoProperty === "_BaseMap" || m.albedoProperty === "_BaseColorMap") {
+      colors.push(`    - _BaseColor: {r: ${f(r)}, g: ${f(g)}, b: ${f(b)}, a: ${f(m.opacity)}}`);
+    }
+    if (spec.props.includes("emission") || m.emissionIntensity > 0 || m.emissionTextureId) {
       colors.push(`    - _EmissionColor: {r: ${f(er * m.emissionIntensity)}, g: ${f(eg * m.emissionIntensity)}, b: ${f(eb * m.emissionIntensity)}, a: 1}`);
     }
+    // Tous les slots textures du .mat, comme Unity : albédo sous sa
+    // propriété d'origine (_MainTex/_BaseMap…) + alias _MainTex quand
+    // elle diffère (le shader de remplacement Standard la lit), normal,
+    // émission, et les autres slots conservés tels quels.
     const hasGroundTexture = m.textureId === DEFAULT_GROUND_TEXTURE_ID;
-    const importedTextureGuid = m.textureId.startsWith("imported:tex:")
-      ? m.textureId.slice("imported:tex:".length) : "";
-    const texEnvs = importedTextureGuid
-      ? `    m_TexEnvs:\n    - _MainTex:\n        m_Texture: {fileID: 2800000, guid: ${importedTextureGuid}, type: 3}\n        m_Scale: {x: ${f(m.tilingX)}, y: ${f(m.tilingY)}}\n        m_Offset: {x: 0, y: 0}`
-      : hasGroundTexture
-      ? `    m_TexEnvs:\n    - _MainTex:\n        m_Texture: {fileID: 2800000, guid: ${groundTextureGuid}, type: 3}\n        m_Scale: {x: ${f(m.tilingX)}, y: ${f(m.tilingY)}}\n        m_Offset: {x: 0, y: 0}`
-      : spec.props.includes("tiling") && (m.tilingX !== 1 || m.tilingY !== 1)
-        ? `    m_TexEnvs:\n    - _MainTex:\n        m_Texture: {fileID: 0}\n        m_Scale: {x: ${f(m.tilingX)}, y: ${f(m.tilingY)}}\n        m_Offset: {x: 0, y: 0}`
-        : "    m_TexEnvs: []";
+    const texEnvLines: string[] = [];
+    const texEnv = (
+      property: string, guid: string,
+      tilingX: number, tilingY: number, offsetX: number, offsetY: number,
+    ): void => {
+      texEnvLines.push(
+        `    - ${property}:`,
+        guid
+          ? `        m_Texture: {fileID: 2800000, guid: ${guid}, type: 3}`
+          : "        m_Texture: {fileID: 0}",
+        `        m_Scale: {x: ${f(tilingX)}, y: ${f(tilingY)}}`,
+        `        m_Offset: {x: ${f(offsetX)}, y: ${f(offsetY)}}`,
+      );
+    };
+    const texGuid = (id: string): string =>
+      id.startsWith("imported:tex:") ? id.slice("imported:tex:".length) : "";
+    const albedoGuid = hasGroundTexture ? groundTextureGuid : texGuid(m.textureId);
+    if (albedoGuid || (spec.props.includes("tiling")
+      && (m.tilingX !== 1 || m.tilingY !== 1 || m.offsetX !== 0 || m.offsetY !== 0))) {
+      texEnv(m.albedoProperty, albedoGuid, m.tilingX, m.tilingY, m.offsetX, m.offsetY);
+      if (albedoGuid && m.albedoProperty !== "_MainTex") {
+        texEnv("_MainTex", albedoGuid, m.tilingX, m.tilingY, m.offsetX, m.offsetY);
+      }
+    }
+    if (m.normalTextureId) {
+      texEnv("_BumpMap", texGuid(m.normalTextureId), m.tilingX, m.tilingY, m.offsetX, m.offsetY);
+    }
+    if (m.emissionTextureId) {
+      texEnv("_EmissionMap", texGuid(m.emissionTextureId), m.tilingX, m.tilingY, m.offsetX, m.offsetY);
+    }
+    for (const extra of m.extraTextureSlots) {
+      texEnv(extra.property, texGuid(extra.textureId),
+        extra.tilingX, extra.tilingY, extra.offsetX, extra.offsetY);
+    }
+    const texEnvs = texEnvLines.length
+      ? `    m_TexEnvs:\n${texEnvLines.join("\n")}`
+      : "    m_TexEnvs: []";
+    const keywords: string[] = [];
+    if (m.normalTextureId) keywords.push("_NORMALMAP");
+    if (m.emissionTextureId || m.emissionIntensity > 0) keywords.push("_EMISSION");
+    if (m.renderMode === "cutout") keywords.push("_ALPHATEST_ON");
+    if (m.renderMode === "fade") keywords.push("_ALPHABLEND_ON");
+    if (m.renderMode === "transparent") keywords.push("_ALPHAPREMULTIPLY_ON");
+    const validKeywords = keywords.length
+      ? `m_ValidKeywords:\n${keywords.map((k) => `  - ${k}`).join("\n")}`
+      : "m_ValidKeywords: []";
     const textureComment = hasGroundTexture
       ? `  # Texture : Assets/Textures/${DEFAULT_GROUND_TEXTURE_FILE} (sol par défaut / Floor : damier gris carrelé, logos Udon et TypeScript en alternance ; générée procéduralement par l'éditeur, incluse dans ce zip). _Color teinte la texture.\n`
       : "";
@@ -1831,7 +1967,7 @@ Material:
 ${shaderComment}${textureComment}  m_Shader: ${shaderRef}
   m_Parent: {fileID: 0}
   m_ModifiedSerializedProperties: 0
-  m_ValidKeywords: []
+  ${validKeywords}
   m_InvalidKeywords: []
   m_LightmapFlags: 4
   m_EnableInstancingVariants: 0
@@ -2045,6 +2181,11 @@ export function parseSceneJson(text: string): SceneData {
       // champs de composants reçoivent leurs défauts.
       vrc: normalizeVrc(o.vrc),
       material: normalizeMaterial(o.material, kind),
+      // Multi-matériaux (ADR-0039) : slots relus défensivement.
+      materials: Array.isArray(o.materials)
+        ? o.materials.map((slot) => normalizeMaterialSlot(slot, kind))
+          .filter((slot): slot is MaterialSlotSettings => slot !== null)
+        : undefined,
       interaction: normalizeInteraction(o.interaction),
       // Mesh importé (ADR-0038) : référence conservée si bien formée,
       // géométrie relue depuis IndexedDB par assetId.
@@ -2214,16 +2355,10 @@ export function parseUnityYamlDetailed(
     const m = new RegExp(`${name}: \\{x: ([-\\d.eE]+), y: ([-\\d.eE]+), z: ([-\\d.eE]+)`).exec(body);
     return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : fallback;
   };
-  const quatToEulerDeg = (x: number, y: number, z: number, w: number): Vec3 => {
-    const sinr = 2 * (w * x + y * z), cosr = 1 - 2 * (x * x + y * y);
-    const sinp = Math.max(-1, Math.min(1, 2 * (w * y - z * x)));
-    const siny = 2 * (w * z + x * y), cosy = 1 - 2 * (y * y + z * z);
-    return [
-      (Math.atan2(sinr, cosr) * 180) / Math.PI,
-      (Math.asin(sinp) * 180) / Math.PI,
-      (Math.atan2(siny, cosy) * 180) / Math.PI,
-    ];
-  };
+  // Quaternion Unity -> euler degrés Unity (ordre ZXY, inverse exact
+  // de l'export) : voir unityTransform.ts / ADR-0039.
+  const quatToEulerDeg = (x: number, y: number, z: number, w: number): Vec3 =>
+    eulerDegFromQuatUnity([x, y, z, w]);
   const rgbToHex = (body: string, name: string): string | undefined => {
     const m = new RegExp(`${name}: \\{r: ([-\\d.eE]+), g: ([-\\d.eE]+), b: ([-\\d.eE]+)`).exec(body);
     if (!m) return undefined;
@@ -2385,13 +2520,40 @@ export function parseUnityYamlDetailed(
     }
     const fov = cameraByGo.get(fileId);
     if (fov !== undefined) o.cameraFov = fov;
-    const materialGuid = materialByGo.get(fileId);
-    const material = materialGuid ? opts.materialsByGuid?.get(materialGuid) : undefined;
-    if (material) {
-      o.color = material.color;
-      o.roughness = material.roughness;
-      o.metalness = material.metalness;
-      if (material.material) o.material = normalizeMaterial({ ...o.material, ...material.material }, kind);
+    // Matériaux du renderer, dans l'ordre Unity (multi-matériaux =
+    // sous-meshes) : le premier pilote color/material de l'objet, la
+    // liste complète vit dans o.materials. Un GUID sans .mat dans le
+    // zip garde un slot par défaut portant sa provenance (sourceMaterialGuid)
+    // pour que l'export référence le vrai matériau du projet d'origine.
+    const rendererGuids = materialGuidsByGo.get(fileId) ?? [];
+    if (rendererGuids.length) {
+      const slots: MaterialSlotSettings[] = rendererGuids.map((guid) => {
+        const parsed = opts.materialsByGuid?.get(guid);
+        if (!parsed) {
+          return {
+            color: "#ffffff", roughness: 0.5, metalness: 0,
+            settings: normalizeMaterial(
+              { sourceMaterialGuid: guid }, kind,
+            ),
+          };
+        }
+        return {
+          color: parsed.color,
+          roughness: parsed.roughness,
+          metalness: parsed.metalness,
+          settings: normalizeMaterial(
+            { ...defaultMaterial(kind), ...(parsed.material ?? {}) }, kind,
+          ),
+        };
+      });
+      const first = slots[0];
+      if (first) {
+        o.color = first.color;
+        o.roughness = first.roughness;
+        o.metalness = first.metalness;
+        o.material = first.settings;
+      }
+      if (slots.length > 1) o.materials = slots;
     }
     // Composants Unity natifs reconnus (Canvas, Animator…).
     let vrc = normalizeVrc(o.vrc);
@@ -2722,8 +2884,14 @@ const TRIANGLES: Partial<Record<Kind, number>> = {
 };
 export function vrcBudgets(scene: SceneData): VrcBudgets {
   const active = scene.objects.filter((o) => o.active);
-  const triangles = active.reduce((sum, o) => sum + (TRIANGLES[o.kind] ?? 0), 0);
-  const materials = new Set(active.filter((o) => isMeshKind(o.kind)).map(materialName)).size;
+  const triangles = active.reduce(
+    (sum, o) => sum + (o.meshAsset?.triangleCount || (TRIANGLES[o.kind] ?? 0)), 0,
+  );
+  const materials = new Set(
+    active.filter((o) => isMeshKind(o.kind))
+      .flatMap((o) => objectMaterialSlots(o)
+        .map((slot) => materialNameForSlot(slot, o.kind))),
+  ).size;
   const realtimeLights = active.filter((o) => o.kind === "pointLight" || o.kind === "spotLight" || o.kind === "decorativeLight").length;
   const vrcOf = (o: GameObjectData) => normalizeVrc(o.vrc);
   const audioSources = active.filter((o) => { const v = vrcOf(o); return v.audioSource || v.spatialAudio; }).length;

@@ -41,23 +41,27 @@
 // détail brut) AVANT toute modification du projet courant.
 import {
   applyFloorSkinIfLegacyDefault, cleanProjectName, makeObject, newId, normalizeVrc,
-  normalizeVrcWorldObjects, parseSceneJson, parseUnityYaml, parseUnityYamlDetailed,
+  collectImportedSourceGuids, normalizeVrcWorldObjects, parseSceneJson,
+  parseUnityYaml, parseUnityYamlDetailed,
   type GameObjectData, type ProjectPrefab, type SceneData,
   type UnityPrefabInstanceInfo, type UnityYamlDetailed,
 } from "./model";
 import {
-  inflateFbxArrays, parseFbx, parseGltf, parseObj, parseTerrainDataYaml,
-  parseUnityMeshAssetYaml, pickGeometry, unityMeshAssetBounds,
+  decodePsd, decodeTga, encodeBmp32, inflateFbxArrays,
+  objMaterialLibraryName, parseFbx, parseGltf, parseObj,
+  parseTerrainDataYaml, parseUnityMeshAssetYaml, pickGeometry,
+  scaleImportedModel, unityMeshAssetBounds,
   type ImportedModel,
 } from "./importedAssets";
+import { eulerDegFromQuatUnity } from "./unityTransform";
 import {
   meshRecord, type StoredImportedAsset,
 } from "./importedAssetStore";
 import type { ScriptAsset } from "./udon";
 import { DEFAULT_GROUND_TEXTURE_FILE, DEFAULT_GROUND_TEXTURE_ID } from "./groundTexture";
 import {
-  BUILTIN_SHADER_GUID, shaderByBuiltinFileId, shaderByName,
-  type CustomShaderAsset, type MaterialSettings,
+  BUILTIN_SHADER_GUID, normalizeMaterial, shaderByBuiltinFileId, shaderByName,
+  type CustomShaderAsset, type MaterialSettings, type MaterialSlotSettings,
 } from "./shaders";
 
 /** Progression d'ouverture d'un zip, pour l'affichage pendant les gros imports. */
@@ -533,78 +537,181 @@ function sceneChoices(entries: ZipEntry[]): ProjectZipSceneChoice[] {
 type ParsedMaterial = {
   color: string; roughness: number; metalness: number;
   material: Partial<MaterialSettings>;
-  /** GUID de _MainTex (texture à résoudre dans le zip), si présent. */
-  textureGuid?: string;
+  /** GUID du .mat (posé par l'appelant depuis le .meta). */
+  guid?: string;
+  name: string;
+  /** GUID de toutes les textures référencées (à résoudre dans le zip). */
+  textureGuids: string[];
+  albedoGuid?: string;
+  normalGuid?: string;
+  emissionGuid?: string;
 };
 
-// Relit un .mat Unity : couleur/opacité, glossiness/metallic, émission,
-// cutoff, tiling, et le SHADER — par le commentaire « Shader visé » de
-// notre export, par le fileID built-in connu (Standard/Unlit…), ou par
-// le GUID d'un .shader du zip (custom, code relu tel quel). Un shader
-// inconnu (GUID d'un package, ex. VRChat/Mobile sans commentaire) reste
-// Standard dans l'éditeur et est signalé par l'appelant via shaderName.
+// Relit un .mat Unity comme Unity le voit (ADR-0039) : tous les slots
+// textures de m_TexEnvs (albédo _MainTex/_BaseMap/_AlbedoMap…, normal
+// _BumpMap/_NormalMap, émission _EmissionMap, autres slots conservés
+// tels quels), tiling ET offset par slot, couleurs (_Color/_BaseColor),
+// glossiness/metallic, émission, cutoff, mode de rendu (_Mode +
+// mots-clés _ALPHATEST_ON/_ALPHABLEND_ON/_ALPHAPREMULTIPLY_ON),
+// double face (_Cull), et le SHADER — commentaire « Shader visé » de
+// notre export, fileID built-in connu, ou GUID d'un .shader du zip
+// (custom, code relu). Un shader inconnu (package VRChat/Poiyomi…)
+// garde l'aperçu Standard mais le .mat source est conservé et
+// réutilisé tel quel à l'export : rien n'est perdu.
 function parseMaterial(
   text: string,
   customShadersByGuid: Map<string, { name: string; code: string }> = new Map(),
 ): ParsedMaterial | null {
-  const color = /- _Color: \{r: ([-\d.eE]+), g: ([-\d.eE]+), b: ([-\d.eE]+)(?:, a: ([-\d.eE]+))?/.exec(text)
-    ?? /_BaseColor: \{r: ([-\d.eE]+), g: ([-\d.eE]+), b: ([-\d.eE]+)(?:, a: ([-\d.eE]+))?/.exec(text);
-  if (!color) return null;
-  const chan = (v: string | undefined) => Math.max(0, Math.min(255, Math.round(Number(v ?? 1) * 255)))
+  if (!/^Material:/m.test(text) && !text.includes("m_SavedProperties")) return null;
+  const name = /^ {2}m_Name: (.+)$/m.exec(text)?.[1]?.trim() || "Material";
+  const colors = new Map<string, [number, number, number, number]>();
+  for (const m of text.matchAll(
+    /- (_[A-Za-z0-9_]+): \{r: ([-\d.eE]+), g: ([-\d.eE]+), b: ([-\d.eE]+)(?:, a: ([-\d.eE]+))?\}/g,
+  )) {
+    colors.set(m[1] ?? "", [
+      Number(m[2]), Number(m[3]), Number(m[4]),
+      m[5] !== undefined ? Number(m[5]) : 1,
+    ]);
+  }
+  const floats = new Map<string, number>();
+  for (const m of text.matchAll(/- (_[A-Za-z0-9_]+): ([-\d.eE]+)\s*$/gm)) {
+    floats.set(m[1] ?? "", Number(m[2]));
+  }
+  const chan = (v: number) => Math.max(0, Math.min(255, Math.round(v * 255)))
     .toString(16).padStart(2, "0");
-  const gloss = /- _Glossiness: ([-\d.eE]+)/.exec(text)?.[1]
-    ?? /- _Smoothness: ([-\d.eE]+)/.exec(text)?.[1];
-  const metallic = /- _Metallic: ([-\d.eE]+)/.exec(text)?.[1];
-  const material: Partial<MaterialSettings> = {};
-  if (color[4] !== undefined) material.opacity = Math.max(0, Math.min(1, Number(color[4])));
-  const emission = /- _EmissionColor: \{r: ([-\d.eE]+), g: ([-\d.eE]+), b: ([-\d.eE]+)/.exec(text);
+  const rgb = (c: [number, number, number, number]) =>
+    `#${chan(c[0])}${chan(c[1])}${chan(c[2])}`;
+  const baseColor = colors.get("_Color") ?? colors.get("_BaseColor")
+    ?? colors.get("_TintColor") ?? colors.get("_MainColor")
+    ?? [1, 1, 1, 1] as [number, number, number, number];
+  const material: Partial<MaterialSettings> = {
+    opacity: Math.max(0, Math.min(1, baseColor[3])),
+    sourceMaterialName: name,
+  };
+  const emission = colors.get("_EmissionColor");
   if (emission) {
-    const rgb = [Number(emission[1]), Number(emission[2]), Number(emission[3])];
-    const intensity = Math.max(...rgb, 0);
+    const intensity = Math.max(emission[0], emission[1], emission[2], 0);
     if (intensity > 0) {
       material.emissionIntensity = Math.min(8, intensity);
-      material.emissionColor = `#${rgb.map((v) => chan(String(v / intensity))).join("")}`;
+      material.emissionColor = `#${[emission[0], emission[1], emission[2]]
+        .map((v) => chan(v / intensity)).join("")}`;
     }
   }
-  const cutoff = /- _Cutoff: ([-\d.eE]+)/.exec(text)?.[1];
-  if (cutoff !== undefined) material.cutoff = Math.max(0, Math.min(1, Number(cutoff)));
+  const cutoff = floats.get("_Cutoff") ?? floats.get("_AlphaClipThreshold");
+  if (cutoff !== undefined) material.cutoff = Math.max(0, Math.min(1, cutoff));
+  const bumpScale = floats.get("_BumpScale") ?? floats.get("_NormalScale");
+  if (bumpScale !== undefined) material.normalScale = bumpScale;
+  if (floats.get("_Cull") === 0) material.doubleSided = true;
+  const keywords = new Set(
+    [...text.matchAll(/^ {2}- (_[A-Z0-9_]+)\s*$/gm)].map((m) => m[1] ?? ""),
+  );
+  const mode = floats.get("_Mode") ?? floats.get("_Surface");
+  if (keywords.has("_ALPHATEST_ON") || mode === 1) material.renderMode = "cutout";
+  else if (keywords.has("_ALPHABLEND_ON") || mode === 2) material.renderMode = "fade";
+  else if (keywords.has("_ALPHAPREMULTIPLY_ON") || mode === 3) {
+    material.renderMode = "transparent";
+  } else if (mode === 0) material.renderMode = "opaque";
+  if (material.renderMode === "cutout" && material.cutoff === undefined) {
+    material.cutoff = 0.5;
+  }
+
+  // Slots textures : chaque entrée m_TexEnvs avec son GUID/tiling/offset.
+  interface TexSlot {
+    property: string; guid: string;
+    tilingX: number; tilingY: number; offsetX: number; offsetY: number;
+  }
+  const texSlots: TexSlot[] = [];
+  for (const m of text.matchAll(
+    /- (_[A-Za-z0-9_]+):\s*\n\s*m_Texture: \{fileID: -?\d+(?:, guid: ([0-9a-fA-F]{32}))?[^}]*\}\s*\n\s*m_Scale: \{x: ([-\d.eE]+), y: ([-\d.eE]+)\}\s*\n\s*m_Offset: \{x: ([-\d.eE]+), y: ([-\d.eE]+)\}/g,
+  )) {
+    texSlots.push({
+      property: m[1] ?? "",
+      guid: (m[2] ?? "").toLowerCase(),
+      tilingX: Number(m[3]), tilingY: Number(m[4]),
+      offsetX: Number(m[5]), offsetY: Number(m[6]),
+    });
+  }
+  const ALBEDO_PROPS = [
+    "_MainTex", "_BaseMap", "_BaseColorMap", "_AlbedoMap", "_DiffuseMap",
+    "_Diffuse", "_ColorMap", "_Tex", "_MainTexture",
+  ];
+  const NORMAL_PROPS = ["_BumpMap", "_NormalMap", "_DetailNormalMap"];
+  const EMISSION_PROPS = ["_EmissionMap", "_EmissiveMap", "_EmissionTex"];
+  const pickSlot = (props: string[]): TexSlot | undefined =>
+    props.map((prop) => texSlots.find((s) => s.property === prop && s.guid))
+      .find((s) => s !== undefined)
+    ?? props.map((prop) => texSlots.find((s) => s.property === prop))
+      .find((s) => s !== undefined);
+  const albedo = pickSlot(ALBEDO_PROPS);
+  const normal = pickSlot(NORMAL_PROPS);
+  const emissionTex = pickSlot(EMISSION_PROPS);
+  const usedProps = new Set(
+    [albedo, normal, emissionTex].filter(Boolean).map((s) => s?.property),
+  );
   // Texture procédurale du sol par défaut : reconnue au commentaire de
   // notre export (le PNG lui-même n'est pas importé, il est régénéré).
   if (text.includes(`# Texture : Assets/Textures/${DEFAULT_GROUND_TEXTURE_FILE}`)) {
     material.textureId = DEFAULT_GROUND_TEXTURE_ID;
   }
-  const textureGuid = /- _MainTex:\s*\n\s*m_Texture: \{fileID: \d+, guid: ([0-9a-fA-F]{32})/.exec(text)?.[1]?.toLowerCase();
-  const tiling = /- _MainTex:\s*\n\s*m_Texture: \{[^}]*\}\s*\n\s*m_Scale: \{x: ([-\d.eE]+), y: ([-\d.eE]+)\}/.exec(text);
-  if (tiling) {
-    material.tilingX = Number(tiling[1]);
-    material.tilingY = Number(tiling[2]);
+  if (albedo) {
+    material.albedoProperty = albedo.property;
+    material.tilingX = albedo.tilingX;
+    material.tilingY = albedo.tilingY;
+    material.offsetX = albedo.offsetX;
+    material.offsetY = albedo.offsetY;
   }
+  const extraTextureSlots: MaterialSettings["extraTextureSlots"] = [];
+  for (const slot of texSlots) {
+    if (!slot.guid || usedProps.has(slot.property)) continue;
+    extraTextureSlots.push({
+      property: slot.property,
+      textureId: `imported:tex:${slot.guid}`,
+      textureName: "",
+      tilingX: slot.tilingX, tilingY: slot.tilingY,
+      offsetX: slot.offsetX, offsetY: slot.offsetY,
+    });
+  }
+  if (extraTextureSlots.length) material.extraTextureSlots = extraTextureSlots;
+
   // Shader : commentaire de notre export d'abord (nom exact du catalogue
   // ou nom custom), puis référence m_Shader.
   const aimed = /# Shader (?:visé|custom) : (.+?)(?: \(|\s*$)/m.exec(text)?.[1]?.trim();
   const aimedSpec = aimed ? shaderByName(aimed) : undefined;
-  const ref = /m_Shader: \{fileID: (\d+), guid: ([0-9a-fA-F]{32})/.exec(text);
+  const ref = /m_Shader: \{fileID: (-?\d+), guid: ([0-9a-fA-F]{32})/.exec(text);
   const custom = ref ? customShadersByGuid.get((ref[2] ?? "").toLowerCase()) : undefined;
   if (custom) {
     material.shaderId = "custom";
     material.customShaderName = custom.name;
     material.customShaderCode = custom.code;
+    material.sourceShaderName = custom.name;
   } else if (aimedSpec) {
     material.shaderId = aimedSpec.id;
+    material.sourceShaderName = aimedSpec.name;
   } else if (aimed) {
-    // Nom custom sans .shader dans le zip : gardé comme custom à recréer.
     material.shaderId = "custom";
     material.customShaderName = aimed;
+    material.sourceShaderName = aimed;
   } else if (ref && (ref[2] ?? "").toLowerCase() === BUILTIN_SHADER_GUID) {
     const spec = shaderByBuiltinFileId(Number(ref[1]));
-    if (spec) material.shaderId = spec.id;
+    if (spec) {
+      material.shaderId = spec.id;
+      material.sourceShaderName = spec.name;
+    }
   }
+  const gloss = floats.get("_Glossiness") ?? floats.get("_Smoothness");
+  const metallic = floats.get("_Metallic");
   return {
-    color: `#${chan(color[1])}${chan(color[2])}${chan(color[3])}`,
-    roughness: gloss !== undefined ? Math.max(0, Math.min(1, 1 - Number(gloss))) : 0.5,
-    metalness: metallic !== undefined ? Math.max(0, Math.min(1, Number(metallic))) : 0,
+    color: rgb(baseColor),
+    roughness: gloss !== undefined ? Math.max(0, Math.min(1, 1 - gloss)) : 0.5,
+    metalness: metallic !== undefined ? Math.max(0, Math.min(1, metallic)) : 0,
     material,
-    textureGuid,
+    name,
+    textureGuids: texSlots.filter((s) => s.guid).map((s) => s.guid),
+    // GUID par slot, consommés par la résolution textures de l'appelant
+    // via les champs ci-dessous (non typés dans ParsedMaterial public).
+    ...(albedo?.guid ? { albedoGuid: albedo.guid } : {}),
+    ...(normal?.guid ? { normalGuid: normal.guid } : {}),
+    ...(emissionTex?.guid ? { emissionGuid: emissionTex.guid } : {}),
   };
 }
 
@@ -888,48 +995,265 @@ async function importProjectZipInner(
     const guid = meta
       ? /^guid: ([0-9a-fA-F]{32})/m.exec(await readText(meta))?.[1]?.toLowerCase()
       : undefined;
-    if (guid) materialsByGuid.set(guid, material);
+    if (guid) {
+      material.guid = guid;
+      material.material.sourceMaterialGuid = guid;
+      materialsByGuid.set(guid, material);
+    }
   }
 
-  // --- Résolution des assets référencés (ADR-0038) ---
+  // --- Résolution des assets référencés (ADR-0038/0039) ---
   const IMAGE_MIME: Record<string, string> = {
     png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg",
-    webp: "image/webp", gif: "image/gif",
+    webp: "image/webp", gif: "image/gif", bmp: "image/bmp",
   };
   const extOf = (path: string): string =>
     (path.split(".").pop() ?? "").toLowerCase();
+  const guidByPath = new Map<string, string>();
+  for (const [guid, path] of pathByGuid) guidByPath.set(path, guid);
+  const textureNameByGuid = new Map<string, string>();
+  const unresolvedTextureReasons = new Map<string, number>();
+  /**
+   * Résout une texture par GUID comme Unity : fichier du zip, réglages
+   * TextureImporter du .meta (sRGB, wrap, filtre, aniso, type), décodage
+   * PNG/JPG/WebP/GIF/BMP par le navigateur et TGA/PSD par nos décodeurs
+   * (convertis en BMP pour l'aperçu, source d'origine conservée).
+   */
   const resolveTexture = async (guid: string): Promise<boolean> => {
     const id = `tex:${guid}`;
     if (importedAssets.has(id)) return true;
     const path = pathByGuid.get(guid);
     const entry = path ? byPath.get(path) : undefined;
-    if (!path || !entry) return false;
-    const mime = IMAGE_MIME[extOf(path)];
+    if (!path || !entry) {
+      noteReason(unresolvedTextureReasons, "texture référencée absente du zip");
+      return false;
+    }
+    textureNameByGuid.set(guid, baseName(path));
+    const bytes = await readBytes(entry);
+    // Source toujours conservée (export fidèle), même si l'aperçu ne
+    // sait pas décoder le format.
+    await recordSource(guid, path, bytes);
+    const ext = extOf(path);
+    let previewBytes = bytes;
+    let mime = IMAGE_MIME[ext];
+    if (ext === "tga" || ext === "psd") {
+      try {
+        previewBytes = encodeBmp32(ext === "tga" ? decodeTga(bytes) : decodePsd(bytes));
+        mime = "image/bmp";
+      } catch (err) {
+        noteReason(
+          unresolvedTextureReasons,
+          `texture .${ext} non décodée (${err instanceof Error ? err.message : String(err)})`,
+        );
+        return false;
+      }
+    }
     if (!mime) {
-      warnings.push(
-        `Texture « ${baseName(path)} » au format .${extOf(path)} non décodée dans le navigateur (PNG/JPG/WebP/GIF seulement) : aperçu en couleur du matériau, fichier d'origine conservé à l'export si le matériau est utilisé.`,
+      noteReason(
+        unresolvedTextureReasons,
+        `texture .${ext} non décodée dans le navigateur (aperçu couleur, source conservée à l'export)`,
       );
       return false;
     }
-    const bytes = await readBytes(entry);
+    const metaEntry = byPath.get(`${path}.meta`);
+    const metaText = metaEntry ? await readText(metaEntry) : "";
+    const metaNum = (field: string): number | undefined => {
+      const raw = new RegExp(`^\\s*${field}:\\s*([-\\d.]+)`, "m").exec(metaText)?.[1];
+      return raw === undefined ? undefined : Number(raw);
+    };
     importedAssets.set(id, {
       id, kind: "texture", name: baseName(path),
       sourcePath: relProjectPath(path), sourceGuid: guid,
-      bytes: bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer,
+      bytes: previewBytes.buffer.slice(
+        previewBytes.byteOffset, previewBytes.byteOffset + previewBytes.byteLength,
+      ) as ArrayBuffer,
       mime,
+      srgb: metaNum("sRGBTexture") !== 0,
+      wrapU: metaNum("wrapU"),
+      wrapV: metaNum("wrapV"),
+      filterMode: metaNum("filterMode"),
+      aniso: metaNum("aniso"),
+      textureType: metaNum("textureType"),
     });
-    await recordSource(guid, path, bytes);
     importStats.textures++;
     return true;
   };
-  // Textures des matériaux : _MainTex résolu par GUID, aperçu texturé.
+  // Textures des matériaux : tous les slots résolus par GUID.
   for (const material of materialsByGuid.values()) {
-    if (material.textureGuid && !material.material.textureId) {
-      if (await resolveTexture(material.textureGuid)) {
-        material.material.textureId = `imported:tex:${material.textureGuid}`;
+    for (const guid of material.textureGuids) await resolveTexture(guid);
+    const m = material.material;
+    if (material.albedoGuid && !m.textureId) {
+      m.textureId = `imported:tex:${material.albedoGuid}`;
+      m.textureName = textureNameByGuid.get(material.albedoGuid) ?? "";
+    }
+    if (material.normalGuid) {
+      m.normalTextureId = `imported:tex:${material.normalGuid}`;
+      m.normalTextureName = textureNameByGuid.get(material.normalGuid) ?? "";
+    }
+    if (material.emissionGuid) {
+      m.emissionTextureId = `imported:tex:${material.emissionGuid}`;
+      m.emissionTextureName = textureNameByGuid.get(material.emissionGuid) ?? "";
+      // Émission Unity : sans couleur d'émission ni mot-clé, la map ne
+      // s'affiche pas ; avec une map seule, Unity la multiplie par
+      // _EmissionColor (souvent blanc HDR) — aperçu à intensité 1.
+      if (!m.emissionIntensity) {
+        m.emissionIntensity = 1;
+        if (!m.emissionColor || m.emissionColor === "#000000") {
+          m.emissionColor = "#ffffff";
+        }
       }
     }
+    for (const slot of m.extraTextureSlots ?? []) {
+      const guid = slot.textureId.slice("imported:tex:".length);
+      slot.textureName = textureNameByGuid.get(guid) ?? "";
+    }
   }
+
+  /**
+   * Texture référencée par nom de fichier (matériau embarqué FBX/OBJ/
+   * glTF) : cherchée à côté du modèle, puis par nom dans tout le projet
+   * (comme la recherche de textures du ModelImporter Unity). Renvoie
+   * l'id « imported:tex:<guid> » ou "" si introuvable.
+   */
+  const resolveTextureByRef = async (
+    ref: string, modelPath: string,
+  ): Promise<{ textureId: string; textureName: string }> => {
+    const cleanRef = ref.replace(/\\/g, "/").replace(/^\.\//, "");
+    const modelDir = modelPath.slice(0, modelPath.length - baseName(modelPath).length);
+    const candidates = [
+      `${modelDir}${cleanRef}`,
+      cleanRef,
+      `${root ? `${root}/` : ""}${cleanRef}`,
+    ];
+    let entry = candidates.map((c) => byPath.get(c)).find((e) => e !== undefined);
+    if (!entry) {
+      const wanted = baseName(cleanRef).toLowerCase();
+      const matches = entries.filter(
+        (e) => inProject(e) && baseName(e.path).toLowerCase() === wanted,
+      );
+      entry = matches.find((e) => e.path.startsWith(modelDir)) ?? matches[0];
+    }
+    if (!entry) {
+      noteReason(
+        unresolvedTextureReasons,
+        `texture de modèle « ${baseName(cleanRef)} » introuvable dans le zip`,
+      );
+      return { textureId: "", textureName: baseName(cleanRef) };
+    }
+    let guid = guidByPath.get(entry.path);
+    if (!guid) {
+      // Pas de .meta : GUID synthétique stable depuis le chemin, source
+      // réincluse à l'export avec un .meta TextureImporter généré.
+      const digest = await crypto.subtle.digest(
+        "SHA-256", new TextEncoder().encode(`texture:${relProjectPath(entry.path)}`),
+      );
+      guid = [...new Uint8Array(digest)]
+        .map((b) => b.toString(16).padStart(2, "0")).join("").slice(0, 32);
+      if (!pathByGuid.has(guid)) pathByGuid.set(guid, entry.path);
+    }
+    await resolveTexture(guid);
+    return {
+      textureId: `imported:tex:${guid}`,
+      textureName: baseName(entry.path),
+    };
+  };
+
+  /** Texture embarquée (glTF bufferView, FBX) -> asset texture + source. */
+  const resolveEmbeddedImage = async (
+    image: { name: string; mime: string; bytes: Uint8Array },
+  ): Promise<{ textureId: string; textureName: string }> => {
+    const digest = await crypto.subtle.digest(
+      "SHA-256", image.bytes as BufferSource,
+    );
+    const guid = [...new Uint8Array(digest)]
+      .map((b) => b.toString(16).padStart(2, "0")).join("").slice(0, 32);
+    const ext = image.mime === "image/jpeg" ? "jpg"
+      : image.mime === "image/webp" ? "webp" : "png";
+    const safeName = image.name.replace(/[^A-Za-z0-9_-]+/g, "_") || "texture";
+    const fileName = /\.[a-z0-9]+$/i.test(safeName) ? safeName : `${safeName}.${ext}`;
+    const sourcePath = `Assets/Textures/${fileName}`;
+    if (!importedAssets.has(`tex:${guid}`)) {
+      importedAssets.set(`tex:${guid}`, {
+        id: `tex:${guid}`, kind: "texture", name: fileName,
+        sourcePath, sourceGuid: guid,
+        bytes: image.bytes.buffer.slice(
+          image.bytes.byteOffset, image.bytes.byteOffset + image.bytes.byteLength,
+        ) as ArrayBuffer,
+        mime: image.mime,
+        srgb: true,
+      });
+      importStats.textures++;
+    }
+    if (!importedAssets.has(`src:${guid}`)) {
+      importedAssets.set(`src:${guid}`, {
+        id: `src:${guid}`, kind: "source", name: fileName,
+        sourcePath, sourceGuid: guid,
+        bytes: image.bytes.buffer.slice(
+          image.bytes.byteOffset, image.bytes.byteOffset + image.bytes.byteLength,
+        ) as ArrayBuffer,
+        metaText: `fileFormatVersion: 2\nguid: ${guid}\nTextureImporter:\n  serializedVersion: 13\n  mipmaps:\n    sRGBTexture: 1\n  textureType: 0\n  textureShape: 1\n  userData: \n  assetBundleName: \n  assetBundleVariant: \n`,
+      });
+    }
+    return { textureId: `imported:tex:${guid}`, textureName: fileName };
+  };
+
+  /**
+   * Slots matériau depuis les matériaux embarqués d'un modèle (FBX/OBJ/
+   * glTF), textures résolues dans le zip — l'équivalent des .mat
+   * qu'Unity crée à l'import du modèle.
+   */
+  const embeddedMaterialSlots = async (
+    model: ImportedModel,
+    materialIndices: number[],
+    modelPath: string,
+  ): Promise<MaterialSlotSettings[]> => {
+    const slots: MaterialSlotSettings[] = [];
+    for (const index of materialIndices) {
+      const embedded = model.materials?.[index];
+      if (!embedded) continue;
+      const resolveRef = async (
+        ref: string | undefined, imageIndex: number | undefined,
+      ): Promise<{ textureId: string; textureName: string }> => {
+        if (imageIndex !== undefined && model.images?.[imageIndex]) {
+          return resolveEmbeddedImage(model.images[imageIndex]);
+        }
+        if (ref) return resolveTextureByRef(ref, modelPath);
+        return { textureId: "", textureName: "" };
+      };
+      const albedo = await resolveRef(
+        embedded.albedoTextureRef, embedded.albedoImageIndex,
+      );
+      const normal = await resolveRef(
+        embedded.normalTextureRef, embedded.normalImageIndex,
+      );
+      const emission = await resolveRef(
+        embedded.emissionTextureRef, embedded.emissionImageIndex,
+      );
+      slots.push({
+        color: embedded.color,
+        roughness: embedded.roughness,
+        metalness: embedded.metalness,
+        settings: normalizeMaterial({
+          shaderId: "standard",
+          opacity: embedded.opacity,
+          emissionColor: embedded.emissionColor,
+          emissionIntensity: embedded.emissionIntensity
+            || (emission.textureId ? 1 : 0),
+          cutoff: embedded.cutoff,
+          renderMode: embedded.renderMode,
+          doubleSided: embedded.doubleSided,
+          textureId: albedo.textureId,
+          textureName: albedo.textureName,
+          normalTextureId: normal.textureId,
+          normalTextureName: normal.textureName,
+          emissionTextureId: emission.textureId,
+          emissionTextureName: emission.textureName,
+          sourceMaterialName: embedded.name,
+        }),
+      });
+    }
+    return slots;
+  };
 
   const modelCache = new Map<string, Promise<ImportedModel | null>>();
   const modelErrorByGuid = new Map<string, string>();
@@ -951,7 +1275,20 @@ async function importProjectZipInner(
         if (ext === "fbx") {
           model = parseFbx(await inflateFbxArrays(bytes), baseName(path));
         } else if (ext === "obj") {
-          model = parseObj(new TextDecoder().decode(bytes), baseName(path));
+          const text = new TextDecoder().decode(bytes);
+          // Bibliothèque de matériaux OBJ (mtllib) à côté du modèle.
+          let mtlText: string | undefined;
+          const mtlName = objMaterialLibraryName(text);
+          if (mtlName) {
+            const dir = path.slice(0, path.length - baseName(path).length);
+            const mtlEntry = byPath.get(`${dir}${mtlName}`)
+              ?? entries.find(
+                (e) => inProject(e)
+                  && baseName(e.path).toLowerCase() === baseName(mtlName).toLowerCase(),
+              );
+            if (mtlEntry) mtlText = await readText(mtlEntry);
+          }
+          model = parseObj(text, baseName(path), mtlText);
         } else if (ext === "gltf" || ext === "glb") {
           // Buffers externes (.bin) : extraits à côté du .gltf.
           const external = new Map<string, Uint8Array>();
@@ -975,6 +1312,24 @@ async function importProjectZipInner(
           modelErrorByGuid.set(guid, `format .${ext} non pris en charge`);
           return null;
         }
+        // Réglages ModelImporter du .meta, comme Unity : globalScale
+        // multiplie toujours ; useFileScale=0 ignore l'échelle du
+        // fichier FBX (unités brutes = mètres). Les ignorer donnait des
+        // modèles ×100 ou ÷100, très loin de leur emplacement.
+        const metaEntry = byPath.get(`${path}.meta`);
+        if (metaEntry) {
+          const metaText = await readText(metaEntry);
+          const globalScale = Number(
+            /^\s*globalScale:\s*([-\d.eE]+)/m.exec(metaText)?.[1] ?? 1,
+          );
+          const useFileScale = /^\s*useFileScale:\s*(\d)/m.exec(metaText)?.[1];
+          let factor = Number.isFinite(globalScale) && globalScale > 0
+            ? globalScale : 1;
+          if (ext === "fbx" && useFileScale === "0" && model.fileUnitScale) {
+            factor /= model.fileUnitScale;
+          }
+          if (factor !== 1) model = scaleImportedModel(model, factor);
+        }
         for (const warning of model.warnings) warnings.push(warning);
         return model;
       } catch (err) {
@@ -989,14 +1344,55 @@ async function importProjectZipInner(
     return promise;
   };
 
-  const applyMaterialToObject = (o: GameObjectData, guid: string): void => {
+  /** Pose un matériau .mat sur un slot du renderer (modification prefab). */
+  const applyMaterialSlot = (
+    o: GameObjectData, slotIndex: number, guid: string,
+  ): void => {
     const material = materialsByGuid.get(guid);
-    if (!material) return;
-    o.color = material.color;
-    o.roughness = material.roughness;
-    o.metalness = material.metalness;
-    if (material.material) {
-      o.material = { ...o.material, ...material.material };
+    const slot: MaterialSlotSettings = material
+      ? {
+        color: material.color,
+        roughness: material.roughness,
+        metalness: material.metalness,
+        settings: normalizeMaterial(
+          { ...o.material, ...material.material }, o.kind,
+        ),
+      }
+      : {
+        color: "#ffffff", roughness: 0.5, metalness: 0,
+        settings: normalizeMaterial({ sourceMaterialGuid: guid }, o.kind),
+      };
+    const slots = o.materials ? [...o.materials] : [{
+      color: o.color, roughness: o.roughness, metalness: o.metalness,
+      settings: o.material,
+    }];
+    while (slots.length <= slotIndex) slots.push(slots[slots.length - 1] ?? slot);
+    slots[slotIndex] = slot;
+    if (slots.length > 1) o.materials = slots;
+    const first = slots[0];
+    if (first) {
+      o.color = first.color;
+      o.roughness = first.roughness;
+      o.metalness = first.metalness;
+      o.material = first.settings;
+    }
+  };
+
+  /** Pose des slots embarqués (modèle) si le renderer n'a pas de .mat. */
+  const applyEmbeddedSlots = (
+    o: GameObjectData, slots: MaterialSlotSettings[],
+  ): void => {
+    if (!slots.length) return;
+    // Un renderer avec .mat explicites (scène/prefab YAML) fait foi,
+    // comme dans Unity ; les matériaux du modèle ne servent que sans.
+    if (o.materials?.length || o.material.sourceMaterialGuid) return;
+    if (slots.length > 1) o.materials = slots;
+    const first = slots[0];
+    if (first) {
+      o.color = first.color;
+      o.roughness = first.roughness;
+      o.metalness = first.metalness;
+      o.material = first.settings;
     }
   };
 
@@ -1049,6 +1445,64 @@ async function importProjectZipInner(
         };
         importStats.terrains++;
         importStats.meshesResolved++;
+        // Couches du terrain (TerrainLayer) + alphamap, comme Unity :
+        // diffuse/normal par couche, tiling = taille terrain / tileSize.
+        const layerGuids = [...text.matchAll(
+          /m_TerrainLayers:\s*\n((?:\s*- \{[^}]+\}\s*\n?)+)/g,
+        )].flatMap((block) => [...(block[1] ?? "").matchAll(
+          /guid: ([0-9a-fA-F]{32})/g,
+        )].map((m) => (m[1] ?? "").toLowerCase()));
+        const layers: NonNullable<MaterialSettings["terrainLayers"]> = [];
+        for (const layerGuid of layerGuids) {
+          const layerPath = pathByGuid.get(layerGuid);
+          const layerEntry = layerPath ? byPath.get(layerPath) : undefined;
+          if (!layerPath || !layerEntry) continue;
+          const layerText = await readText(layerEntry);
+          await recordSource(
+            layerGuid, layerPath, new TextEncoder().encode(layerText),
+          );
+          const diffuseGuid = /m_DiffuseTexture: \{fileID: -?\d+, guid: ([0-9a-fA-F]{32})/.exec(layerText)?.[1]?.toLowerCase();
+          const normalGuid = /m_NormalMapTexture: \{fileID: -?\d+, guid: ([0-9a-fA-F]{32})/.exec(layerText)?.[1]?.toLowerCase();
+          const tileSize = /m_TileSize: \{x: ([-\d.eE]+), y: ([-\d.eE]+)\}/.exec(layerText);
+          const tileOffset = /m_TileOffset: \{x: ([-\d.eE]+), y: ([-\d.eE]+)\}/.exec(layerText);
+          const tileX = Number(tileSize?.[1] ?? 0) || terrain.size[0];
+          const tileY = Number(tileSize?.[2] ?? 0) || terrain.size[2];
+          if (!diffuseGuid) continue;
+          await resolveTexture(diffuseGuid);
+          if (normalGuid) await resolveTexture(normalGuid);
+          layers.push({
+            textureId: `imported:tex:${diffuseGuid}`,
+            textureName: textureNameByGuid.get(diffuseGuid) ?? "",
+            normalTextureId: normalGuid ? `imported:tex:${normalGuid}` : "",
+            tilingX: terrain.size[0] / tileX,
+            tilingY: terrain.size[2] / tileY,
+            offsetX: Number(tileOffset?.[1] ?? 0) / tileX,
+            offsetY: Number(tileOffset?.[2] ?? 0) / tileY,
+            color: "#ffffff",
+          });
+        }
+        if (layers.length) {
+          const first = layers[0]!;
+          o.material = normalizeMaterial({
+            ...o.material,
+            textureId: first.textureId,
+            textureName: first.textureName,
+            normalTextureId: first.normalTextureId,
+            tilingX: first.tilingX,
+            tilingY: first.tilingY,
+            offsetX: first.offsetX,
+            offsetY: first.offsetY,
+            terrainLayers: layers,
+          }, o.kind);
+          o.color = "#ffffff";
+          o.roughness = 1;
+          o.metalness = 0;
+          const alphamapGuid = /m_AlphamapTextures:\s*\n\s*- \{fileID: -?\d+, guid: ([0-9a-fA-F]{32})/.exec(text)?.[1]?.toLowerCase();
+          if (alphamapGuid && layers.length > 1
+            && await resolveTexture(alphamapGuid)) {
+            o.material.terrainAlphamapTextureId = `imported:tex:${alphamapGuid}`;
+          }
+        }
         return;
       }
       try {
@@ -1110,41 +1564,61 @@ async function importProjectZipInner(
       triangleCount: picked.geometry.triangleCount,
     };
     importStats.meshesResolved++;
+    // Matériaux embarqués du modèle (nœud portant cette géométrie) :
+    // appliqués si le renderer de la scène n'a pas de .mat explicite.
+    const node = model.nodes.find(
+      (n) => n.geometryIndex === pick.index && n.materialIndices?.length,
+    ) ?? model.nodes.find((n) => n.materialIndices?.length);
+    if (node?.materialIndices?.length) {
+      applyEmbeddedSlots(
+        o, await embeddedMaterialSlots(model, node.materialIndices, path),
+      );
+    }
   };
 
   // --- Dépliage des instances de prefab ---
   interface PrefabTemplate {
     objects: GameObjectData[];
     fileIdToObjectId: Map<number, string>;
+    // Cibles de modifications par « guidSource:fileID » : les mods
+    // d'objets de prefabs imbriqués portent le GUID du prefab imbriqué,
+    // pas celui du prefab racine — sans cette clé ils étaient ignorés
+    // et les objets imbriqués restaient à leur place par défaut.
+    guidFileIdToObjectId: Map<string, string>;
     rootObjectId: string;
   }
   const templateCache = new Map<string, Promise<PrefabTemplate | null>>();
   const templateErrorByGuid = new Map<string, string>();
   const ignoredModsByGuid = new Map<string, number>();
 
-  const quatToEulerDeg = (x: number, y: number, z: number, w: number): [number, number, number] => {
-    const sinr = 2 * (w * x + y * z), cosr = 1 - 2 * (x * x + y * y);
-    const sinp = Math.max(-1, Math.min(1, 2 * (w * y - z * x)));
-    const siny = 2 * (w * z + x * y), cosy = 1 - 2 * (y * y + z * z);
-    return [
-      (Math.atan2(sinr, cosr) * 180) / Math.PI,
-      (Math.asin(sinp) * 180) / Math.PI,
-      (Math.atan2(siny, cosy) * 180) / Math.PI,
-    ];
-  };
+  const quatToEulerDeg = (
+    x: number, y: number, z: number, w: number,
+  ): [number, number, number] => eulerDegFromQuatUnity([x, y, z, w]);
 
   const applyModifications = async (
     clones: GameObjectData[],
     fileIdToObjectId: Map<number, string>,
+    guidFileIdToObjectId: Map<string, string>,
     rootObjectId: string,
     instance: UnityPrefabInstanceInfo,
   ): Promise<void> => {
     const byId = new Map(clones.map((o) => [o.id, o]));
     const quatByObject = new Map<string, [number, number, number, number]>();
     const rootish = /^(m_Name|m_IsActive|m_LocalPosition\.|m_LocalRotation\.|m_LocalScale\.)/;
+    // Instance de modèle (FBX/OBJ/glTF) : les fileID cibles sont ceux
+    // générés par le ModelImporter Unity, inconnus ici. Le transform de
+    // racine part sur la racine synthétique ; un mod matériau/mesh part
+    // sur l'unique objet à mesh quand il n'y en a qu'un.
+    const meshClones = clones.filter((o) => o.meshAsset?.assetId);
     for (const mod of instance.modifications) {
-      const targetId = fileIdToObjectId.get(mod.targetFileId)
-        ?? (rootish.test(mod.propertyPath) ? rootObjectId : undefined);
+      const targetId = (mod.targetGuid
+        ? guidFileIdToObjectId.get(`${mod.targetGuid}:${mod.targetFileId}`)
+        : undefined)
+        ?? fileIdToObjectId.get(mod.targetFileId)
+        ?? (rootish.test(mod.propertyPath) ? rootObjectId : undefined)
+        ?? ((/^m_Materials\.Array\.data\[\d+\]$/.test(mod.propertyPath)
+          || mod.propertyPath === "m_Mesh") && meshClones.length === 1
+          ? meshClones[0]?.id : undefined);
       const target = targetId ? byId.get(targetId) : undefined;
       if (!target) {
         ignoredModsByGuid.set(
@@ -1171,9 +1645,12 @@ async function importProjectZipInner(
         const a = mod.propertyPath.endsWith(".w") ? 3 : axis;
         if (a >= 0) quat[a as 0 | 1 | 2 | 3] = value;
         quatByObject.set(target.id, quat);
-      } else if (/^m_Materials\.Array\.data\[\d+\]$/.test(mod.propertyPath)
+      } else if (/^m_Materials\.Array\.data\[(\d+)\]$/.test(mod.propertyPath)
         && mod.objectReference?.guid) {
-        applyMaterialToObject(target, mod.objectReference.guid);
+        const slotIndex = Number(
+          /^m_Materials\.Array\.data\[(\d+)\]$/.exec(mod.propertyPath)?.[1] ?? 0,
+        );
+        applyMaterialSlot(target, slotIndex, mod.objectReference.guid);
       } else if (mod.propertyPath === "m_Mesh" && mod.objectReference?.guid) {
         await resolveMeshObject(target, {
           fileId: mod.objectReference.fileId, guid: mod.objectReference.guid,
@@ -1196,9 +1673,13 @@ async function importProjectZipInner(
   const processDetailed = async (
     detailed: UnityYamlDetailed,
     stack: string[],
-  ): Promise<Map<number, string>> => {
+  ): Promise<{
+    stripped: Map<number, string>;
+    guidFileIdToObjectId: Map<string, string>;
+  }> => {
     const objects = detailed.scene.objects;
     const strippedResolved = new Map<number, string>();
+    const guidFileIdToObjectId = new Map<string, string>();
     for (const instance of detailed.prefabInstances) {
       const placeholderIndex = objects.findIndex(
         (o) => o.id === instance.placeholderObjectId,
@@ -1241,7 +1722,17 @@ async function importProjectZipInner(
         const clonedId = idMap.get(objectId);
         if (clonedId) cloneFileIdMap.set(fileId, clonedId);
       }
-      await applyModifications(clones, cloneFileIdMap, cloneRootId, instance);
+      const cloneGuidFileIdMap = new Map<string, string>();
+      for (const [key, objectId] of template.guidFileIdToObjectId) {
+        const clonedId = idMap.get(objectId);
+        if (clonedId) {
+          cloneGuidFileIdMap.set(key, clonedId);
+          guidFileIdToObjectId.set(key, clonedId);
+        }
+      }
+      await applyModifications(
+        clones, cloneFileIdMap, cloneGuidFileIdMap, cloneRootId, instance,
+      );
       // Enfants ajoutés dans la scène sous le placeholder : rattachés
       // à la racine dépliée.
       for (const o of objects) {
@@ -1250,7 +1741,12 @@ async function importProjectZipInner(
       objects.splice(placeholderIndex, 1, ...clones);
       for (const [strippedFileId, info] of detailed.strippedFileIdToPrefab) {
         if (info.prefabInstanceFileId !== instance.fileId) continue;
-        const clonedId = cloneFileIdMap.get(info.correspondingFileId);
+        const clonedId = (info.correspondingGuid
+          ? cloneGuidFileIdMap.get(
+            `${info.correspondingGuid}:${info.correspondingFileId}`,
+          )
+          : undefined)
+          ?? cloneFileIdMap.get(info.correspondingFileId);
         if (clonedId) strippedResolved.set(strippedFileId, clonedId);
       }
       importStats.prefabsExpanded++;
@@ -1277,7 +1773,7 @@ async function importProjectZipInner(
       }
     }
     normalizeVrcWorldObjects(objects);
-    return strippedResolved;
+    return { stripped: strippedResolved, guidFileIdToObjectId };
   };
 
   const expandPrefabTemplate = (
@@ -1318,7 +1814,7 @@ async function importProjectZipInner(
           );
           return null;
         }
-        const strippedResolved = await processDetailed(detailed, [...stack, guid]);
+        const processed = await processDetailed(detailed, [...stack, guid]);
         const objects = detailed.scene.objects;
         const root = objects.find((o) => o.parentId === null) ?? objects[0];
         if (!root) {
@@ -1329,12 +1825,27 @@ async function importProjectZipInner(
           ...detailed.goFileIdToObjectId,
           ...detailed.transformFileIdToObjectId,
           ...detailed.componentFileIdToObjectId,
-          ...strippedResolved,
+          ...processed.stripped,
         ]);
-        return { objects, fileIdToObjectId, rootObjectId: root.id };
+        const guidFileIdToObjectId = new Map<string, string>(
+          processed.guidFileIdToObjectId,
+        );
+        for (const [fileId, objectId] of fileIdToObjectId) {
+          guidFileIdToObjectId.set(`${guid}:${fileId}`, objectId);
+        }
+        return {
+          objects, fileIdToObjectId, guidFileIdToObjectId,
+          rootObjectId: root.id,
+        };
       }
       if (["fbx", "obj", "gltf", "glb"].includes(ext)) {
-        // Prefab de modèle : hiérarchie des nœuds du fichier 3D.
+        // Prefab de modèle : Unity crée une racine d'instance identité
+        // au-dessus des nœuds du fichier 3D ; les modifications de
+        // l'instance (position/rotation/échelle) s'appliquent à cette
+        // racine, pas au nœud racine du modèle (qui porte souvent la
+        // pré-rotation d'axe Blender). Sans racine synthétique, le
+        // transform d'instance écrasait celui du modèle : objets très
+        // loin de leur emplacement.
         const model = await loadModel(guid);
         if (!model) {
           templateErrorByGuid.set(
@@ -1343,7 +1854,10 @@ async function importProjectZipInner(
           return null;
         }
         const templateScene: SceneData = { name: baseName(path), objects: [], scripts: [] };
-        const objects: GameObjectData[] = model.nodes.map((node) => {
+        const root = makeObject("empty", templateScene);
+        root.name = stripExt(baseName(path));
+        const objects: GameObjectData[] = [root];
+        for (const node of model.nodes) {
           const o = makeObject(node.geometryIndex >= 0 ? "cube" : "empty", templateScene);
           o.name = node.name;
           o.pos = [...node.pos];
@@ -1366,25 +1880,31 @@ async function importProjectZipInner(
               triangleCount: picked.geometry.triangleCount,
             };
             importStats.meshesResolved++;
+            // Matériaux embarqués du modèle + textures du zip : les
+            // .mat qu'Unity crée à l'import du modèle.
+            if (node.materialIndices?.length) {
+              applyEmbeddedSlots(
+                o,
+                await embeddedMaterialSlots(model, node.materialIndices, path),
+              );
+            }
           }
-          return o;
-        });
-        model.nodes.forEach((node, i) => {
-          const o = objects[i];
-          if (o && node.parentIndex >= 0) {
-            o.parentId = objects[node.parentIndex]?.id ?? null;
-          }
-        });
-        const roots = objects.filter((o) => o.parentId === null);
-        let root = roots[0];
-        if (roots.length > 1) {
-          root = makeObject("empty", templateScene);
-          root.name = stripExt(baseName(path));
-          for (const r of roots) r.parentId = root.id;
-          objects.unshift(root);
+          objects.push(o);
         }
-        if (!root) return null;
-        return { objects, fileIdToObjectId: new Map(), rootObjectId: root.id };
+        model.nodes.forEach((node, i) => {
+          const o = objects[i + 1];
+          if (o) {
+            o.parentId = node.parentIndex >= 0
+              ? objects[node.parentIndex + 1]?.id ?? root.id
+              : root.id;
+          }
+        });
+        return {
+          objects,
+          fileIdToObjectId: new Map(),
+          guidFileIdToObjectId: new Map(),
+          rootObjectId: root.id,
+        };
       }
       templateErrorByGuid.set(
         guid, `source de prefab au format .${ext} non pris en charge (« ${baseName(path)} »)`,
@@ -1455,15 +1975,21 @@ async function importProjectZipInner(
     // Meshes/textures importés : géométries relues depuis les fichiers
     // source réinclus dans le zip (autre navigateur, IndexedDB vide).
     for (const o of scene.objects) {
-      if (o.meshAsset?.sourceGuid) {
+      if (o.meshAsset?.sourceGuid && !o.meshAsset.assetId) {
+        await resolveMeshObject(o, {
+          fileId: o.meshAsset.sourceFileId, guid: o.meshAsset.sourceGuid,
+        }, false, o.meshAsset.name);
+      } else if (o.meshAsset?.sourceGuid) {
+        // Géométrie déjà référencée par le JSON exact : recharger
+        // l'asset depuis la source réincluse si le zip la contient.
         await resolveMeshObject(o, {
           fileId: o.meshAsset.sourceFileId, guid: o.meshAsset.sourceGuid,
         }, false, o.meshAsset.name);
       }
-      const textureId = o.material?.textureId ?? "";
-      if (textureId.startsWith("imported:tex:")) {
-        await resolveTexture(textureId.slice("imported:tex:".length));
-      }
+    }
+    // Toutes les textures de tous les slots + .mat sources.
+    for (const guid of collectImportedSourceGuids(scene)) {
+      if (pathByGuid.has(guid)) await resolveTexture(guid);
     }
   }
 
@@ -1564,6 +2090,23 @@ async function importProjectZipInner(
   if (ignoredMods > 0) {
     warnings.push(
       `${ignoredMods} modification(s) d'instance de prefab non appliquée(s) (propriétés de composants non modélisées : champs de scripts, références d'objets…) : les valeurs du prefab source sont conservées, vérifie dans Unity.`,
+    );
+  }
+  // Sources de tout ce que la scène utilise (textures de tous les
+  // slots, .mat d'origine, meshes, couches terrain) : export fidèle.
+  for (const guid of collectImportedSourceGuids(scene)) {
+    const path = pathByGuid.get(guid);
+    const entry = path ? byPath.get(path) : undefined;
+    if (path && entry && !importedAssets.has(`src:${guid}`)) {
+      await recordSource(guid, path, await readBytes(entry));
+    }
+  }
+  if (unresolvedTextureReasons.size > 0) {
+    const reasons = [...unresolvedTextureReasons.entries()]
+      .slice(0, 6)
+      .map(([reason, count]) => `${count}× ${reason}`).join(" ; ");
+    warnings.push(
+      `Textures non affichées dans l'aperçu (couleur du matériau conservée, fichiers d'origine réinclus à l'export quand ils sont dans le zip) : ${reasons}.`,
     );
   }
   if (importedAssets.size > 0) {

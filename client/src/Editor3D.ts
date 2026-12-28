@@ -7,8 +7,13 @@
 import * as THREE from "three";
 import { TransformControls } from "three/addons/controls/TransformControls.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
-import { isLightKind, isMeshKind, type GameObjectData, type SceneData, type Vec3 } from "./model";
-import { normalizeMaterial, shaderSpec } from "./shaders";
+import {
+  isLightKind, isMeshKind, objectMaterialSlots,
+  type GameObjectData, type SceneData, type Vec3,
+} from "./model";
+import {
+  normalizeMaterial, shaderSpec, type MaterialSlotSettings,
+} from "./shaders";
 import { DEFAULT_GROUND_TEXTURE_ID, renderDefaultGroundPixels } from "./groundTexture";
 import {
   cachedImportedMesh, cachedImportedTexture, ensureImportedMesh,
@@ -1164,6 +1169,9 @@ export class Editor3D {
     if (this.spectator) return;
     const obj = this.gizmo.object;
     if (!obj?.userData.goId) return;
+    // Euler Unity : ordre YXZ (Z puis X puis Y). Reorder ne change pas
+    // le quaternion, seulement sa représentation lue ici.
+    obj.rotation.reorder("YXZ");
     const e = obj.rotation;
     this.cb.onTransform(
       obj.userData.goId as string,
@@ -1227,13 +1235,10 @@ export class Editor3D {
       let group = this.objects.get(o.id);
       const panelText = panelTextOf(o);
       const previewFamily = shaderSpec(normalizeMaterial(o.material, o.kind).shaderId).preview;
-      const textureId = normalizeMaterial(o.material, o.kind).textureId;
       const meshAssetKey = o.meshAsset
         ? `${o.meshAsset.assetId}|${o.meshAsset.assetId && cachedImportedMesh(o.meshAsset.assetId) ? "geo" : "bounds"}|${o.meshAsset.boundsMin.join(",")}|${o.meshAsset.boundsMax.join(",")}`
         : "";
-      const textureKey = textureId.startsWith("imported:")
-        ? `${textureId}|${cachedImportedTexture(textureId.slice("imported:".length)) ? "tex" : "wait"}`
-        : textureId;
+      const textureKey = this.textureKeyOf(o);
       if (!group || group.userData.kind !== o.kind || group.userData.panelText !== panelText
         || group.userData.previewFamily !== previewFamily
         || group.userData.textureId !== textureKey
@@ -1249,10 +1254,14 @@ export class Editor3D {
       const draggingThis = (this.gizmo as unknown as { dragging: boolean }).dragging && this.gizmo.object === group;
       if (!draggingThis) {
         group.position.set(...o.pos);
+        // Rotation Unity (Quaternion.Euler = Z, puis X, puis Y) :
+        // ordre YXZ de Three.js, pas le XYZ par défaut qui plaçait
+        // les objets à rotation combinée très loin de leur place.
         group.rotation.set(
           THREE.MathUtils.degToRad(o.rot[0]),
           THREE.MathUtils.degToRad(o.rot[1]),
           THREE.MathUtils.degToRad(o.rot[2]),
+          "YXZ",
         );
         group.scale.set(...o.scale);
       }
@@ -1309,48 +1318,216 @@ export class Editor3D {
     else geometry.computeVertexNormals();
     if (data.uvs) geometry.setAttribute("uv", new THREE.BufferAttribute(data.uvs, 2));
     geometry.setIndex(new THREE.BufferAttribute(data.index, 1));
+    // Sous-meshes multi-matériaux (FBX LayerElementMaterial, OBJ
+    // usemtl, primitives glTF) : groupes Three.js par slot.
+    geometry.clearGroups();
+    for (const g of data.groups ?? []) {
+      geometry.addGroup(g.start, g.count, g.materialIndex);
+    }
     geometry.computeBoundingSphere();
     this.importedGeometries.set(assetId, geometry);
     return geometry;
   }
 
-  private importedTexture(assetId: string, tilingX: number, tilingY: number): THREE.Texture | undefined {
+  /** Clé de reconstruction : toutes les textures de tous les slots. */
+  private textureKeyOf(o: GameObjectData): string {
+    const parts: string[] = [];
+    for (const slot of objectMaterialSlots(o)) {
+      const m = slot.settings;
+      const ids = [
+        m.textureId, m.normalTextureId, m.emissionTextureId,
+        ...(m.extraTextureSlots ?? []).map((x) => x.textureId),
+        ...(m.terrainLayers ?? []).flatMap((l) => [l.textureId, l.normalTextureId]),
+        m.terrainAlphamapTextureId ?? "",
+      ];
+      for (const id of ids) {
+        if (!id) continue;
+        parts.push(id.startsWith("imported:")
+          ? `${id}|${cachedImportedTexture(id.slice("imported:".length)) ? "tex" : "wait"}`
+          : id);
+      }
+    }
+    const groups = o.meshAsset?.assetId
+      ? cachedImportedMesh(o.meshAsset.assetId)?.groups?.length ?? 0 : 0;
+    return `${parts.join(";")}|g${groups}|s${objectMaterialSlots(o).length}`;
+  }
+
+  private importedTexture(
+    assetId: string,
+    tilingX: number,
+    tilingY: number,
+    offsetX = 0,
+    offsetY = 0,
+    linear = false,
+  ): THREE.Texture | undefined {
     let base = this.importedTextures.get(assetId);
+    const data = cachedImportedTexture(assetId);
     if (!base) {
-      const data = cachedImportedTexture(assetId);
       if (!data) {
         ensureImportedTexture(assetId);
         return undefined;
       }
       const url = URL.createObjectURL(new Blob([data.bytes as BlobPart], { type: data.mime }));
       base = new THREE.TextureLoader().load(url, () => URL.revokeObjectURL(url));
-      base.colorSpace = THREE.SRGBColorSpace;
-      base.wrapS = THREE.RepeatWrapping;
-      base.wrapT = THREE.RepeatWrapping;
-      base.anisotropy = 8;
       this.importedTextures.set(assetId, base);
     }
     const tex = base.clone();
+    // Réglages TextureImporter du .meta, comme Unity : sRGB (jamais
+    // pour une normal map), wrap Repeat/Clamp, filtre, anisotropie.
+    tex.colorSpace = linear || data?.srgb === false
+      ? THREE.NoColorSpace : THREE.SRGBColorSpace;
+    tex.wrapS = data?.wrapU === 1 ? THREE.ClampToEdgeWrapping : THREE.RepeatWrapping;
+    tex.wrapT = data?.wrapV === 1 ? THREE.ClampToEdgeWrapping : THREE.RepeatWrapping;
+    if (data?.filterMode === 0) {
+      tex.magFilter = THREE.NearestFilter;
+      tex.minFilter = THREE.NearestMipmapNearestFilter;
+    } else if (data?.filterMode === 2) {
+      tex.magFilter = THREE.LinearFilter;
+      tex.minFilter = THREE.LinearMipmapLinearFilter;
+    }
+    tex.anisotropy = Math.min(16, Math.max(1, data?.aniso ?? 8));
     tex.repeat.set(tilingX, tilingY);
+    tex.offset.set(offsetX, offsetY);
     tex.needsUpdate = true;
     return tex;
   }
 
-  private previewMaterial(o: GameObjectData): THREE.MeshStandardMaterial | THREE.MeshBasicMaterial {
-    const material = normalizeMaterial(o.material, o.kind);
+  private slotTexture(
+    textureId: string,
+    tilingX: number,
+    tilingY: number,
+    offsetX: number,
+    offsetY: number,
+    linear = false,
+  ): THREE.Texture | undefined {
+    return textureId.startsWith("imported:")
+      ? this.importedTexture(
+        textureId.slice("imported:".length), tilingX, tilingY,
+        offsetX, offsetY, linear,
+      )
+      : undefined;
+  }
+
+  private previewMaterial(
+    o: GameObjectData,
+    slot?: MaterialSlotSettings,
+  ): THREE.MeshStandardMaterial | THREE.MeshBasicMaterial {
+    const material = normalizeMaterial(
+      slot?.settings ?? o.material, o.kind,
+    );
     const family = shaderSpec(material.shaderId).preview;
     // Texture procédurale (sol par défaut Udon/TypeScript) : multipliée
     // par la couleur de l'objet, comme _Color × _MainTex dans Unity.
     const map = material.textureId === DEFAULT_GROUND_TEXTURE_ID
       ? groundTexture(material.tilingX, material.tilingY,
         o.kind === "plane" || o.kind === "floor" || o.kind === "ceiling")
-      : material.textureId.startsWith("imported:")
-        ? this.importedTexture(material.textureId.slice("imported:".length), material.tilingX, material.tilingY)
-        : undefined;
+      : this.slotTexture(
+        material.textureId, material.tilingX, material.tilingY,
+        material.offsetX, material.offsetY,
+      );
+    const color = slot?.color ?? o.color;
     if (family === "lit" || family === "custom") {
-      return new THREE.MeshStandardMaterial({ color: o.color, map, roughness: o.roughness, metalness: o.metalness, side: THREE.DoubleSide });
+      const normalMap = this.slotTexture(
+        material.normalTextureId, material.tilingX, material.tilingY,
+        material.offsetX, material.offsetY, true,
+      );
+      const emissiveMap = this.slotTexture(
+        material.emissionTextureId, material.tilingX, material.tilingY,
+        material.offsetX, material.offsetY,
+      );
+      return new THREE.MeshStandardMaterial({
+        color, map,
+        normalMap,
+        normalScale: new THREE.Vector2(
+          material.normalScale, material.normalScale,
+        ),
+        emissiveMap,
+        emissive: material.emissionColor,
+        emissiveIntensity: material.emissionIntensity,
+        roughness: slot?.roughness ?? o.roughness,
+        metalness: slot?.metalness ?? o.metalness,
+        side: THREE.DoubleSide,
+      });
     }
-    return new THREE.MeshBasicMaterial({ color: o.color, map, side: THREE.DoubleSide });
+    return new THREE.MeshBasicMaterial({ color, map, side: THREE.DoubleSide });
+  }
+
+  /** Matériaux d'aperçu de tous les slots (multi-matériaux Unity). */
+  private previewMaterials(
+    o: GameObjectData,
+  ): (THREE.MeshStandardMaterial | THREE.MeshBasicMaterial)[] {
+    return objectMaterialSlots(o).map((slot) => this.previewMaterial(o, slot));
+  }
+
+  /**
+   * Terrain multi-couches : mélange des diffus par l'alphamap (RGBA =
+   * poids des 4 premières couches), tiling/offset par couche, comme
+   * le shader Terrain Unity. Sans alphamap : matériau standard de la
+   * première couche (previewMaterial).
+   */
+  private terrainMaterial(o: GameObjectData): THREE.Material | null {
+    const material = normalizeMaterial(o.material, o.kind);
+    const layers = material.terrainLayers ?? [];
+    if (layers.length < 2 || !material.terrainAlphamapTextureId) return null;
+    const alphaMap = this.slotTexture(
+      material.terrainAlphamapTextureId, 1, 1, 0, 0, true,
+    );
+    if (!alphaMap) return null;
+    const white = new THREE.DataTexture(
+      new Uint8Array([255, 255, 255, 255]), 1, 1,
+    );
+    white.needsUpdate = true;
+    const uniforms: Record<string, { value: unknown }> = {
+      alphaMap: { value: alphaMap },
+    };
+    for (let i = 0; i < 4; i++) {
+      const layer = layers[i];
+      uniforms[`map${i}`] = {
+        value: layer
+          ? this.slotTexture(
+            layer.textureId, 1, 1, 0, 0,
+          ) ?? white
+          : white,
+      };
+      uniforms[`tiling${i}`] = {
+        value: new THREE.Vector4(
+          layer?.tilingX ?? 1, layer?.tilingY ?? 1,
+          layer?.offsetX ?? 0, layer?.offsetY ?? 0,
+        ),
+      };
+    }
+    return new THREE.ShaderMaterial({
+      uniforms,
+      side: THREE.DoubleSide,
+      vertexShader: `
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }`,
+      fragmentShader: `
+        uniform sampler2D alphaMap;
+        uniform sampler2D map0; uniform sampler2D map1;
+        uniform sampler2D map2; uniform sampler2D map3;
+        uniform vec4 tiling0; uniform vec4 tiling1;
+        uniform vec4 tiling2; uniform vec4 tiling3;
+        varying vec2 vUv;
+        vec3 layer(sampler2D tex, vec4 tiling) {
+          return texture2D(tex, vUv * tiling.xy + tiling.zw).rgb;
+        }
+        void main() {
+          vec4 weights = texture2D(alphaMap, vUv);
+          float total = max(weights.r + weights.g + weights.b + weights.a, 0.0001);
+          vec3 color = (
+            layer(map0, tiling0) * weights.r
+            + layer(map1, tiling1) * weights.g
+            + layer(map2, tiling2) * weights.b
+            + layer(map3, tiling3) * weights.a
+          ) / total;
+          gl_FragColor = vec4(color, 1.0);
+          #include <colorspace_fragment>
+        }`,
+    });
   }
 
   private buildObject(o: GameObjectData): THREE.Group {
@@ -1359,10 +1536,7 @@ export class Editor3D {
     group.userData.kind = o.kind;
     group.userData.panelText = panelTextOf(o);
     group.userData.previewFamily = shaderSpec(normalizeMaterial(o.material, o.kind).shaderId).preview;
-    const textureId = normalizeMaterial(o.material, o.kind).textureId;
-    group.userData.textureId = textureId.startsWith("imported:")
-      ? `${textureId}|${cachedImportedTexture(textureId.slice("imported:".length)) ? "tex" : "wait"}`
-      : textureId;
+    group.userData.textureId = this.textureKeyOf(o);
     group.userData.meshAssetKey = o.meshAsset
       ? `${o.meshAsset.assetId}|${o.meshAsset.assetId && cachedImportedMesh(o.meshAsset.assetId) ? "geo" : "bounds"}|${o.meshAsset.boundsMin.join(",")}|${o.meshAsset.boundsMax.join(",")}`
       : "";
@@ -1374,7 +1548,16 @@ export class Editor3D {
       const assetId = o.meshAsset.assetId;
       const geometry = assetId ? this.importedGeometry(assetId) : null;
       if (geometry) {
-        const mesh = new THREE.Mesh(geometry, this.previewMaterial(o));
+        const materials = this.previewMaterials(o);
+        const groupCount = geometry.groups.length;
+        const meshMaterial = this.terrainMaterial(o)
+          ?? (groupCount > 0 && materials.length > 1
+            ? Array.from(
+              { length: Math.max(...geometry.groups.map((g) => g.materialIndex ?? 0), 0) + 1 },
+              (_, i) => materials[Math.min(i, materials.length - 1)]!,
+            )
+            : materials[0]!);
+        const mesh = new THREE.Mesh(geometry, meshMaterial);
         mesh.castShadow = true;
         mesh.receiveShadow = true;
         mesh.name = "mesh";
@@ -1523,43 +1706,67 @@ export class Editor3D {
   }
 
   private updateObjectVisual(group: THREE.Group, o: GameObjectData) {
-    const material = normalizeMaterial(o.material, o.kind);
-    const spec = shaderSpec(material.shaderId);
+    const slots = objectMaterialSlots(o);
     group.traverse((child) => {
       if (!(child instanceof THREE.Mesh)) return;
       if (child.name !== "mesh" && child.name !== "mesh-part") return;
-      const mat = child.material as THREE.MeshStandardMaterial | THREE.MeshBasicMaterial;
-      if (mat.map) {
+      const mats = Array.isArray(child.material)
+        ? child.material : [child.material];
+      mats.forEach((rawMat, slotIndex) => {
+        if (!(rawMat instanceof THREE.MeshStandardMaterial)
+          && !(rawMat instanceof THREE.MeshBasicMaterial)) return;
+        const mat = rawMat;
+        const slot = slots[Math.min(slotIndex, slots.length - 1)];
+        const material = normalizeMaterial(slot?.settings ?? o.material, o.kind);
+        const spec = shaderSpec(material.shaderId);
         const flipU = o.kind === "plane" || o.kind === "floor" || o.kind === "ceiling";
-        mat.map.repeat.set(flipU ? -material.tilingX : material.tilingX, material.tilingY);
-      }
-      const shade = typeof child.userData.shade === "number" ? child.userData.shade : 1;
-      mat.color.set(o.color).multiplyScalar(shade);
-      // Transparence / cutout / additif selon la famille du shader.
-      const transparent = spec.preview === "transparent" || spec.preview === "additive"
-        || material.opacity < 1;
-      mat.transparent = transparent && spec.preview !== "cutout";
-      mat.opacity = spec.preview === "cutout" ? 1 : material.opacity;
-      const nextAlphaTest = spec.preview === "cutout" ? material.cutoff : 0;
-      if ((mat.alphaTest > 0) !== (nextAlphaTest > 0)) mat.needsUpdate = true;
-      mat.alphaTest = nextAlphaTest;
-      mat.depthWrite = !mat.transparent;
-      mat.blending = spec.preview === "additive" ? THREE.AdditiveBlending : THREE.NormalBlending;
-      if (mat instanceof THREE.MeshStandardMaterial) {
-        mat.roughness = o.roughness;
-        mat.metalness = o.metalness;
-        // Émission : couleur réglée, ou couleur de l'objet si intensité
-        // posée sans couleur (défaut historique des pads/boutons).
-        const emission = material.emissionColor !== "#000000" ? material.emissionColor : o.color;
-        mat.emissive.set(emission);
-        mat.emissiveIntensity = material.emissionIntensity;
-      } else if (material.emissionIntensity > 0) {
-        // Unlit/toon émissif : couleur poussée hors tone mapping.
-        mat.toneMapped = false;
-        mat.color.multiplyScalar(1 + material.emissionIntensity * 0.6);
-      } else {
-        mat.toneMapped = true;
-      }
+        for (const tex of [
+          mat.map,
+          mat instanceof THREE.MeshStandardMaterial ? mat.normalMap : null,
+          mat instanceof THREE.MeshStandardMaterial ? mat.emissiveMap : null,
+        ]) {
+          if (!tex) continue;
+          tex.repeat.set(
+            flipU ? -material.tilingX : material.tilingX, material.tilingY,
+          );
+          tex.offset.set(material.offsetX, material.offsetY);
+        }
+        const shade = typeof child.userData.shade === "number" ? child.userData.shade : 1;
+        mat.color.set(slot?.color ?? o.color).multiplyScalar(shade);
+        // Transparence / cutout / additif : famille du shader et mode
+        // de rendu du .mat (_Mode : opaque/cutout/fade/transparent).
+        const cutout = spec.preview === "cutout"
+          || material.renderMode === "cutout";
+        const transparent = spec.preview === "transparent"
+          || spec.preview === "additive"
+          || material.renderMode === "fade"
+          || material.renderMode === "transparent"
+          || material.opacity < 1;
+        mat.transparent = transparent && !cutout;
+        mat.opacity = cutout ? 1 : material.opacity;
+        const nextAlphaTest = cutout ? material.cutoff : 0;
+        if ((mat.alphaTest > 0) !== (nextAlphaTest > 0)) mat.needsUpdate = true;
+        mat.alphaTest = nextAlphaTest;
+        mat.depthWrite = !mat.transparent;
+        mat.blending = spec.preview === "additive" ? THREE.AdditiveBlending : THREE.NormalBlending;
+        if (mat instanceof THREE.MeshStandardMaterial) {
+          mat.roughness = slot?.roughness ?? o.roughness;
+          mat.metalness = slot?.metalness ?? o.metalness;
+          // Émission : couleur réglée, ou couleur de l'objet si intensité
+          // posée sans couleur (défaut historique des pads/boutons).
+          const emission = material.emissionColor !== "#000000"
+            ? material.emissionColor : (slot?.color ?? o.color);
+          mat.emissive.set(emission);
+          mat.emissiveIntensity = material.emissionIntensity;
+          mat.normalScale.set(material.normalScale, material.normalScale);
+        } else if (material.emissionIntensity > 0) {
+          // Unlit/toon émissif : couleur poussée hors tone mapping.
+          mat.toneMapped = false;
+          mat.color.multiplyScalar(1 + material.emissionIntensity * 0.6);
+        } else {
+          mat.toneMapped = true;
+        }
+      });
     });
     const light = group.getObjectByName("light") as THREE.Light | undefined;
     if (light) {

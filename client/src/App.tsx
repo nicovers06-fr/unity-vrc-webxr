@@ -19,10 +19,12 @@ import {
   INTERACTION_METHODS, LAYERS, READY_TO_PLACE_GROUPS, SDK_PREFABS, TAGS,
   UNITY_REFERENCE_LABEL, VRC_COMPONENT_CATALOG, applyFloorSkinIfLegacyDefault,
   applyVrcSettings, buildUnityExport,
-  cleanProjectName, defaultScene, descendants, downloadBlob, emptyScene, findSpawnObject,
+  cleanProjectName, collectImportedSourceGuids, defaultScene, descendants,
+  downloadBlob, emptyScene, findSpawnObject,
   isLightKind, isMeshKind, isVrcComponentEnabled, isVrcWorldObject, kindLabel,
   makeReadyObjects, makeSdkPrefabObjects,
-  materialName, newId, normalizeInteraction, normalizeVrc, parseSceneJson, parseUnityYaml,
+  materialName, newId, normalizeInteraction, normalizeVrc,
+  objectMaterialSlots, parseSceneJson, parseUnityYaml,
   sdkPrefabById, setVrcComponentEnabled,
   validateVRChat, vrcBudgets, zipFiles, type GameObjectData, type InteractionMethod,
   type InteractionSettings, type Kind,
@@ -1973,16 +1975,11 @@ export function App() {
   const buildVRChat = useCallback(async (download = true) => {
     // Assets importés d'un projet Unity (ADR-0038) : fichiers d'origine
     // relus depuis IndexedDB et réinclus tels quels dans le zip.
-    const sourceGuids = new Set<string>();
-    for (const o of sceneRef.current.objects) {
-      if (o.meshAsset?.sourceGuid) sourceGuids.add(o.meshAsset.sourceGuid);
-      const textureId = o.material?.textureId ?? "";
-      if (textureId.startsWith("imported:tex:")) {
-        sourceGuids.add(textureId.slice("imported:tex:".length));
-      }
-    }
-    const importedSourceFiles = sourceGuids.size
-      ? await loadImportedSourceFiles([...sourceGuids])
+    // Meshes, textures de tous les slots (albédo/normal/émission/
+    // extra/terrain) et .mat d'origine non édités.
+    const sourceGuids = collectImportedSourceGuids(sceneRef.current);
+    const importedSourceFiles = sourceGuids.length
+      ? await loadImportedSourceFiles(sourceGuids)
       : [];
     const files = buildUnityExport(sceneRef.current, {
       blueprintId: blueprintRef.current,
@@ -3825,14 +3822,19 @@ export function App() {
       },
       {
         name: "list_materials",
-        description: "Matériaux utilisés dans la scène (Assets/Materials) : nom du .mat, shader Unity/VRChat (nom exact, groupe, Quest ou PC), couleur, opacité, roughness, metalness, émission et objets qui l'utilisent. Renvoie aussi les shaders custom du projet (Assets/Shaders/*.shader, créés dans le clone VS Code, applicables via set_material shader=custom + customShaderName/Code) et le catalogue complet des shaders disponibles (id à passer à set_material, nom Unity, groupe, plateforme, propriétés éditables) : Unity Built-in (Standard, Unlit…), VRChat/Mobile Quest (Standard Lite, Toon Lit…), Skybox, Particules, UI/Sprites et custom ShaderLab.",
+        description: "Matériaux utilisés dans la scène (Assets/Materials) : nom du .mat, shader Unity/VRChat (nom exact, groupe, Quest ou PC), couleur, opacité, roughness, metalness, émission, textures importées (albédo _MainTex/_BaseMap, normal map, émission, slots supplémentaires, couches de terrain), matériau .mat d'origine d'un projet importé et slots multi-matériaux, et objets qui l'utilisent. Renvoie aussi les shaders custom du projet (Assets/Shaders/*.shader, créés dans le clone VS Code, applicables via set_material shader=custom + customShaderName/Code) et le catalogue complet des shaders disponibles (id à passer à set_material, nom Unity, groupe, plateforme, propriétés éditables) : Unity Built-in (Standard, Unlit…), VRChat/Mobile Quest (Standard Lite, Toon Lit…), Skybox, Particules, UI/Sprites et custom ShaderLab.",
         inputSchema: schema({}),
         annotations: { readOnly: true },
         execute: () => {
           const map = new Map<string, {
             name: string; shaderId: string; shader: string; shaderGroup: string; platform: string;
             color: string; opacity: number; roughness: number; metalness: number;
-            emissionColor: string; emissionIntensity: number; textureId: string; usedBy: string[];
+            emissionColor: string; emissionIntensity: number; textureId: string;
+            textureName: string; normalTextureName: string;
+            emissionTextureName: string; sourceMaterialName: string;
+            sourceShaderName: string; renderMode: string;
+            slots: { color: string; textureName: string; sourceMaterialName: string }[];
+            usedBy: string[];
           }>();
           for (const o of A().scene.objects) {
             if (!isMeshKind(o.kind)) continue;
@@ -3844,7 +3846,18 @@ export function App() {
               shaderGroup: spec.group, platform: spec.platform,
               color: o.color, opacity: m.opacity, roughness: o.roughness, metalness: o.metalness,
               emissionColor: m.emissionColor, emissionIntensity: m.emissionIntensity,
-              textureId: m.textureId, usedBy: [],
+              textureId: m.textureId, textureName: m.textureName,
+              normalTextureName: m.normalTextureName,
+              emissionTextureName: m.emissionTextureName,
+              sourceMaterialName: m.sourceMaterialName,
+              sourceShaderName: m.sourceShaderName,
+              renderMode: m.renderMode,
+              slots: objectMaterialSlots(o).map((slot) => ({
+                color: slot.color,
+                textureName: slot.settings.textureName,
+                sourceMaterialName: slot.settings.sourceMaterialName,
+              })),
+              usedBy: [],
             };
             entry.usedBy.push(o.name);
             map.set(name, entry);
@@ -4156,7 +4169,7 @@ export function App() {
       // ---------- Matériaux & composants ----------
       {
         name: "set_material",
-        description: "Règle le matériau d'un objet mesh (Mesh Renderer de l'Inspector) : shader Unity/VRChat (id du catalogue, voir list_materials : standard, unlit-color, vrc-standard-lite, vrc-toon-lit, skybox-procedural, particles-additive, ui-default, custom…), couleur #rrggbb, opacité, roughness, metalness, émission (couleur + intensité), alpha cutoff, tiling, texture procédurale (texture : chaîne vide = aucune, « udon-typescript-checker » = damier du sol par défaut, logos Udon/TypeScript alternés), et pour le shader custom le nom ShaderLab + le code .shader complet. Sur Quest, seuls les shaders VRChat/Mobile sont autorisés/recommandés (validate_vrchat le signale). Le nom du .mat exporté en découle.",
+        description: "Règle le matériau d'un objet mesh (Mesh Renderer de l'Inspector, slot principal) : shader Unity/VRChat (id du catalogue, voir list_materials : standard, unlit-color, vrc-standard-lite, vrc-toon-lit, skybox-procedural, particles-additive, ui-default, custom…), couleur #rrggbb, opacité, roughness, metalness, émission (couleur + intensité), alpha cutoff, tiling et offset de texture, texture procédurale (texture : chaîne vide = aucune, « udon-typescript-checker » = damier du sol par défaut, logos Udon/TypeScript alternés), et pour le shader custom le nom ShaderLab + le code .shader complet. Sur Quest, seuls les shaders VRChat/Mobile sont autorisés/recommandés (validate_vrchat le signale). Le nom du .mat exporté en découle.",
         inputSchema: schema({
           object: objProp,
           shader: { type: "string", enum: SHADER_IDS, description: "Id du shader dans le catalogue (list_materials > shaderCatalog), ex. vrc-standard-lite pour Quest, unlit-color, custom pour du ShaderLab maison." },
@@ -4169,6 +4182,8 @@ export function App() {
           cutoff: { type: "number", minimum: 0, maximum: 1, description: "Alpha cutoff des shaders cutout." },
           tilingX: { type: "number", exclusiveMinimum: 0, maximum: 100, description: "Tiling texture X." },
           tilingY: { type: "number", exclusiveMinimum: 0, maximum: 100, description: "Tiling texture Y." },
+          offsetX: { type: "number", minimum: -100, maximum: 100, description: "Offset texture X (décalage UV, comme Unity)." },
+          offsetY: { type: "number", minimum: -100, maximum: 100, description: "Offset texture Y (décalage UV, comme Unity)." },
           texture: { type: "string", enum: ["", "udon-typescript-checker"], description: "Texture procédurale du matériau : \"\" = aucune (couleur unie), \"udon-typescript-checker\" = damier gris du sol par défaut (logos Udon et TypeScript en alternance, exporté en Assets/Textures/UdonTypeScriptGround.png). Le tiling règle la taille des carreaux." },
           customShaderName: { type: "string", description: "Nom ShaderLab du shader custom, ex. Custom/MonShader (doit matcher Shader \"…\" dans le code)." },
           customShaderCode: { type: "string", description: "Code ShaderLab/HLSL complet du shader custom, exporté en Assets/Shaders/*.shader ; avec customShaderName, il devient aussi un shader custom du projet (visible dans Project > Shaders et le clone VS Code, applicable aux autres objets)." },
@@ -4186,13 +4201,15 @@ export function App() {
           const cutoff = asNum(args, "cutoff");
           const tilingX = asNum(args, "tilingX");
           const tilingY = asNum(args, "tilingY");
+          const offsetX = asNum(args, "offsetX");
+          const offsetY = asNum(args, "offsetY");
           const texture = asEnum(args, "texture", ["", DEFAULT_GROUND_TEXTURE_ID]);
           const customShaderName = asString(args, "customShaderName")?.trim();
           const customShaderCode = asString(args, "customShaderCode");
           const provided = [shader, color, opacity, roughness, metalness, emissionColor,
-            emissionIntensity, cutoff, tilingX, tilingY, texture, customShaderName, customShaderCode];
+            emissionIntensity, cutoff, tilingX, tilingY, offsetX, offsetY, texture, customShaderName, customShaderCode];
           if (provided.every((v) => v === undefined)) {
-            fail("Fournis au moins « shader », « color », « opacity », « roughness », « metalness », « emissionColor », « emissionIntensity », « cutoff », « tilingX/Y », « texture » ou le code custom. Catalogue : list_materials.");
+            fail("Fournis au moins « shader », « color », « opacity », « roughness », « metalness », « emissionColor », « emissionIntensity », « cutoff », « tilingX/Y », « offsetX/Y », « texture » ou le code custom. Catalogue : list_materials.");
           }
           for (const [key, v, max] of [["opacity", opacity, 1], ["roughness", roughness, 1],
             ["metalness", metalness, 1], ["cutoff", cutoff, 1], ["emissionIntensity", emissionIntensity, 8]] as const) {
@@ -4213,6 +4230,11 @@ export function App() {
             ...(cutoff !== undefined ? { cutoff } : {}),
             ...(tilingX !== undefined ? { tilingX } : {}),
             ...(tilingY !== undefined ? { tilingY } : {}),
+            ...(offsetX !== undefined ? { offsetX } : {}),
+            ...(offsetY !== undefined ? { offsetY } : {}),
+            // Édition : le .mat d'origine importé n'est plus réutilisé
+            // tel quel à l'export, un .mat régénéré prend le relais.
+            sourceMaterialGuid: "", sourceMaterialName: "",
             ...(texture !== undefined ? { textureId: texture } : {}),
             ...(customShaderName ? { customShaderName } : {}),
             ...(customShaderCode !== undefined ? { customShaderCode } : {}),
@@ -4222,6 +4244,14 @@ export function App() {
             ...(roughness !== undefined ? { roughness } : {}),
             ...(metalness !== undefined ? { metalness } : {}),
             material,
+            ...(obj.materials?.length ? {
+              materials: obj.materials.map((slot, i) => (i === 0 ? {
+                color: color ?? slot.color,
+                roughness: roughness ?? slot.roughness,
+                metalness: metalness ?? slot.metalness,
+                settings: material,
+              } : slot)),
+            } : {}),
           };
           A().updateObject(obj.id, patch);
           // Shader custom nommé + codé : il devient aussi un asset du
@@ -4252,7 +4282,9 @@ export function App() {
               shaderId: material.shaderId, shader: spec.name, platform: spec.platform,
               opacity: material.opacity,
               emissionColor: material.emissionColor, emissionIntensity: material.emissionIntensity,
-              textureId: material.textureId, tilingX: material.tilingX, tilingY: material.tilingY,
+              textureId: material.textureId, textureName: material.textureName,
+              tilingX: material.tilingX, tilingY: material.tilingY,
+              offsetX: material.offsetX, offsetY: material.offsetY,
               material: `${materialName(next)}.mat`,
               ...(material.shaderId === "custom"
                 ? { customShaderIssues: validateCustomShader(material) } : {}),
@@ -8187,8 +8219,37 @@ function InspectorBody(props: {
       {isMeshKind(obj.kind) && (() => {
         const material = normalizeMaterial(obj.material, obj.kind);
         const spec = shaderSpec(material.shaderId);
-        const setMaterial = (patch: Partial<MaterialSettings>, undo = true) =>
-          update({ material: { ...material, ...patch } }, undo);
+        // Toute édition détache le .mat d'origine importé (un .mat
+        // régénéré partira à l'export) et synchronise le slot 0 des
+        // multi-matériaux.
+        const setMaterial = (patch: Partial<MaterialSettings>, undo = true) => {
+          const next = {
+            ...material, ...patch,
+            sourceMaterialGuid: "", sourceMaterialName: "",
+          };
+          update({
+            material: next,
+            ...(obj.materials?.length ? {
+              materials: obj.materials.map((slot, i) => (i === 0
+                ? { ...slot, settings: next } : slot)),
+            } : {}),
+          }, undo);
+        };
+        const setSlot0Field = (
+          patch: { color?: string; roughness?: number; metalness?: number },
+        ) => {
+          const next = {
+            ...material, sourceMaterialGuid: "", sourceMaterialName: "",
+          };
+          update({
+            ...patch,
+            material: next,
+            ...(obj.materials?.length ? {
+              materials: obj.materials.map((slot, i) => (i === 0
+                ? { ...slot, ...patch, settings: next } : slot)),
+            } : {}),
+          }, false);
+        };
         const groups = [...new Set(SHADER_CATALOG.map((sh) => sh.group))] as ShaderGroup[];
         const slider = (
           label: string, aria: string, value: number, min: number, max: number, step: number,
@@ -8204,6 +8265,54 @@ function InspectorBody(props: {
         return section("renderer", "Mesh Renderer", (
           <>
             {row("Material", <span className="mono text-[11.5px] text-[var(--dim)] break-all">{materialName(obj)}.mat</span>)}
+            {(material.sourceMaterialName || material.sourceShaderName) && (
+              <p className="text-[11.5px] leading-snug text-[var(--dim)] py-1">
+                Matériau importé du projet Unity
+                {material.sourceMaterialName ? ` : ${material.sourceMaterialName}` : ""}
+                {material.sourceShaderName ? ` (shader ${material.sourceShaderName})` : ""}
+                . Non édité, le .mat d'origine est réinclus tel quel à
+                l'export ; toute édition régénère un .mat équivalent.
+              </p>
+            )}
+            {(material.normalTextureName || material.emissionTextureName
+              || (material.extraTextureSlots?.length ?? 0) > 0
+              || (material.terrainLayers?.length ?? 0) > 0) && (
+              <div className="text-[11.5px] leading-snug text-[var(--dim)] py-1 space-y-0.5">
+                {material.normalTextureName && (
+                  <p>Normal map : <span className="mono">{material.normalTextureName}</span> (×{material.normalScale})</p>
+                )}
+                {material.emissionTextureName && (
+                  <p>Émission map : <span className="mono">{material.emissionTextureName}</span></p>
+                )}
+                {(material.extraTextureSlots ?? []).map((slot) => (
+                  <p key={slot.property}>
+                    {slot.property} : <span className="mono">{slot.textureName || "texture importée"}</span>
+                  </p>
+                ))}
+                {(material.terrainLayers ?? []).map((layer, i) => (
+                  <p key={`${layer.textureId}-${i}`}>
+                    Couche terrain {i + 1} : <span className="mono">{layer.textureName || "texture importée"}</span>
+                    {" "}(tiling {layer.tilingX.toFixed(1)}×{layer.tilingY.toFixed(1)})
+                  </p>
+                ))}
+              </div>
+            )}
+            {(obj.materials?.length ?? 0) > 1 && (
+              <div className="text-[11.5px] leading-snug text-[var(--dim)] py-1 space-y-0.5">
+                <p className="font-semibold text-[var(--text)]">
+                  Multi-matériaux ({obj.materials?.length} slots, sous-meshes)
+                </p>
+                {objectMaterialSlots(obj).map((slot, i) => (
+                  <p key={i}>
+                    Slot {i} : {slot.settings.sourceMaterialName || slot.color}
+                    {slot.settings.textureName
+                      ? <> — <span className="mono">{slot.settings.textureName}</span></>
+                      : ""}
+                    {i === 0 ? " (édité ci-dessous)" : ""}
+                  </p>
+                ))}
+              </div>
+            )}
             {row("Shader", (
               <select
                 aria-label="Shader du matériau"
@@ -8229,7 +8338,7 @@ function InspectorBody(props: {
             </p>
             {row("Color", (
               <span className="flex items-center gap-2 flex-1">
-                <input aria-label="Couleur du matériau" type="color" className="w-9 h-6 bg-transparent cursor-pointer" value={obj.color} onChange={(e) => update({ color: e.target.value }, false)} />
+                <input aria-label="Couleur du matériau" type="color" className="w-9 h-6 bg-transparent cursor-pointer" value={obj.color} onChange={(e) => setSlot0Field({ color: e.target.value })} />
                 <span className="mono text-[11.5px]">{obj.color}</span>
               </span>
             ))}
@@ -8242,6 +8351,12 @@ function InspectorBody(props: {
               >
                 <option value="">Aucune (couleur unie)</option>
                 <option value={DEFAULT_GROUND_TEXTURE_ID}>{DEFAULT_GROUND_TEXTURE_LABEL}</option>
+                {material.textureId.startsWith("imported:tex:") && (
+                  <option value={material.textureId}>
+                    {material.textureName
+                      || `Texture importée ${material.textureId.slice("imported:tex:".length, "imported:tex:".length + 8)}…`}
+                  </option>
+                )}
               </select>
             ))}
             {material.textureId === DEFAULT_GROUND_TEXTURE_ID && (
@@ -8256,9 +8371,9 @@ function InspectorBody(props: {
             {spec.props.includes("opacity") && slider("Opacity", "Opacité du matériau",
               material.opacity, 0, 1, 0.01, (v) => setMaterial({ opacity: v }, false))}
             {spec.props.includes("smoothness") && slider("Roughness", "Roughness",
-              obj.roughness, 0, 1, 0.01, (v) => update({ roughness: v }, false))}
+              obj.roughness, 0, 1, 0.01, (v) => setSlot0Field({ roughness: v }))}
             {spec.props.includes("metallic") && slider("Metalness", "Metalness",
-              obj.metalness, 0, 1, 0.01, (v) => update({ metalness: v }, false))}
+              obj.metalness, 0, 1, 0.01, (v) => setSlot0Field({ metalness: v }))}
             {spec.props.includes("cutoff") && slider("Alpha Cutoff", "Alpha cutoff",
               material.cutoff, 0, 1, 0.01, (v) => setMaterial({ cutoff: v }, false))}
             {spec.props.includes("emission") && (
@@ -8284,6 +8399,17 @@ function InspectorBody(props: {
                 <input aria-label="Tiling Y" type="number" min={0.01} max={100} step={0.1} className="field flex-1 min-w-0"
                   value={material.tilingY}
                   onChange={(e) => setMaterial({ tilingY: Math.max(0.01, Number(e.target.value) || 1) }, false)} />
+              </span>
+            ))}
+            {spec.props.includes("tiling") && row("Offset", (
+              <span className="flex items-center gap-1.5 flex-1 min-w-0">
+                <input aria-label="Offset X" type="number" min={-100} max={100} step={0.1} className="field flex-1 min-w-0"
+                  value={material.offsetX}
+                  onChange={(e) => setMaterial({ offsetX: Number(e.target.value) || 0 }, false)} />
+                <span className="text-[var(--dim)]">,</span>
+                <input aria-label="Offset Y" type="number" min={-100} max={100} step={0.1} className="field flex-1 min-w-0"
+                  value={material.offsetY}
+                  onChange={(e) => setMaterial({ offsetY: Number(e.target.value) || 0 }, false)} />
               </span>
             ))}
             {material.shaderId === "custom" && (
@@ -8350,7 +8476,7 @@ function InspectorBody(props: {
             )}
           </>
         ), [
-          { label: "Reset Material", action: () => update({ color: "#c8ccd4", roughness: 0.6, metalness: 0, material: normalizeMaterial(undefined, obj.kind) }) },
+          { label: "Reset Material", action: () => update({ color: "#c8ccd4", roughness: 0.6, metalness: 0, material: normalizeMaterial(undefined, obj.kind), materials: undefined }) },
           { label: "Shader Quest recommandé (VRChat/Mobile/Standard Lite)", action: () => setMaterial({ shaderId: "vrc-standard-lite" }) },
         ]);
       })()}

@@ -14,6 +14,7 @@ import {
   type ProjectPrefab,
 } from "./src/model";
 import { importProjectZip, listProjectZipScenes, ProjectZipError } from "./src/projectZip";
+import { quatFromEulerDegUnity } from "./src/unityTransform";
 
 let failed = false;
 const check = (name: string, cond: boolean, extra = "") => {
@@ -42,14 +43,14 @@ async function deflate(data: Uint8Array): Promise<Uint8Array> {
     .pipeThrough(new CompressionStream("deflate-raw"));
   return new Uint8Array(await new Response(stream).arrayBuffer());
 }
-async function makeZip(files: { path: string; content: string }[], method: 0 | 8 = 8): Promise<Uint8Array> {
+async function makeZip(files: { path: string; content: string | Uint8Array }[], method: 0 | 8 = 8): Promise<Uint8Array> {
   const encoder = new TextEncoder();
   const chunks: Uint8Array[] = [];
   const central: Uint8Array[] = [];
   let offset = 0;
   for (const file of files) {
     const name = encoder.encode(file.path);
-    const data = encoder.encode(file.content);
+    const data = typeof file.content === "string" ? encoder.encode(file.content) : file.content;
     const compressed = method === 8 ? await deflate(data) : data;
     const crc = crc32(data);
     const local = new DataView(new ArrayBuffer(30));
@@ -414,7 +415,7 @@ Transform:
     let offset = 0;
     for (const file of files) {
       const name = encoder.encode(file.path);
-      const data = encoder.encode(file.content);
+      const data = typeof file.content === "string" ? encoder.encode(file.content) : file.content;
       const crc = crc32(data);
       const local = new DataView(new ArrayBuffer(30));
       local.setUint32(0, 0x04034b50, true);
@@ -816,10 +817,13 @@ MeshRenderer:
       && files.some((f) => f.path === "Assets/Models/chalet.fbx.meta")
       && files.some((f) => f.path === "Assets/Textures/bois.png")
       && files.some((f) => f.path === "Assets/Terrain/ValleeTerrain.asset"));
-    check("vallée export : m_Mesh et _MainTex référencent les GUID d'origine",
+    check("vallée export : m_Mesh et matériau référencent les GUID d'origine, .mat source réinclus",
       Boolean(sceneFile?.content.includes(`guid: ${GUID.chaletFbx}`))
+      && Boolean(sceneFile?.content.includes(`guid: ${GUID.material}`))
       && files.some((f) => f.path.endsWith(".mat")
-        && f.content.includes(`guid: ${GUID.texture}`)));
+        && (f.content.includes(`guid: ${GUID.texture}`)
+          || (f.binary
+            && new TextDecoder().decode(f.binary).includes(`guid: ${GUID.texture}`)))));
     // Réouverture du zip exporté (autre navigateur) : meshes relus
     // depuis les sources réincluses.
     const reopened = await importProjectZip(
@@ -832,5 +836,331 @@ MeshRenderer:
       JSON.stringify(toit2?.meshAsset));
   }
 
-console.log(failed ? "TEST ZIP PROJET : ÉCHEC" : "TEST ZIP PROJET : OK (round-trip exact, générique Unity, prefabs/meshes/terrain/textures ADR-0038, refus propres, aucune limite de poids)");
+
+  // ---- Placement + textures façon Unity (ADR-0039) ----
+  {
+    const G = {
+      model: "11".repeat(16),
+      matBase: "22".repeat(16),
+      texTga: "33".repeat(16),
+      texNormal: "44".repeat(16),
+      matSecond: "55".repeat(16),
+      innerPrefab: "66".repeat(16),
+      outerPrefab: "77".repeat(16),
+      terrainData: "88".repeat(16),
+      layer: "99".repeat(16),
+      layerTex: "aa".repeat(16),
+      modelTex: "bb".repeat(16),
+    };
+    const meta2 = (guid: string, extra = "") =>
+      `fileFormatVersion: 2\nguid: ${guid}\n${extra}`;
+    const fbx = `FBXHeaderExtension:  {
+  FBXVersion: 7400
+}
+GlobalSettings:  {
+  Properties70:  {
+    P: "UnitScaleFactor", "double", "Number", "",1
+  }
+}
+Objects:  {
+  Geometry: 1001, "Geometry::Rocher", "Mesh" {
+    Vertices: *9 {
+      a: 0,0,0, 100,0,0, 0,200,0
+    }
+    PolygonVertexIndex: *3 {
+      a: 0,1,-3
+    }
+  }
+  Material: 3001, "Material::Pierre", "" {
+    Properties70:  {
+      P: "DiffuseColor", "Color", "", "A",0.6,0.6,0.6
+    }
+  }
+  Texture: 4001, "Texture::pierre", "" {
+    RelativeFilename: "Textures/pierre.png"
+  }
+  Model: 2001, "Model::Rocher", "Mesh" {
+    Properties70:  {
+      P: "Lcl Translation", "Lcl Translation", "", "A",0,0,0
+      P: "PreRotation", "Vector3D", "Vector", "",-90,0,0
+    }
+  }
+}
+Connections:  {
+  C: "OO",1001,2001
+  C: "OO",3001,2001
+  C: "OP",4001,3001, "DiffuseColor"
+  C: "OO",2001,0
+}
+`;
+    const innerPrefab = `%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!1 &1000
+GameObject:
+  m_Name: Inner
+  m_TagString: Untagged
+  m_Layer: 0
+  m_IsActive: 1
+--- !u!4 &1001
+Transform:
+  m_GameObject: {fileID: 1000}
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 0, y: 0, z: 0}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_Children:
+  - {fileID: 2001}
+  m_Father: {fileID: 0}
+--- !u!1 &2000
+GameObject:
+  m_Name: Cible
+  m_TagString: Untagged
+  m_Layer: 0
+  m_IsActive: 1
+--- !u!4 &2001
+Transform:
+  m_GameObject: {fileID: 2000}
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 1, y: 0, z: 0}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_Children: []
+  m_Father: {fileID: 1001}
+`;
+    const outerPrefab = `%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!1 &1000
+GameObject:
+  m_Name: Outer
+  m_TagString: Untagged
+  m_Layer: 0
+  m_IsActive: 1
+--- !u!4 &1001
+Transform:
+  m_GameObject: {fileID: 1000}
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 0, y: 0, z: 0}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_Children: []
+  m_Father: {fileID: 0}
+--- !u!1001 &9001
+PrefabInstance:
+  m_Modification:
+    m_TransformParent: {fileID: 1001}
+    m_Modifications: []
+    m_RemovedComponents: []
+  m_SourcePrefab: {fileID: 100100000, guid: ${G.innerPrefab}, type: 3}
+`;
+    const quat = quatFromEulerDegUnity([30, 50, 70]);
+    const sceneYaml = `%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!1001 &9001
+PrefabInstance:
+  m_Modification:
+    m_TransformParent: {fileID: 0}
+    m_Modifications:
+    - target: {fileID: 2001, guid: ${G.model}, type: 3}
+      propertyPath: m_Name
+      value: Rocher placé
+      objectReference: {fileID: 0}
+    - target: {fileID: 2001, guid: ${G.model}, type: 3}
+      propertyPath: m_LocalPosition.x
+      value: 10
+      objectReference: {fileID: 0}
+    - target: {fileID: 2001, guid: ${G.model}, type: 3}
+      propertyPath: m_LocalPosition.y
+      value: 1
+      objectReference: {fileID: 0}
+    - target: {fileID: 2001, guid: ${G.model}, type: 3}
+      propertyPath: m_LocalPosition.z
+      value: -4
+      objectReference: {fileID: 0}
+    - target: {fileID: 2001, guid: ${G.model}, type: 3}
+      propertyPath: m_LocalRotation.x
+      value: ${quat[0]}
+      objectReference: {fileID: 0}
+    - target: {fileID: 2001, guid: ${G.model}, type: 3}
+      propertyPath: m_LocalRotation.y
+      value: ${quat[1]}
+      objectReference: {fileID: 0}
+    - target: {fileID: 2001, guid: ${G.model}, type: 3}
+      propertyPath: m_LocalRotation.z
+      value: ${quat[2]}
+      objectReference: {fileID: 0}
+    - target: {fileID: 2001, guid: ${G.model}, type: 3}
+      propertyPath: m_LocalRotation.w
+      value: ${quat[3]}
+      objectReference: {fileID: 0}
+    m_RemovedComponents: []
+  m_SourcePrefab: {fileID: 100100000, guid: ${G.model}, type: 3}
+--- !u!1001 &9002
+PrefabInstance:
+  m_Modification:
+    m_TransformParent: {fileID: 0}
+    m_Modifications:
+    - target: {fileID: 2001, guid: ${G.innerPrefab}, type: 3}
+      propertyPath: m_LocalPosition.x
+      value: 7
+      objectReference: {fileID: 0}
+    m_RemovedComponents: []
+  m_SourcePrefab: {fileID: 100100000, guid: ${G.outerPrefab}, type: 3}
+--- !u!1 &5000
+GameObject:
+  m_Name: Mur
+  m_TagString: Untagged
+  m_Layer: 0
+  m_IsActive: 1
+--- !u!4 &5001
+Transform:
+  m_GameObject: {fileID: 5000}
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 0, y: 0, z: 0}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_Children: []
+  m_Father: {fileID: 0}
+--- !u!33 &5002
+MeshFilter:
+  m_GameObject: {fileID: 5000}
+  m_Mesh: {fileID: 4300000, guid: ${G.model}, type: 3}
+--- !u!23 &5003
+MeshRenderer:
+  m_GameObject: {fileID: 5000}
+  m_Materials:
+  - {fileID: 2100000, guid: ${G.matBase}, type: 2}
+  - {fileID: 2100000, guid: ${G.matSecond}, type: 2}
+--- !u!1 &6000
+GameObject:
+  m_Name: TerrainTest
+  m_TagString: Untagged
+  m_Layer: 0
+  m_IsActive: 1
+--- !u!4 &6001
+Transform:
+  m_GameObject: {fileID: 6000}
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 0, y: 0, z: 0}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_Children: []
+  m_Father: {fileID: 0}
+--- !u!218 &6002
+Terrain:
+  m_GameObject: {fileID: 6000}
+  m_TerrainData: {fileID: 15600000, guid: ${G.terrainData}, type: 2}
+`;
+    const tga = new Uint8Array([
+      0, 0, 10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 1, 0, 24, 0x20,
+      1, 0, 0, 255, 0, 255, 0,
+    ]);
+    const heights = new Uint16Array(9);
+    const heightHex = [...new Uint8Array(heights.buffer)]
+      .map((b) => b.toString(16).padStart(2, "0")).join("");
+    const imported = await importProjectZip(await makeZip([
+      { path: "Proj/Assets/Scenes/Test.unity", content: sceneYaml },
+      { path: "Proj/Assets/Models/rocher.fbx", content: fbx },
+      {
+        path: "Proj/Assets/Models/rocher.fbx.meta",
+        content: meta2(G.model, "ModelImporter:\n  globalScale: 0.02\n  useFileScale: 0\n"),
+      },
+      { path: "Proj/Assets/Models/Textures/pierre.png", content: "PNG-FACTICE" },
+      { path: "Proj/Assets/Models/Textures/pierre.png.meta", content: meta2(G.modelTex) },
+      { path: "Proj/Assets/Prefabs/Inner.prefab", content: innerPrefab },
+      { path: "Proj/Assets/Prefabs/Inner.prefab.meta", content: meta2(G.innerPrefab) },
+      { path: "Proj/Assets/Prefabs/Outer.prefab", content: outerPrefab },
+      { path: "Proj/Assets/Prefabs/Outer.prefab.meta", content: meta2(G.outerPrefab) },
+      {
+        path: "Proj/Assets/Materials/Mur.mat",
+        content: `%YAML 1.1\n--- !u!21 &2100000\nMaterial:\n  m_Name: Mur\n  m_Shader: {fileID: 46, guid: 0000000000000000f000000000000000, type: 0}\n  m_SavedProperties:\n    m_TexEnvs:\n    - _BaseMap:\n        m_Texture: {fileID: 2800000, guid: ${G.texTga}, type: 3}\n        m_Scale: {x: 3, y: 4}\n        m_Offset: {x: 0.25, y: 0.5}\n    - _BumpMap:\n        m_Texture: {fileID: 2800000, guid: ${G.texNormal}, type: 3}\n        m_Scale: {x: 1, y: 1}\n        m_Offset: {x: 0, y: 0}\n    m_Colors:\n    - _BaseColor: {r: 1, g: 1, b: 1, a: 1}\n`,
+      },
+      { path: "Proj/Assets/Materials/Mur.mat.meta", content: meta2(G.matBase) },
+      {
+        path: "Proj/Assets/Materials/Second.mat",
+        content: `%YAML 1.1\n--- !u!21 &2100000\nMaterial:\n  m_Name: Second\n  m_Shader: {fileID: 46, guid: 0000000000000000f000000000000000, type: 0}\n  m_SavedProperties:\n    m_TexEnvs: []\n    m_Colors:\n    - _Color: {r: 0, g: 0, b: 1, a: 1}\n`,
+      },
+      { path: "Proj/Assets/Materials/Second.mat.meta", content: meta2(G.matSecond) },
+      { path: "Proj/Assets/Textures/mur.tga", content: tga },
+      {
+        path: "Proj/Assets/Textures/mur.tga.meta",
+        content: meta2(G.texTga, "TextureImporter:\n  sRGBTexture: 1\n  textureType: 0\n"),
+      },
+      { path: "Proj/Assets/Textures/mur_n.png", content: "PNG-FACTICE" },
+      {
+        path: "Proj/Assets/Textures/mur_n.png.meta",
+        content: meta2(G.texNormal, "TextureImporter:\n  sRGBTexture: 0\n  textureType: 1\n"),
+      },
+      {
+        path: "Proj/Assets/Terrain/Data.asset",
+        content: `%YAML 1.1\n--- !u!156 &15600000\nTerrainData:\n  m_Name: Data\n  m_Heightmap:\n    m_HeightmapResolution: 3\n    m_HeightData: ${heightHex}\n  m_Size: {x: 100, y: 20, z: 80}\n  m_TerrainLayers:\n  - {fileID: 11400000, guid: ${G.layer}, type: 2}\n`,
+      },
+      { path: "Proj/Assets/Terrain/Data.asset.meta", content: meta2(G.terrainData) },
+      {
+        path: "Proj/Assets/Terrain/Herbe.asset",
+        content: `%YAML 1.1\n--- !u!114 &11400000\nTerrainLayer:\n  m_Name: Herbe\n  m_DiffuseTexture: {fileID: 2800000, guid: ${G.layerTex}, type: 3}\n  m_TileSize: {x: 25, y: 20}\n  m_TileOffset: {x: 0, y: 0}\n`,
+      },
+      { path: "Proj/Assets/Terrain/Herbe.asset.meta", content: meta2(G.layer) },
+      { path: "Proj/Assets/Textures/herbe.png", content: "PNG-FACTICE" },
+      { path: "Proj/Assets/Textures/herbe.png.meta", content: meta2(G.layerTex) },
+    ]));
+    const byName = (name: string) =>
+      imported.scene.objects.find((o) => o.name === name);
+    const root = byName("Rocher placé");
+    const node = imported.scene.objects.find(
+      (o) => o.name === "Rocher" && o.parentId === root?.id,
+    );
+    check("instance modèle : racine synthétique au transform d'instance (pos + Euler Unity combiné)",
+      Boolean(root) && root?.pos.join(",") === "10,1,-4"
+      && Math.abs((root?.rot[0] ?? 0) - 30) < 1e-3
+      && Math.abs((root?.rot[1] ?? 0) - 50) < 1e-3
+      && Math.abs((root?.rot[2] ?? 0) - 70) < 1e-3,
+      JSON.stringify(root && { pos: root.pos, rot: root.rot }));
+    check("instance modèle : nœud FBX enfant, PreRotation conservée (rot X 90)",
+      Boolean(node) && Math.abs((node?.rot[0] ?? 0) - 90) < 1e-4,
+      JSON.stringify(node && { pos: node.pos, rot: node.rot }));
+    check("instance modèle : matériau embarqué + texture du zip (aucun .mat YAML)",
+      node?.material.textureId === `imported:tex:${G.modelTex}`
+      && node?.material.textureName === "pierre.png",
+      JSON.stringify(node?.material));
+    check("ModelImporter .meta : useFileScale 0 + globalScale 0.02 -> bounds X 2 m",
+      Math.abs((node?.meshAsset?.boundsMax[0] ?? 0) - 2) < 1e-6,
+      JSON.stringify(node?.meshAsset));
+    const cible = byName("Cible");
+    check("prefab imbriqué : modification ciblée par GUID appliquée (x=7)",
+      cible?.pos[0] === 7, JSON.stringify(cible?.pos));
+    const mur = byName("Mur");
+    check("renderer multi-matériaux : 2 slots dans l'ordre Unity",
+      mur?.materials?.length === 2
+      && mur.materials[1]?.color === "#0000ff",
+      JSON.stringify(mur?.materials));
+    check(".mat _BaseMap TGA + _BumpMap + tiling/offset résolus",
+      mur?.material.textureId === `imported:tex:${G.texTga}`
+      && mur?.material.normalTextureId === `imported:tex:${G.texNormal}`
+      && mur?.material.tilingX === 3 && mur?.material.tilingY === 4
+      && mur?.material.offsetX === 0.25 && mur?.material.offsetY === 0.5,
+      JSON.stringify(mur?.material));
+    check("TGA décodée pour l'aperçu (asset texture BMP) + source conservée",
+      imported.assets.some((a) => a.id === `tex:${G.texTga}` && a.mime === "image/bmp")
+      && imported.assets.some((a) => a.id === `src:${G.texTga}`));
+    const terrain = byName("TerrainTest");
+    check("terrain : couche diffuse + tiling taille/tileSize (4×4)",
+      terrain?.material.textureId === `imported:tex:${G.layerTex}`
+      && terrain?.material.terrainLayers?.length === 1
+      && terrain?.material.tilingX === 4 && terrain?.material.tilingY === 4,
+      JSON.stringify(terrain?.material));
+    const sourceFiles = imported.assets
+      .filter((a) => a.kind === "source" && a.bytes)
+      .map((a) => ({
+        path: a.sourcePath, bytes: new Uint8Array(a.bytes as ArrayBuffer),
+        metaText: a.metaText, guid: a.sourceGuid,
+      }));
+    const files = buildUnityExport(imported.scene, {
+      blueprintId: imported.blueprintId,
+      prefabs: imported.prefabs,
+      importedSourceFiles: sourceFiles,
+    });
+    const sceneFile = files.find((f) => f.path.endsWith(".unity"));
+    check("export : .mat source réutilisé (GUID), textures/modèle réinclus",
+      Boolean(sceneFile?.content.includes(`guid: ${G.matBase}`))
+      && files.some((f) => f.path.endsWith("pierre.png"))
+      && files.some((f) => f.path.endsWith("mur.tga"))
+      && files.some((f) => f.path.endsWith("rocher.fbx")));
+  }
+
+console.log(failed ? "TEST ZIP PROJET : ÉCHEC" : "TEST ZIP PROJET : OK (round-trip exact, générique Unity, prefabs/meshes/terrain/textures ADR-0038, placement + textures ADR-0039, refus propres, aucune limite de poids)");
 process.exit(failed ? 1 : 0);

@@ -233,7 +233,41 @@ export const shaderByBuiltinFileId = (fileId: number): ShaderSpec | undefined =>
 
 // ---------- Réglages matériau portés par chaque GameObject mesh ----------
 // color/roughness/metalness restent sur l'objet (historique, WebMCP,
-// export) ; ce bloc porte le shader et ses propriétés propres.
+// export) ; ce bloc porte le shader et ses propriétés propres, textures
+// comprises, comme un .mat Unity (ADR-0039) : albédo (_MainTex/_BaseMap)
+// + tiling/offset, normal map (_BumpMap), émission (_EmissionMap),
+// autres slots conservés tels quels pour l'export, mode de rendu
+// (_Mode/mots-clés), double face (_Cull), et provenance du .mat source
+// quand le matériau vient d'un projet importé (réutilisé tel quel à
+// l'export tant qu'il n'est pas édité ici).
+
+/** Un slot texture supplémentaire d'un .mat (_MetallicGlossMap, _OcclusionMap…). */
+export interface MaterialTextureSlot {
+  /** Nom de propriété ShaderLab, ex. "_MetallicGlossMap". */
+  property: string;
+  /** « imported:tex:<guid> ». */
+  textureId: string;
+  textureName: string;
+  tilingX: number;
+  tilingY: number;
+  offsetX: number;
+  offsetY: number;
+}
+
+/** Une couche de terrain Unity (TerrainLayer : diffuse + tiling en mètres). */
+export interface TerrainLayerSettings {
+  textureId: string;
+  textureName: string;
+  normalTextureId: string;
+  tilingX: number;
+  tilingY: number;
+  offsetX: number;
+  offsetY: number;
+  color: string;
+}
+
+export type MaterialRenderMode = "" | "opaque" | "cutout" | "fade" | "transparent";
+
 export interface MaterialSettings {
   shaderId: string;
   opacity: number; // 0..1 (alpha de _Color)
@@ -242,14 +276,47 @@ export interface MaterialSettings {
   cutoff: number; // 0..1 (_Cutoff, shaders cutout)
   tilingX: number;
   tilingY: number;
-  // Texture ("" = aucune) : DEFAULT_GROUND_TEXTURE_ID (groundTexture.ts,
-  // sol par défaut Udon/TypeScript, exportée en vrai PNG Assets/Textures/)
-  // ou « imported:tex:<guid> » (texture d'un projet Unity importé,
-  // ADR-0038, fichier d'origine réinclus à l'export).
+  offsetX: number; // m_Offset.x du slot albédo
+  offsetY: number;
+  // Texture albédo ("" = aucune) : DEFAULT_GROUND_TEXTURE_ID
+  // (groundTexture.ts, sol par défaut Udon/TypeScript, exportée en vrai
+  // PNG Assets/Textures/) ou « imported:tex:<guid> » (texture d'un
+  // projet Unity importé, fichier d'origine réinclus à l'export).
   textureId: string;
+  /** Nom du fichier texture albédo importé (affichage Inspector). */
+  textureName: string;
+  /** Propriété albédo d'origine (_MainTex, _BaseMap…), réécrite à l'export. */
+  albedoProperty: string;
+  normalTextureId: string; // _BumpMap / _NormalMap, "" = aucune
+  normalTextureName: string;
+  normalScale: number; // _BumpScale
+  emissionTextureId: string; // _EmissionMap, "" = aucune
+  emissionTextureName: string;
+  /** Autres slots texture du .mat source, conservés pour l'export. */
+  extraTextureSlots: MaterialTextureSlot[];
+  renderMode: MaterialRenderMode; // _Mode / mots-clés _ALPHATEST_ON…
+  doubleSided: boolean; // _Cull = 0
+  // Provenance import : GUID/nom du .mat d'origine et nom du shader
+  // d'origine quand il n'est pas au catalogue. Tant que le matériau
+  // n'est pas édité dans l'éditeur, l'export réinclut le .mat source
+  // tel quel et le référence par son GUID (fidélité Unity complète).
+  sourceMaterialGuid: string;
+  sourceMaterialName: string;
+  sourceShaderName: string;
+  // Terrain Unity importé : couches + alphamap de mélange (aperçu).
+  terrainLayers?: TerrainLayerSettings[];
+  terrainAlphamapTextureId?: string;
   // Shader custom : nom ShaderLab ("Custom/MonShader") + code complet.
   customShaderName: string;
   customShaderCode: string;
+}
+
+/** Un slot matériau d'un renderer (multi-matériaux, sous-meshes). */
+export interface MaterialSlotSettings {
+  color: string;
+  roughness: number;
+  metalness: number;
+  settings: MaterialSettings;
 }
 
 export const CUSTOM_SHADER_TEMPLATE = `Shader "Custom/MonShader"
@@ -293,7 +360,22 @@ export function defaultMaterial(kind?: string): MaterialSettings {
     cutoff: 0.5,
     tilingX: 1,
     tilingY: 1,
+    offsetX: 0,
+    offsetY: 0,
     textureId: "",
+    textureName: "",
+    albedoProperty: "_MainTex",
+    normalTextureId: "",
+    normalTextureName: "",
+    normalScale: 1,
+    emissionTextureId: "",
+    emissionTextureName: "",
+    extraTextureSlots: [],
+    renderMode: "",
+    doubleSided: false,
+    sourceMaterialGuid: "",
+    sourceMaterialName: "",
+    sourceShaderName: "",
     customShaderName: "Custom/MonShader",
     customShaderCode: CUSTOM_SHADER_TEMPLATE,
   };
@@ -326,33 +408,138 @@ const clamp = (v: unknown, min: number, max: number, fallback: number): number =
 const hex = (v: unknown, fallback: string): string =>
   typeof v === "string" && /^#[0-9a-f]{6}$/i.test(v.trim()) ? v.trim().toLowerCase() : fallback;
 
+const importedTexId = (v: unknown): string =>
+  typeof v === "string" && /^imported:tex:[0-9a-f]{32}$/.test(v) ? v : "";
+const shortText = (v: unknown, max = 160): string =>
+  typeof v === "string" ? v.trim().slice(0, max) : "";
+
+function normalizeTextureSlot(raw: unknown): MaterialTextureSlot | null {
+  if (!raw || typeof raw !== "object") return null;
+  const o = raw as Partial<MaterialTextureSlot>;
+  const property = shortText(o.property, 64);
+  const textureId = importedTexId(o.textureId);
+  if (!/^_[A-Za-z0-9_]+$/.test(property) || !textureId) return null;
+  return {
+    property,
+    textureId,
+    textureName: shortText(o.textureName),
+    tilingX: clamp(o.tilingX, -10_000, 10_000, 1),
+    tilingY: clamp(o.tilingY, -10_000, 10_000, 1),
+    offsetX: clamp(o.offsetX, -10_000, 10_000, 0),
+    offsetY: clamp(o.offsetY, -10_000, 10_000, 0),
+  };
+}
+
+function normalizeTerrainLayer(raw: unknown): TerrainLayerSettings | null {
+  if (!raw || typeof raw !== "object") return null;
+  const o = raw as Partial<TerrainLayerSettings>;
+  const textureId = importedTexId(o.textureId);
+  if (!textureId) return null;
+  return {
+    textureId,
+    textureName: shortText(o.textureName),
+    normalTextureId: importedTexId(o.normalTextureId),
+    tilingX: clamp(o.tilingX, 0.0001, 10_000, 1),
+    tilingY: clamp(o.tilingY, 0.0001, 10_000, 1),
+    offsetX: clamp(o.offsetX, -10_000, 10_000, 0),
+    offsetY: clamp(o.offsetY, -10_000, 10_000, 0),
+    color: hex(o.color, "#ffffff"),
+  };
+}
+
 /** Fusion défensive : ancien projet/room sans bloc matériau = défauts du kind. */
 export function normalizeMaterial(raw: unknown, kind?: string): MaterialSettings {
   const base = defaultMaterial(kind);
   if (!raw || typeof raw !== "object") return base;
   const o = raw as Partial<MaterialSettings>;
+  const terrainLayers = Array.isArray(o.terrainLayers)
+    ? o.terrainLayers.map(normalizeTerrainLayer).filter(
+      (l): l is TerrainLayerSettings => l !== null,
+    ).slice(0, 8)
+    : [];
   return {
     shaderId: SHADER_IDS.includes(o.shaderId ?? "") ? (o.shaderId as string) : base.shaderId,
     opacity: clamp(o.opacity, 0, 1, base.opacity),
     emissionColor: hex(o.emissionColor, base.emissionColor),
     emissionIntensity: clamp(o.emissionIntensity, 0, 8, base.emissionIntensity),
     cutoff: clamp(o.cutoff, 0, 1, base.cutoff),
-    tilingX: clamp(o.tilingX, 0.01, 100, base.tilingX),
-    tilingY: clamp(o.tilingY, 0.01, 100, base.tilingY),
+    // Tiling/offset Unity : le terrain et les atlas dépassent largement
+    // 100 (taille terrain / tileSize) — bornes larges, jamais tronquées.
+    tilingX: clamp(o.tilingX, -10_000, 10_000, base.tilingX),
+    tilingY: clamp(o.tilingY, -10_000, 10_000, base.tilingY),
+    offsetX: clamp(o.offsetX, -10_000, 10_000, 0),
+    offsetY: clamp(o.offsetY, -10_000, 10_000, 0),
     // Ancien projet/room sans textureId : aucune texture (le sol
     // existant de l'utilisateur n'est jamais modifié en douce ; seule
     // exception : un Floor resté exactement à l'ancien preset, migré
     // à la relecture de la scène — ADR-0032).
-    // Texture importée d'un projet Unity (ADR-0038) : « imported:tex:<guid> »,
+    // Texture importée d'un projet Unity : « imported:tex:<guid> »,
     // octets dans IndexedDB (importedAssetStore.ts), référence GUID à l'export.
     textureId: o.textureId === DEFAULT_GROUND_TEXTURE_ID
-      || (typeof o.textureId === "string" && /^imported:tex:[0-9a-f]{32}$/.test(o.textureId))
-      ? o.textureId : "",
+      ? o.textureId : importedTexId(o.textureId),
+    textureName: shortText(o.textureName),
+    albedoProperty: /^_[A-Za-z0-9_]+$/.test(o.albedoProperty ?? "")
+      ? (o.albedoProperty as string) : "_MainTex",
+    normalTextureId: importedTexId(o.normalTextureId),
+    normalTextureName: shortText(o.normalTextureName),
+    normalScale: clamp(o.normalScale, -4, 4, 1),
+    emissionTextureId: importedTexId(o.emissionTextureId),
+    emissionTextureName: shortText(o.emissionTextureName),
+    extraTextureSlots: Array.isArray(o.extraTextureSlots)
+      ? o.extraTextureSlots.map(normalizeTextureSlot).filter(
+        (s): s is MaterialTextureSlot => s !== null,
+      ).slice(0, 16)
+      : [],
+    renderMode: o.renderMode === "opaque" || o.renderMode === "cutout"
+      || o.renderMode === "fade" || o.renderMode === "transparent"
+      ? o.renderMode : "",
+    doubleSided: o.doubleSided === true,
+    sourceMaterialGuid: typeof o.sourceMaterialGuid === "string"
+      && /^[0-9a-f]{32}$/.test(o.sourceMaterialGuid) ? o.sourceMaterialGuid : "",
+    sourceMaterialName: shortText(o.sourceMaterialName),
+    sourceShaderName: shortText(o.sourceShaderName),
+    ...(terrainLayers.length ? { terrainLayers } : {}),
+    ...(importedTexId(o.terrainAlphamapTextureId)
+      ? { terrainAlphamapTextureId: importedTexId(o.terrainAlphamapTextureId) }
+      : {}),
     customShaderName: typeof o.customShaderName === "string" && o.customShaderName.trim()
       ? o.customShaderName.trim().slice(0, 80) : base.customShaderName,
     customShaderCode: typeof o.customShaderCode === "string" && o.customShaderCode.trim()
       ? o.customShaderCode.slice(0, 60_000) : base.customShaderCode,
   };
+}
+
+/** Fusion défensive d'un slot multi-matériau relu (JSON/room). */
+export function normalizeMaterialSlot(
+  raw: unknown, kind?: string,
+): MaterialSlotSettings | null {
+  if (!raw || typeof raw !== "object") return null;
+  const o = raw as Partial<MaterialSlotSettings>;
+  return {
+    color: hex(o.color, "#ffffff"),
+    roughness: clamp(o.roughness, 0, 1, 0.5),
+    metalness: clamp(o.metalness, 0, 1, 0),
+    settings: normalizeMaterial(o.settings, kind),
+  };
+}
+
+/** Tous les GUID de textures/matériau source référencés par un matériau. */
+export function materialSourceGuids(m: MaterialSettings): string[] {
+  const guids: string[] = [];
+  const addTex = (id: string) => {
+    if (id.startsWith("imported:tex:")) guids.push(id.slice("imported:tex:".length));
+  };
+  addTex(m.textureId);
+  addTex(m.normalTextureId);
+  addTex(m.emissionTextureId);
+  for (const slot of m.extraTextureSlots) addTex(slot.textureId);
+  for (const layer of m.terrainLayers ?? []) {
+    addTex(layer.textureId);
+    addTex(layer.normalTextureId);
+  }
+  addTex(m.terrainAlphamapTextureId ?? "");
+  if (m.sourceMaterialGuid) guids.push(m.sourceMaterialGuid);
+  return guids;
 }
 
 /** Nom de fichier .shader exporté pour un shader custom. */
