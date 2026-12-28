@@ -10,9 +10,11 @@
 // test-project-sync.ts, l'undo par les snapshots de scène (App.tsx).
 import { buildUnityExport, defaultScene, makeObject, type SceneData } from "./src/model";
 import {
-  createGroup, hierarchyDropTarget, localTransformPreservingWorld,
-  moveInHierarchy, siblingIndex, siblingsOf, worldMatrix,
+  createGroup, formatWorldPositionsDiagnostic, hierarchyDropTarget,
+  localTransformPreservingWorld, meshWorldBounds, moveInHierarchy,
+  siblingIndex, siblingsOf, worldMatrix, worldPosition,
 } from "./src/hierarchy";
+import { APP_VERSION, IMPORTER_VERSION } from "./src/importMeta";
 
 let failed = false;
 const check = (name: string, cond: boolean, extra = "") => {
@@ -156,6 +158,89 @@ check("export : groupe à la racine, A/C enfants du groupe",
   fatherOf("Mes objets") === "0" && fatherOf("A") !== "0"
   && fatherOf("A") === fatherOf("C") && fatherOf("B") === "0",
   JSON.stringify([fatherOf("Mes objets"), fatherOf("A"), fatherOf("C"), fatherOf("B")]));
+
+// 9. ADR-0048 : bounds MONDE de la géométrie rendue + diagnostic
+// enrichi. Cas calculé à la main : racine rotY -180° (instance
+// vallée), enfant local (1,2,3) échelle 2, bounds locales
+// min(-0.5,0,-0.25) max(0.5,1,0.25) (centre local (0,0.5,0)).
+// Monde nœud = Ry180·(1,2,3) = (-1,2,-3) ; centre monde =
+// Ry180·((1,2,3)+2·(0,0.5,0)) = (-1,3,-3) ; bounds monde
+// min(-2,2,-3.5) max(0,4,-2.5), taille (2,2,1), écart (0,1,0).
+{
+  const diag: SceneData = {
+    name: "Diag", objects: [], scripts: [],
+    importMeta: {
+      importerVersion: IMPORTER_VERSION, fileName: "vallee.zip",
+      scenePath: "Assets/Scenes/Main.unity", importedAt: 0,
+    },
+  };
+  const root = makeObject("empty", diag); root.name = "Vallée (vallee.glb converti)";
+  root.pos = [0, 0, 0]; root.rot = [0, -180, 0];
+  const bench = makeObject("cube", diag); bench.name = "Banc · entrée";
+  bench.parentId = root.id;
+  bench.pos = [1, 2, 3]; bench.scale = [2, 2, 2];
+  bench.meshAsset = {
+    assetId: "mesh:abc:Banc", name: "Banc", sourcePath: "Assets/vallee.glb",
+    sourceGuid: "abc", sourceFileId: 4300000,
+    boundsMin: [-0.5, 0, -0.25], boundsMax: [0.5, 1, 0.25],
+    triangleCount: 120,
+  };
+  // Pancarte : parent à l'origine tourné Rx-90 (miroir X glTFast),
+  // enfant texte décalé — le centre monde doit suivre l'enfant.
+  const sign = makeObject("empty", diag); sign.name = "Pancarte · Navigation";
+  sign.parentId = root.id; sign.pos = [0, -0.2279, 0]; sign.rot = [-90, 0, 0];
+  const label = makeObject("cube", diag); label.name = "Accueil";
+  label.parentId = sign.id;
+  label.pos = [10.2567, -7.282, 2.3882]; label.rot = [90, 0, 0];
+  label.scale = [0.2861, 0.2861, 0.2861];
+  label.meshAsset = {
+    assetId: "mesh:abc:Accueil", name: "Accueil",
+    sourcePath: "Assets/vallee.glb", sourceGuid: "abc",
+    sourceFileId: 4300001,
+    boundsMin: [-1, -0.2, 0], boundsMax: [1, 0.2, 0.05],
+    triangleCount: 24,
+  };
+  diag.objects = [root, bench, sign, label];
+  check("ADR-0048 : nœud banc monde (-1,2,-3) sous racine -180°",
+    vecNear(worldPosition(diag, bench.id), [-1, 2, -3], 1e-9),
+    JSON.stringify(worldPosition(diag, bench.id)));
+  const bb = meshWorldBounds(diag, bench.id);
+  check("ADR-0048 : bounds monde banc chiffrées (min/max/centre/taille/écart)",
+    Boolean(bb
+      && vecNear(bb.min, [-2, 2, -3.5], 1e-9)
+      && vecNear(bb.max, [0, 4, -2.5], 1e-9)
+      && vecNear(bb.center, [-1, 3, -3], 1e-9)
+      && vecNear(bb.size, [2, 2, 1], 1e-9)
+      && vecNear(bb.centerOffset, [0, 1, 0], 1e-9)
+      && near(bb.centerOffsetLength, 1, 1e-9)),
+    JSON.stringify(bb));
+  check("ADR-0048 : sans mesh importé, bounds monde null",
+    meshWorldBounds(diag, root.id) === null);
+  // Enfant pancarte : monde nœud = (-10.2567, 2.1603, -7.282)
+  // (ADR-0046) ; centre des bounds à 0.025·0.2861 ≈ 0.0072 du nœud
+  // le long de l'avant local — petit écart, pas les 10 m du parent.
+  const lb = meshWorldBounds(diag, label.id);
+  check("ADR-0048 : pancarte enfant — centre monde près du nœud enfant, pas du parent origine",
+    Boolean(lb
+      && vecNear(worldPosition(diag, label.id), [-10.2567, 2.1603, -7.282], 1e-3)
+      && lb.centerOffsetLength < 0.02
+      && Math.abs(lb.center[0] + 10.2567) < 0.02),
+    JSON.stringify(lb));
+  const text = formatWorldPositionsDiagnostic(diag);
+  check("ADR-0048 : diagnostic porte versions app/importeur + tampon scène",
+    text.includes(`Éditeur v${APP_VERSION} · importeur zip v${IMPORTER_VERSION}`)
+    && text.includes(`scène importée avec l'importeur v${IMPORTER_VERSION} depuis « vallee.zip »`),
+    text.split("\n").slice(0, 3).join(" | "));
+  const benchLine = text.split("\n").find((l) => l.includes("Banc · entrée")) ?? "";
+  check("ADR-0048 : ligne banc = monde nœud + bounds monde + écart chiffrés",
+    benchLine.includes("monde=(-1, 2, -3)")
+    && benchLine.includes("boundsMonde=[(-2, 2, -3.5) .. (0, 4, -2.5)]")
+    && benchLine.includes("centreMonde=(-1, 3, -3)")
+    && benchLine.includes("écartCentreNœud=(0, 1, 0) |écart|=1")
+    && benchLine.includes("mesh=« Banc »")
+    && benchLine.includes("asset=mesh:abc:Banc"),
+    benchLine);
+}
 
 if (failed) {
   console.error("test-hierarchy : ÉCHECS ci-dessus");

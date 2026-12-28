@@ -127,6 +127,27 @@ function notifyLoaded(): void {
 export function cachedImportedMesh(assetId: string): ImportedGeometry | null {
   return meshCache.get(assetId) ?? null;
 }
+
+// Révision par asset (ADR-0048) : un réimport dans la même session
+// remplace la géométrie/texture d'un assetId déterministe
+// (mesh:<guid>:<nom>) — ex. miroir glTF corrigé — alors que les
+// transforms de nœuds de la scène changent en même temps. Sans
+// révision, les caches Three.js d'Editor3D (clé = assetId seul)
+// continuaient de rendre l'ANCIENNE géométrie sous les NOUVEAUX
+// transforms : bancs/pancartes décalés à l'écran alors que le
+// diagnostic positions monde (nœuds seuls) était juste. Chaque
+// remplacement du cache incrémente la révision ; Editor3D l'inclut
+// dans ses clés de cache/reconstruction et dispose l'ancien.
+const assetRevisionById = new Map<string, number>();
+
+/** Révision courante d'un asset importé (0 = jamais chargé/sauvé). */
+export function importedAssetRevision(assetId: string): number {
+  return assetRevisionById.get(assetId) ?? 0;
+}
+
+function bumpAssetRevision(assetId: string): void {
+  assetRevisionById.set(assetId, importedAssetRevision(assetId) + 1);
+}
 export function cachedImportedTexture(assetId: string): CachedImportedTexture | null {
   return textureCache.get(assetId) ?? null;
 }
@@ -150,9 +171,13 @@ export async function saveImportedAssets(records: StoredImportedAsset[]): Promis
   for (const record of records) {
     if (record.kind === "mesh") {
       const geometry = recordToGeometry(record);
-      if (geometry) meshCache.set(record.id, geometry);
+      if (geometry) {
+        meshCache.set(record.id, geometry);
+        bumpAssetRevision(record.id);
+      }
     } else if (record.kind === "texture" && record.bytes) {
       textureCache.set(record.id, textureRecordToCache(record));
+      bumpAssetRevision(record.id);
     }
   }
   if (!records.length) return;
@@ -174,6 +199,7 @@ export function ensureImportedMesh(assetId: string): void {
       const geometry = record ? recordToGeometry(record) : null;
       if (geometry) {
         meshCache.set(assetId, geometry);
+        bumpAssetRevision(assetId);
         notifyLoaded();
       }
     } catch {
@@ -195,6 +221,7 @@ export function ensureImportedTexture(assetId: string): void {
       );
       if (record?.bytes) {
         textureCache.set(assetId, textureRecordToCache(record));
+        bumpAssetRevision(assetId);
         notifyLoaded();
       }
     } catch {

@@ -25,8 +25,9 @@ import {
 } from "./model";
 import {
   decomposeMat4Unity, identityMat4, invertAffineMat4, localMatrixUnity,
-  multiplyMat4, type Mat4,
+  multiplyMat4, transformPoint, type Mat4,
 } from "./unityTransform";
+import { APP_VERSION, IMPORTER_VERSION } from "./importMeta";
 
 // Matrice locale façon Unity : T·R·S, euler degrés ordre ZXY
 // (unityTransform.ts, ADR-0039) — même convention que l'aperçu
@@ -58,12 +59,82 @@ export function worldPosition(scene: SceneData, id: string): Vec3 {
   return [m[3] ?? 0, m[7] ?? 0, m[11] ?? 0];
 }
 
+/** Bounds monde Unity de la géométrie rendue d'un objet (ADR-0048). */
+export interface MeshWorldBounds {
+  min: Vec3;
+  max: Vec3;
+  center: Vec3;
+  size: Vec3;
+  /** Centre des bounds monde − position monde du nœud. */
+  centerOffset: Vec3;
+  centerOffsetLength: number;
+}
+
 /**
- * Diagnostic d'import (ADR-0043) : position MONDE Unity calculée de
- * chaque objet, chemin Hierarchy complet, une ligne par objet —
- * exportable en fichier depuis le rapport d'import pour comparer
- * avec les positions affichées par Unity et chiffrer les écarts
- * (bancs/pancartes mal placés) au lieu de les deviner.
+ * Bounds MONDE de la géométrie qu'Editor3D rend pour cet objet :
+ * les 8 coins des bounds locales du mesh importé
+ * (meshAsset.boundsMin/Max, repère Unity) transformés par la
+ * matrice monde du nœud — exactement le transform appliqué au
+ * rendu (groupe Three.js converti, mesh enfant identité). C'est
+ * l'écart nœud vs mesh que le diagnostic positions monde seul ne
+ * montrait pas : un banc dont le nœud est juste mais dont la
+ * géométrie est décalée (origine bakée, miroir d'une ancienne
+ * conversion, cache périmé) se voit ici chiffré, centre et taille
+ * compris. Null sans mesh importé.
+ */
+export function meshWorldBounds(scene: SceneData, id: string): MeshWorldBounds | null {
+  const object = scene.objects.find((o) => o.id === id);
+  if (!object?.meshAsset) return null;
+  const { boundsMin, boundsMax } = object.meshAsset;
+  const m = worldMatrix(scene, id);
+  const min: Vec3 = [Infinity, Infinity, Infinity];
+  const max: Vec3 = [-Infinity, -Infinity, -Infinity];
+  for (const x of [boundsMin[0], boundsMax[0]]) {
+    for (const y of [boundsMin[1], boundsMax[1]]) {
+      for (const z of [boundsMin[2], boundsMax[2]]) {
+        const p = transformPoint(m, [x, y, z]);
+        for (let axis = 0; axis < 3; axis++) {
+          if ((p[axis] ?? 0) < (min[axis] ?? 0)) min[axis] = p[axis] ?? 0;
+          if ((p[axis] ?? 0) > (max[axis] ?? 0)) max[axis] = p[axis] ?? 0;
+        }
+      }
+    }
+  }
+  const center: Vec3 = [
+    ((min[0] ?? 0) + (max[0] ?? 0)) / 2,
+    ((min[1] ?? 0) + (max[1] ?? 0)) / 2,
+    ((min[2] ?? 0) + (max[2] ?? 0)) / 2,
+  ];
+  const node: Vec3 = [m[3] ?? 0, m[7] ?? 0, m[11] ?? 0];
+  const centerOffset: Vec3 = [
+    center[0] - node[0], center[1] - node[1], center[2] - node[2],
+  ];
+  return {
+    min, max, center,
+    size: [
+      (max[0] ?? 0) - (min[0] ?? 0),
+      (max[1] ?? 0) - (min[1] ?? 0),
+      (max[2] ?? 0) - (min[2] ?? 0),
+    ],
+    centerOffset,
+    centerOffsetLength: Math.hypot(...centerOffset),
+  };
+}
+
+/**
+ * Diagnostic d'import (ADR-0043, enrichi ADR-0048) : position MONDE
+ * Unity calculée de chaque objet, chemin Hierarchy complet, une
+ * ligne par objet — exportable en fichier depuis le rapport
+ * d'import pour comparer avec les positions affichées par Unity et
+ * chiffrer les écarts (bancs/pancartes mal placés) au lieu de les
+ * deviner. Pour chaque objet à mesh importé, la ligne porte aussi
+ * les bounds MONDE de la géométrie rendue (meshWorldBounds), leur
+ * centre et l'écart centre−nœud : un nœud juste avec une géométrie
+ * décalée (origine bakée, miroir périmé) se distingue d'un nœud mal
+ * placé. L'en-tête porte les versions app/importeur et le tampon
+ * d'import de la scène : deux fichiers identiques ou d'une ancienne
+ * version se reconnaissent au premier coup d'œil, sans ambiguïté
+ * sur le réimport qui les a produits.
  */
 export function formatWorldPositionsDiagnostic(scene: SceneData): string {
   const byId = new Map(scene.objects.map((o) => [o.id, o]));
@@ -80,18 +151,41 @@ export function formatWorldPositionsDiagnostic(scene: SceneData): string {
   };
   const fmt = (v: number): string =>
     (Math.abs(v) < 0.00005 ? 0 : v).toFixed(4).replace(/\.?0+$/, "");
+  const vec = (v: Vec3): string => `(${fmt(v[0])}, ${fmt(v[1])}, ${fmt(v[2])})`;
   const lines = scene.objects.map((o) => {
     const w = worldPosition(scene, o.id);
-    return `${pathOf(o)}\tmonde=(${fmt(w[0])}, ${fmt(w[1])}, ${fmt(w[2])})`
-      + `\tlocal=(${fmt(o.pos[0])}, ${fmt(o.pos[1])}, ${fmt(o.pos[2])})`
-      + `\trot=(${fmt(o.rot[0])}, ${fmt(o.rot[1])}, ${fmt(o.rot[2])})`
-      + `\tscale=(${fmt(o.scale[0])}, ${fmt(o.scale[1])}, ${fmt(o.scale[2])})`
+    let line = `${pathOf(o)}\tmonde=${vec(w)}`
+      + `\tlocal=${vec(o.pos)}`
+      + `\trot=${vec(o.rot)}`
+      + `\tscale=${vec(o.scale)}`
       + (o.active ? "" : "\t[inactif]");
+    if (o.meshAsset) {
+      const bounds = meshWorldBounds(scene, o.id);
+      line += `\tmesh=« ${o.meshAsset.name} »`
+        + (o.meshAsset.assetId ? `\tasset=${o.meshAsset.assetId}` : "\tasset=(placeholder)")
+        + `\ttriangles=${o.meshAsset.triangleCount}`
+        + `\tboundsLocal=[${vec(o.meshAsset.boundsMin)} .. ${vec(o.meshAsset.boundsMax)}]`;
+      if (bounds) {
+        line += `\tboundsMonde=[${vec(bounds.min)} .. ${vec(bounds.max)}]`
+          + `\tcentreMonde=${vec(bounds.center)}`
+          + `\ttailleMonde=${vec(bounds.size)}`
+          + `\técartCentreNœud=${vec(bounds.centerOffset)} |écart|=${fmt(bounds.centerOffsetLength)}`;
+      }
+      if (o.meshAsset.unresolved) line += `\t[mesh non résolu : ${o.meshAsset.unresolved}]`;
+    }
+    return line;
   });
+  const meta = scene.importMeta;
   return [
     `Positions monde Unity calculées à l'import — scène « ${scene.name} », ${scene.objects.length} GameObjects`,
+    `Éditeur v${APP_VERSION} · importeur zip v${IMPORTER_VERSION}`
+      + (meta
+        ? ` · scène importée avec l'importeur v${meta.importerVersion} depuis « ${meta.fileName} » (${meta.scenePath})`
+        : " · scène sans tampon d'import (créée dans l'éditeur ou importée avant l'estampillage)"),
     "Compare avec Unity (Inspector > Transform, position monde via le gizmo ou un script) :",
     "un écart chiffré sur un objet nommé suffit à identifier le chemin d'import fautif.",
+    "boundsMonde/centreMonde = géométrie réellement rendue (bounds locales du mesh × matrice monde du nœud) ;",
+    "écartCentreNœud = centre des bounds monde − position monde du nœud (origine de géométrie décalée = écart non nul).",
     "",
     ...lines,
     "",

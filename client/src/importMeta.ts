@@ -25,20 +25,25 @@
 // livraisons visibles de l'éditeur.
 
 /** Version visible de l'éditeur (Help / À propos, statut, Console). */
-export const APP_VERSION = "2026.12.28.4";
+export const APP_VERSION = "2026.12.28.5";
 
 /**
- * Version de l'importeur de projet zip. 47 = ADR-0047 (aides
- * d'aperçu bornées en monde — étiquettes/placeholders ne sont plus
- * multipliés par l'échelle glTF —, Canvas/texte pur sans fond
- * blanc, matériau built-in et sous-assets matériau de modèle
- * résolus au lieu du filaire orange) ; 46 = ADR-0046 (conversion
- * glTF/GLB en miroir X façon glTFast) ; 45 = ADR-0044 +
- * estampillage/réimport ADR-0045. Les projets importés avant
- * l'estampillage n'ont pas de tampon : ils sont détectés comme importés
- * anciens via leurs meshes/matériaux importés (voir sceneImportStatus).
+ * Version de l'importeur de projet zip. 48 = ADR-0048 (caches
+ * géométrie/texture Three.js invalidés par révision d'asset : un
+ * réimport dans la même session ne rend plus l'ancienne géométrie —
+ * miroir précédent — sous les nouveaux transforms de nœuds, ce qui
+ * décalait bancs/pancartes alors que le diagnostic positions monde
+ * était juste ; diagnostic enrichi des bounds monde de la géométrie
+ * rendue + versions en en-tête) ; 47 = ADR-0047 (aides d'aperçu
+ * bornées en monde, Canvas/texte pur sans fond blanc, matériau
+ * built-in et sous-assets matériau de modèle résolus) ; 46 =
+ * ADR-0046 (conversion glTF/GLB en miroir X façon glTFast) ; 45 =
+ * ADR-0044 + estampillage/réimport ADR-0045. Les projets importés
+ * avant l'estampillage n'ont pas de tampon : ils sont détectés comme
+ * importés anciens via leurs meshes/matériaux importés (voir
+ * sceneImportStatus).
  */
-export const IMPORTER_VERSION = 47;
+export const IMPORTER_VERSION = 48;
 
 export const APP_VERSION_LABEL = `Éditeur v${APP_VERSION} · importeur zip v${IMPORTER_VERSION}`;
 
