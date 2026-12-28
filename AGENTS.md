@@ -369,6 +369,23 @@ ci-dessus font foi.
     sous-assets matériau d'un modèle FBX/OBJ/glTF (GUID du modèle)
     résolus (défaut/embarqué), jamais « .mat absent du zip » orange
     sur un objet résolu.
+30. **Révision d'asset + diagnostic bounds monde** (ADR-0048) :
+    l'assetId d'une géométrie/texture importée est déterministe
+    (`mesh:<guid>:<nom>`) — tout remplacement du cache
+    (`importedAssetStore.ts`, sauvegarde d'import ou chargement
+    IndexedDB) incrémente `importedAssetRevision(assetId)`, et les
+    caches Three.js d'Editor3D + clés de reconstruction sont cléés
+    `assetId#révision` (anciennes révisions disposées). Jamais de
+    cache rendu par assetId seul : un réimport dans la même session
+    rendait l'ancienne géométrie (miroir précédent) sous les
+    nouveaux transforms de nœuds — bancs/pancartes décalés alors
+    que le diagnostic nœuds était juste. La géométrie glTF extraite
+    ne bake jamais le transform du nœud (miroir X des sommets
+    seuls, test bounds chiffré). Diagnostic positions monde :
+    en-tête versions app/importeur + tampon scène, et par mesh
+    `boundsMonde`/`centreMonde`/`écartCentreNœud`
+    (`meshWorldBounds`, `hierarchy.ts`) ; parité WebMCP
+    `get_object.meshBoundsWorld` (compteur 71 inchangé).
 
 ## Workflow de changement
 

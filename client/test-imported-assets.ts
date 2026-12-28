@@ -13,6 +13,10 @@ import {
   localMatrixUnity, multiplyMat4, quatFromEulerDegUnity, transformPoint,
   type Vec3Tuple,
 } from "./src/unityTransform";
+import {
+  cachedImportedMesh, importedAssetRevision, meshRecord,
+  saveImportedAssets,
+} from "./src/importedAssetStore";
 
 let failed = false;
 const check = (name: string, cond: boolean, extra = "") => {
@@ -923,5 +927,82 @@ RenderTexture:
 }
 
 
-console.log(failed ? "TEST ASSETS IMPORTÉS : ÉCHEC" : "TEST ASSETS IMPORTÉS : OK (OBJ+MTL, glTF/GLB matériaux, FBX PreRotation/pivot/géométrique/Z-haut/matériaux, TGA/PSD, terrain, mesh .asset, blendshapes/lignes/points/média embarqué + Texture2D .asset/RenderTexture ADR-0040)");
+// ---- ADR-0048 : origine géométrie glTF (pas de double transform) ----
+// Le transform du nœud glTF vit dans le nœud Unity (instance
+// dépliée), la géométrie extraite par sous-asset ne doit PAS le
+// réappliquer : sommets bakés décalés de l'origine (bounds glTF
+// min(2,0,0) max(4,1,0), centre (3,0.5,0)) + nœud translation
+// (10,2,-5) rotation Y+90° échelle 2. Attendu Unity : géométrie
+// miroir X seule, bounds min(-4,0,0) max(-2,1,0) — si le transform
+// du nœud était cuit dans les sommets, les bounds seraient autour
+// de (-10,2,-5) et le rendu appliquerait le transform deux fois.
+// Nœud Unity : pos (-10,2,-5), rot Y-90° (conjugaison miroir X),
+// échelle 2 inchangée.
+{
+  const positions = new Float32Array([2, 0, 0, 4, 0, 0, 2, 1, 0]);
+  const indices = new Uint16Array([0, 1, 2]);
+  const buffer = new Uint8Array(positions.byteLength + indices.byteLength);
+  buffer.set(new Uint8Array(positions.buffer), 0);
+  buffer.set(new Uint8Array(indices.buffer), positions.byteLength);
+  const s = Math.SQRT1_2;
+  const gltf = {
+    asset: { version: "2.0" },
+    buffers: [{ uri: `data:application/octet-stream;base64,${btoa(String.fromCharCode(...buffer))}`, byteLength: buffer.length }],
+    bufferViews: [
+      { buffer: 0, byteOffset: 0, byteLength: positions.byteLength },
+      { buffer: 0, byteOffset: positions.byteLength, byteLength: indices.byteLength },
+    ],
+    accessors: [
+      { bufferView: 0, componentType: 5126, count: 3, type: "VEC3" },
+      { bufferView: 1, componentType: 5123, count: 3, type: "SCALAR" },
+    ],
+    meshes: [{ name: "Banc", primitives: [{ attributes: { POSITION: 0 }, indices: 1 }] }],
+    nodes: [{
+      name: "Banc · entrée", mesh: 0,
+      translation: [10, 2, -5], rotation: [0, s, 0, s], scale: [2, 2, 2],
+    }],
+    scenes: [{ nodes: [0] }],
+  };
+  const model = parseGltf(new TextEncoder().encode(JSON.stringify(gltf)), "vallee.glb");
+  const geo = model.geometries[0]?.geometry;
+  const node = model.nodes[0];
+  const near3 = (a: readonly number[] | undefined, b: number[]) =>
+    Boolean(a && a.every((v, i) => Math.abs(v - (b[i] ?? NaN)) < 1e-6));
+  check("ADR-0048 glTF : géométrie miroir X seule, transform nœud non baké (bounds -4..-2)",
+    Boolean(geo && near3(geo.boundsMin, [-4, 0, 0]) && near3(geo.boundsMax, [-2, 1, 0])),
+    JSON.stringify(geo && [geo.boundsMin, geo.boundsMax]));
+  check("ADR-0048 glTF : nœud Unity pos (-10,2,-5) rot Y-90 échelle 2",
+    Boolean(node && near3(node.pos, [-10, 2, -5])
+      && near3(node.rotDeg, [0, -90, 0]) && near3(node.scale, [2, 2, 2])),
+    JSON.stringify(node));
+  // Révision d'asset : réimport même session = même assetId,
+  // géométrie remplacée, révision incrémentée à chaque sauvegarde
+  // (Editor3D clé ses caches Three.js dessus, ADR-0048). IndexedDB
+  // absent sous bun : l'écriture échoue après la mise en cache,
+  // comme dans un navigateur qui la refuse — la révision doit
+  // quand même avancer.
+  if (geo) {
+    const id = "mesh:test-adr0048:Banc";
+    const before = importedAssetRevision(id);
+    const save = async (g: typeof geo) => {
+      try {
+        await saveImportedAssets([meshRecord(id, "Banc", "Assets/vallee.glb", "test", g)]);
+      } catch { /* IndexedDB absent en test : cache + révision seuls */ }
+    };
+    await save(geo);
+    const afterFirst = importedAssetRevision(id);
+    const mirrored = {
+      ...geo,
+      positions: new Float32Array(geo.positions.map((v, i) => (i % 3 === 2 ? -v : v))),
+      boundsMin: [-4, 0, 0] as Vec3Tuple, boundsMax: [-2, 1, 0] as Vec3Tuple,
+    };
+    await save(mirrored);
+    check("ADR-0048 : révision d'asset incrémentée à chaque réimport même assetId",
+      afterFirst === before + 1 && importedAssetRevision(id) === before + 2
+      && cachedImportedMesh(id) !== null,
+      `avant=${before} après1=${afterFirst} après2=${importedAssetRevision(id)}`);
+  }
+}
+
+console.log(failed ? "TEST ASSETS IMPORTÉS : ÉCHEC" : "TEST ASSETS IMPORTÉS : OK (OBJ+MTL, glTF/GLB matériaux + miroir X ADR-0046 + origine/révision ADR-0048, FBX PreRotation/pivot/géométrique/Z-haut/matériaux, TGA/PSD, terrain, mesh .asset, blendshapes/lignes/points/média embarqué + Texture2D .asset/RenderTexture ADR-0040)");
 process.exit(failed ? 1 : 0);

@@ -22,7 +22,7 @@ import {
 import { DEFAULT_GROUND_TEXTURE_ID, renderDefaultGroundPixels } from "./groundTexture";
 import {
   cachedImportedMesh, cachedImportedTexture, ensureImportedMesh,
-  ensureImportedTexture, onImportedAssetsLoaded,
+  ensureImportedTexture, importedAssetRevision, onImportedAssetsLoaded,
 } from "./importedAssetStore";
 import { ViewportResizeGate } from "./viewportResize";
 import {
@@ -728,8 +728,13 @@ export class Editor3D {
   } | null = null;
   private lastScene: SceneData | null = null;
   private lastSelectedId: string | null = null;
-  // Géométries/textures importées (ADR-0038) : caches Three.js par assetId,
-  // re-sync quand IndexedDB livre un asset (placeholder -> vraie géométrie).
+  // Géométries/textures importées (ADR-0038) : caches Three.js par
+  // assetId + révision d'asset (ADR-0048 : un réimport dans la même
+  // session remplace la géométrie d'un assetId déterministe, ex.
+  // miroir glTF corrigé ; clé assetId seul = ancienne géométrie
+  // rendue sous les nouveaux transforms de nœuds, bancs/pancartes
+  // décalés), re-sync quand IndexedDB livre un asset (placeholder
+  // -> vraie géométrie).
   private importedGeometries = new Map<string, THREE.BufferGeometry>();
   private importedTextures = new Map<string, THREE.Texture>();
   private unsubscribeImportedAssets: (() => void) | null = null;
@@ -1429,9 +1434,7 @@ export class Editor3D {
       let group = this.objects.get(o.id);
       const panelText = JSON.stringify(panelTextSpecOf(o));
       const previewFamily = shaderSpec(normalizeMaterial(o.material, o.kind).shaderId).preview;
-      const meshAssetKey = o.meshAsset
-        ? `${o.meshAsset.assetId}|${o.meshAsset.assetId && cachedImportedMesh(o.meshAsset.assetId) ? "geo" : "bounds"}|${o.meshAsset.boundsMin.join(",")}|${o.meshAsset.boundsMax.join(",")}`
-        : "";
+      const meshAssetKey = this.meshAssetKeyOf(o);
       const textureKey = this.textureKeyOf(o);
       const rectSize = o.rect ? rectSizes.get(o.id) : undefined;
       const rectKey = rectSize ? `${rectSize[0]}x${rectSize[1]}` : "";
@@ -1510,8 +1513,24 @@ export class Editor3D {
   // lit/custom = PBR approché, unlit/toon/transparent/cutout/additive =
   // couleur plate. Approximation honnête : le vrai shader Unity/VRChat
   // ne tourne pas dans le navigateur, il s'applique à l'export .mat.
+  /**
+   * Clé de reconstruction d'un mesh importé : assetId + révision
+   * d'asset (ADR-0048) + bounds. La révision seule distingue deux
+   * géométries de mêmes bounds (miroir X vs Z sur un mesh symétrique
+   * en bounds) : sans elle, un réimport dans la même session gardait
+   * l'ancienne géométrie sous les nouveaux transforms de nœuds.
+   */
+  private meshAssetKeyOf(o: GameObjectData): string {
+    if (!o.meshAsset) return "";
+    const { assetId, boundsMin, boundsMax } = o.meshAsset;
+    return `${assetId}#${assetId ? importedAssetRevision(assetId) : 0}`
+      + `|${assetId && cachedImportedMesh(assetId) ? "geo" : "bounds"}`
+      + `|${boundsMin.join(",")}|${boundsMax.join(",")}`;
+  }
+
   private importedGeometry(assetId: string): THREE.BufferGeometry | null {
-    const cached = this.importedGeometries.get(assetId);
+    const cacheKey = `${assetId}#${importedAssetRevision(assetId)}`;
+    const cached = this.importedGeometries.get(cacheKey);
     if (cached) return cached;
     const data = cachedImportedMesh(assetId);
     if (!data) return null;
@@ -1534,7 +1553,16 @@ export class Editor3D {
       geometry.addGroup(g.start, g.count, g.materialIndex);
     }
     geometry.computeBoundingSphere();
-    this.importedGeometries.set(assetId, geometry);
+    // Révisions précédentes du même asset : disposées (GPU), jamais
+    // rendues — un réimport ne doit pas empiler les anciennes
+    // géométries ni les resservir (ADR-0048).
+    for (const [key, old] of this.importedGeometries) {
+      if (key.startsWith(`${assetId}#`)) {
+        old.dispose();
+        this.importedGeometries.delete(key);
+      }
+    }
+    this.importedGeometries.set(cacheKey, geometry);
     return geometry;
   }
 
@@ -1553,7 +1581,7 @@ export class Editor3D {
       for (const id of ids) {
         if (!id) continue;
         parts.push(id.startsWith("imported:")
-          ? `${id}|${cachedImportedTexture(id.slice("imported:".length)) ? "tex" : "wait"}`
+          ? `${id}#${importedAssetRevision(id.slice("imported:".length))}|${cachedImportedTexture(id.slice("imported:".length)) ? "tex" : "wait"}`
           : id);
       }
     }
@@ -1570,7 +1598,8 @@ export class Editor3D {
     offsetY = 0,
     linear = false,
   ): THREE.Texture | undefined {
-    let base = this.importedTextures.get(assetId);
+    const cacheKey = `${assetId}#${importedAssetRevision(assetId)}`;
+    let base = this.importedTextures.get(cacheKey);
     const data = cachedImportedTexture(assetId);
     if (!base) {
       if (!data) {
@@ -1579,7 +1608,14 @@ export class Editor3D {
       }
       const url = URL.createObjectURL(new Blob([data.bytes as BlobPart], { type: data.mime }));
       base = new THREE.TextureLoader().load(url, () => URL.revokeObjectURL(url));
-      this.importedTextures.set(assetId, base);
+      // Révisions précédentes disposées, comme les géométries (ADR-0048).
+      for (const [key, old] of this.importedTextures) {
+        if (key.startsWith(`${assetId}#`)) {
+          old.dispose();
+          this.importedTextures.delete(key);
+        }
+      }
+      this.importedTextures.set(cacheKey, base);
     }
     const tex = base.clone();
     // Réglages TextureImporter du .meta, comme Unity : sRGB (jamais
@@ -1761,9 +1797,7 @@ export class Editor3D {
     group.userData.panelText = JSON.stringify(panelTextSpecOf(o));
     group.userData.previewFamily = shaderSpec(normalizeMaterial(o.material, o.kind).shaderId).preview;
     group.userData.textureId = this.textureKeyOf(o);
-    group.userData.meshAssetKey = o.meshAsset
-      ? `${o.meshAsset.assetId}|${o.meshAsset.assetId && cachedImportedMesh(o.meshAsset.assetId) ? "geo" : "bounds"}|${o.meshAsset.boundsMin.join(",")}|${o.meshAsset.boundsMax.join(",")}`
-      : "";
+    group.userData.meshAssetKey = this.meshAssetKeyOf(o);
     // Mesh importé d'un projet Unity (ADR-0038) : vraie géométrie quand
     // elle est en cache/IndexedDB, sinon placeholder filaire aux bounds
     // (bonne échelle, jamais invisible) le temps du chargement ou si

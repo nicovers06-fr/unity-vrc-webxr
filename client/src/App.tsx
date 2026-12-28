@@ -36,8 +36,8 @@ import {
 import { RoomNetwork, type DataMessage, type PeerInfo } from "./network";
 import { applyProjectOps, diffProject } from "./projectSync";
 import {
-  createGroup, hierarchyDropTarget, moveInHierarchy, siblingIndex, siblingsOf,
-  worldPosition,
+  createGroup, hierarchyDropTarget, meshWorldBounds, moveInHierarchy,
+  siblingIndex, siblingsOf, worldPosition,
   type HierarchyDrop,
 } from "./hierarchy";
 import { registerWebMcpTools, toolOk, wrapTool, type WebMcpStatus, type WebMcpTool } from "./webmcp";
@@ -3903,13 +3903,15 @@ export function App() {
       },
       {
         name: "get_object",
-        description: "Détail complet d'un GameObject (comme l'Inspector) : Transform local, position monde Unity calculée (worldPos, diagnostic d'import ADR-0043 : comparer avec Unity pour chiffrer un écart de placement), matériau, collider, rigidbody, lumière/caméra et tous les composants VRChat avec leurs réglages.",
+        description: "Détail complet d'un GameObject (comme l'Inspector) : Transform local, position monde Unity calculée (worldPos, diagnostic d'import ADR-0043 : comparer avec Unity pour chiffrer un écart de placement), bounds monde de la géométrie rendue si mesh importé (meshBoundsWorld : min/max/centre/taille + écart centre−nœud, ADR-0048 — distingue un nœud mal placé d'une géométrie décalée), matériau, collider, rigidbody, lumière/caméra et tous les composants VRChat avec leurs réglages.",
         inputSchema: schema({ object: objProp }),
         annotations: { readOnly: true },
         execute: (args) => {
           const object = resolveObject(args);
           return toolOk({
-            object, worldPos: worldPosition(A().scene, object.id),
+            object,
+            worldPos: worldPosition(A().scene, object.id),
+            meshBoundsWorld: meshWorldBounds(A().scene, object.id),
           });
         },
       },
@@ -8094,7 +8096,7 @@ export function App() {
             <div className="flex flex-wrap justify-end gap-2 mt-5">
               <button
                 type="button" className="btn" disabled={importingProject}
-                title="Positions monde Unity calculées de chaque objet importé, à comparer avec Unity pour chiffrer un écart de placement (bancs, pancartes…)"
+                title="Positions monde Unity calculées de chaque objet importé + bounds monde de la géométrie rendue et écart centre−nœud (versions app/importeur en en-tête), à comparer avec Unity pour chiffrer un écart de placement (bancs, pancartes…)"
                 onClick={() => downloadBlob(
                   new Blob([pendingImport.result.worldPositionsText], { type: "text/plain;charset=utf-8" }),
                   "positions-monde-import.txt",
