@@ -42,12 +42,15 @@ compteurs).
 | `client/src/playSim.ts` | Simulation Play des scripts + interaction paramétrable par objet |
 | `client/src/projectZip.ts` | Import/export zip projet Unity (round-trip exact de notre export) : **aucune limite de poids** (ADR-0034), Blob lu par tranches, répertoire + extraction des seuls fichiers reconnus en flux, zip64, progression, menu Open Project unique dans File |
 | `client/src/network.ts`, `projectSync.ts`, `roomLink.ts`, `pseudoStorage.ts` | Mesh WebRTC P2P, ops de sync (dont op `order` du réordonnancement Hierarchy), lien `?room=CODE`, pseudo local |
+| `client/src/projectPayload.ts`, `projectBackup.ts`, `api.ts` | Gros projets (ADR-0036) : sceneJson/prefabsJson compressés gzip+base64 `gz1:` à la frontière API (stockés opaques par les deux serveurs, aucune migration), retry 502/503/504 idempotent, copie locale IndexedDB + bandeau Réessayer si la sauvegarde échoue (projet jamais perdu) |
+| `client/src/sceneCompassModel.ts`, `SceneCompass.tsx` | Boussole d'orientation Unity (ADR-0035) : modèle pur axes X/Y/Z + vues alignées + cadrage ortho, overlay SVG haut-droite de la vue Scene (clic axe = vue alignée, centre = perspective/orthographique, glisser = orbiter, boutons clavier/aria) ; caméra ortho réelle dans Editor3D, Play/VR toujours perspective ; desktop/tablette édition uniquement, jamais téléphone spectateur |
 | `client/src/hierarchy.ts` | Hiérarchie Unity-like (ADR-0033) : réordonner/parenter/déparenter/grouper (Empty parent), transform monde préservé au reparentage, cible de dépôt du drag — logique pure partagée UI/clavier/WebMCP |
 | `client/src/aiAgent.ts`, `AiPanel.tsx` | Agent IA intégré : LanguageModel Chrome d'abord, proxy Gemini ensuite |
 | `client/src/webmcp.ts` | Enregistrement WebMCP (`document.modelContext`) |
 | `client/src/layout.ts`, `LayoutSeparator.tsx`, `phoneMode.ts` | Docking/panneaux **locaux**, mode téléphone spectateur |
 | `client/src/pwa.ts`, `server/pwa-sw.mjs`, `client/public-assets/manifest.webmanifest` | PWA installable (standalone uniquement) + frame custom Window Controls Overlay, service worker d'interface sans cache API/secrets (ADR-0026, spec 10) |
-| `server/src/actions.ts` + `schema.ts` | Actions de l'espace hébergé (SQLite, Drizzle) : rooms, signaux, workspace solo |
+| `client/src/localSoloProject.ts` | Projet solo **100 % local** (ADR-0037) : IndexedDB navigateur (scène/prefabs/Blueprint ID + marqueur de migration), aucun envoi serveur en solo ; migration unique de l'ancien solo serveur puis purge |
+| `server/src/actions.ts` + `schema.ts` | Actions de l'espace hébergé (SQLite, Drizzle) : rooms, signaux, configuration relais/TURN propriétaire, migration/purge ancien solo — **aucune sauvegarde du solo** |
 | `server/standalone.mjs` | Serveur auto-hébergé Node, **un seul port** : front, `POST /actions`, `WS /relay`, `/docs`, `/vscode`, `/ai/*`, `/health`, `/llms.txt`, `/agent-manifest.json` |
 | `server/docs.mjs` | Rendu `/docs` depuis `docs/utilisateur/*.md` (liste blanche `DOC_PAGES`) |
 | `server/ai-proxy.mjs` | Proxy Gemini streaming SSE, clé côté serveur uniquement, modèle choisi en liste blanche (`GEMINI_SELECTABLE_MODELS` : hydrogène/hélium/flash-lite, cascade choisi → secours) |
@@ -88,8 +91,9 @@ ci-dessus font foi.
 ## Invariants — ne jamais casser
 
 1. **1 projet par room, solo jamais synchronisé** (ADR-0013) : chaque room
-   stocke son projet complet ; le projet solo du workspace n'est ni lu ni
-   écrit par une room, ni écrasé en rejoignant/quittant. Sync remote par
+   stocke son projet complet ; l'enregistrement solo local (IndexedDB
+   navigateur, ADR-0037) n'est ni lu ni écrit par une room, ni écrasé en
+   rejoignant/quittant. Sync remote par
    ops incrémentales P2P (~50 ms), sauvegarde serveur pour les arrivants
    tardifs.
 2. **Pseudo strictement local** (ADR-0021/0022) : `localStorage` du
@@ -180,6 +184,41 @@ ci-dessus font foi.
     topbar** (pas dans la barre de menus en dessous ; logo aussi en
     icône de fenêtre/favicon, titre de fenêtre « VSCode »,
     boutons OS en overlay réel).
+18. **Boussole d'orientation Scene** (ADR-0035) : axes X rouge/Y vert/
+    Z bleu suivant la caméra en haut à droite de la vue Scene, clic
+    axe = vue alignée (face/dos/droite/gauche/dessus/dessous, focal +
+    distance conservés), centre = perspective/orthographique (vraie
+    caméra ortho même pose, frustum = cadrage perspective au focal,
+    gizmo/sélection/zoom/pan identiques ; Play/VR toujours
+    perspective, choix restauré au retour édition), glisser =
+    orbiter (orbite quaternion turntable continue aux pôles, pitch
+    arrêté avant les pôles). Desktop/tablette en édition, onglet
+    Scene uniquement : jamais téléphone spectateur, Play ni Game.
+    État de vue local, jamais synchronisé ; parité WebMCP par
+    extension `set_editor_view` sceneView/projection +
+    `get_editor_state.sceneCamera` (compteur 71 inchangé).
+
+19. **Gros projets jamais perdus** (ADR-0036) : sceneJson/prefabsJson
+    compressés `gz1:` à la frontière `api.ts` (clair hérité lisible,
+    petits payloads en clair), plafonds miroir des deux serveurs
+    (16 M caractères, corps standalone 32 Mio, 413 JSON français —
+    jamais `req.destroy()`, jamais de troncature silencieuse), retry
+    502/503/504 sur actions idempotentes seulement, et échec de
+    sauvegarde = projet gardé ouvert + copie IndexedDB locale
+    (contexte solo/room noté, jamais restaurée dans un autre contexte)
+    + bandeau Réessayer/Restaurer/Ignorer avec erreur brute.
+20. **Solo 100 % local + loader de map** (ADR-0037) : en solo, le projet
+    vit uniquement dans l'IndexedDB du navigateur (propriétaire et
+    invité) — aucune action `saveProject` serveur. Règle de Nicolas :
+    l'envoi du projet local a lieu uniquement à la création d'une room
+    en le copiant ; rejoindre une room garde l'enregistrement local
+    intact de côté, affiche/édite la map de la room, retour intact.
+    Ancien solo serveur : récupération unique propriétaire si aucun
+    projet local, écriture locale, purge serveur (retry tant que non
+    confirmée), invité jamais servi. Loader plein écran dès 250 ms
+    (lecture/extraction/analyse/construction/sauvegarde locale/envoi
+    room) : pourcentage uniquement si octets connus, sinon phase
+    indéterminée — jamais de faux pourcentage.
 
 ## Workflow de changement
 

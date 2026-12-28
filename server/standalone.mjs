@@ -56,7 +56,7 @@
 //   GET  /health        santé du serveur unique (front, base, relais, docs)
 //
 // Base de données : PostgreSQL, via DATABASE_URL (obligatoire pour le back
-// rooms/workspace ; voir .env.example). Même modèle de données que
+// rooms/relais ; voir .env.example). Même modèle de données que
 // l'espace Muse — rooms, peers, signals, workspace_state — avec DEUX
 // systèmes de migrations parallèles, même numérotation, même intention :
 // drizzle/*.sql (SQLite, espace Muse) et server/postgres/migrations/*.sql
@@ -83,18 +83,20 @@
 //
 // 1 projet par room : chaque ligne rooms porte SON projet complet
 // (scene_json + blueprint_id + prefabs_json, migration 0004), distinct du
-// projet solo de workspace_state et des autres rooms. Créer/rejoindre/
-// quitter une room ne lit ni n'écrit jamais le workspace solo.
+// projet solo LOCAL (IndexedDB du navigateur, ADR-0037) et des autres
+// rooms. Le serveur ne sauvegarde jamais le solo : l'envoi du projet
+// local n'a lieu qu'à la création d'une room qui le copie comme projet
+// de room. Rejoindre une room ne touche pas l'enregistrement local.
 //
 // Propriétaire / invité hors espace Muse : il n'y a pas d'identité Muse
-// ici. Le workspace (projet solo, relais, identifiants TURN — jamais le
-// pseudo, local au navigateur de chacun) n'est
-// lisible et modifiable que depuis la machine elle-même (requête loopback
-// 127.0.0.1/::1 SANS en-tête X-Forwarded-For) : c'est le mode
+// ici. Les préférences relais/TURN et l'ancien solo serveur en attente de
+// migration locale (jamais le pseudo, local au navigateur de chacun) ne
+// sont lisibles et modifiables que depuis la machine elle-même (requête
+// loopback 127.0.0.1/::1 SANS en-tête X-Forwarded-For) : c'est le mode
 // mono-utilisateur local. Tout visiteur distant ou passant par un
-// reverse-proxy est un invité : il part de la scène par défaut, rejoint les
-// rooms par code, et ne reçoit JAMAIS les préférences ni les identifiants
-// TURN du propriétaire. En mode auto-hébergé, l'éditeur utilise
+// reverse-proxy est un invité : son projet solo vit dans son navigateur,
+// il rejoint les rooms par code, et ne reçoit JAMAIS les préférences ni
+// les identifiants TURN du propriétaire. En mode auto-hébergé, l'éditeur utilise
 // automatiquement le relais de la même origine (ws(s)://hôte/relay) si
 // aucune URL de relais n'est configurée dans les préférences.
 //
@@ -146,7 +148,17 @@ const startedAt = Date.now();
 
 const PEER_TTL_MS = 20_000;
 const SIGNAL_TTL_MS = 5 * 60_000;
-const MAX_BODY_BYTES = 1024 * 1024;
+// Corps POST /actions : 32 Mio. L'ancien plafond de 1 Mio détruisait la
+// connexion sur les gros projets importés (220 GameObjects + scripts =
+// JSON > 1 Mio) et le reverse-proxy alwaysdata répondait 502 (bug
+// 2026-12-28). Les payloads projet sont en plus compressés côté client
+// (gz1:, ADR-0036) ; ce plafond couvre le clair sans CompressionStream.
+// Au-delà : 413 JSON français propre, jamais de socket détruite.
+const MAX_BODY_BYTES = 32 * 1024 * 1024;
+// Plafond sceneJson/prefabsJson (caractères), miroir de
+// server/src/actions.ts. Jamais de troncature silencieuse : au-delà,
+// erreur française explicite (l'ancien slice à 600 000 corrompait le JSON).
+const MAX_PROJECT_JSON_CHARS = 16_000_000;
 // Agent IA : clé Gemini lue côté serveur uniquement (environnement ou
 // .env chargé ci-dessus). Jamais exposée au client, jamais loggée.
 const GEMINI_API_KEY = process.env.GEMINI_API_KEY || '';
@@ -220,7 +232,7 @@ async function initDb() {
     const applied = await runPostgresMigrations(pool);
     dbStatus = 'ok';
     dbError = '';
-    console.log(`[standalone] PostgreSQL connecté, migrations à jour (${applied} appliquée(s) au démarrage ; rooms, peers, signals, workspace_state).`);
+    console.log(`[standalone] PostgreSQL connecté, migrations à jour (${applied} appliquée(s) au démarrage ; rooms, peers, signals, préférences relais).`);
   } catch (err) {
     dbStatus = 'erreur';
     dbError = sanitizeDbError(err);
@@ -247,6 +259,13 @@ function genCode() {
   return `MAP-${pick(4)}-${pick(4)}`;
 }
 const str = (v, max) => (typeof v === 'string' ? v.slice(0, max) : '');
+function strProject(v, field) {
+  if (typeof v !== 'string') return '';
+  if (v.length > MAX_PROJECT_JSON_CHARS) {
+    throw new BadArgs(`${field} trop volumineux : ${v.length} caractères (plafond ${MAX_PROJECT_JSON_CHARS}). Le projet reste ouvert dans l'éditeur ; exporte le zip/JSON pour le conserver.`);
+  }
+  return v;
+}
 async function listPeers(db, roomHash) {
   await db.query('DELETE FROM peers WHERE last_seen < $1', [Date.now() - PEER_TTL_MS]);
   const { rows } = await db.query(
@@ -298,9 +317,8 @@ async function requirePeer(db, args, roomHash) {
   const { rows } = await db.query('SELECT id FROM peers WHERE id = $1 AND room_hash = $2', [peerId, roomHash]);
   return rows.length > 0;
 }
-const guestWorkspace = () => ({
-  isOwner: false, standalone: true, sceneJson: '', prefabsJson: '[]',
-  blueprintId: '', color: '#ff7a1a',
+const guestServerConfig = () => ({
+  isOwner: false, standalone: true, color: '#ff7a1a',
   relayUrl: '', turnUrl: '', turnUser: '', turnCred: '',
 });
 
@@ -310,9 +328,9 @@ const actions = {
   async createRoom(args) {
     const db = await ensureDb();
     const { pseudo, peerId, color } = joinFields(args);
-    const sceneJson = str(args.sceneJson, 600_000);
+    const sceneJson = strProject(args.sceneJson, 'sceneJson');
     const blueprintId = str(args.blueprintId, 128);
-    const prefabsJson = typeof args.prefabsJson === 'string' ? str(args.prefabsJson, 600_000) : '[]';
+    const prefabsJson = typeof args.prefabsJson === 'string' ? strProject(args.prefabsJson, 'prefabsJson') : '[]';
     const now = Date.now();
     for (let attempt = 0; attempt < 5; attempt++) {
       const code = genCode();
@@ -395,9 +413,9 @@ const actions = {
          prefabs_json = COALESCE($3, prefabs_json),
          scene_version = $4, updated_by = $5, updated_at = $6
        WHERE code_hash = $7`,
-      [str(args.sceneJson, 600_000),
+      [strProject(args.sceneJson, 'sceneJson'),
        typeof args.blueprintId === 'string' ? str(args.blueprintId, 128) : null,
-       typeof args.prefabsJson === 'string' ? str(args.prefabsJson, 600_000) : null,
+       typeof args.prefabsJson === 'string' ? strProject(args.prefabsJson, 'prefabsJson') : null,
        version, str(args.peerId, 64), Date.now(), roomHash]);
     return { ok: true, sceneVersion: version };
   },
@@ -412,20 +430,18 @@ const actions = {
       prefabsJson: room.prefabs_json ?? '[]', sceneVersion: room.scene_version,
     };
   },
-  async loadWorkspace(_args, req) {
-    // Sans base : session invité dégradée, l'éditeur s'ouvre quand même.
+  async loadServerConfig(_args, req) {
+    // Sans base : session invité dégradée, l'éditeur s'ouvre quand même
+    // (le projet solo est local au navigateur, ADR-0037).
     let db;
-    try { db = await ensureDb(); } catch { return guestWorkspace(); }
+    try { db = await ensureDb(); } catch { return guestServerConfig(); }
     const owner = isLocalOwner(req);
-    if (!owner) return guestWorkspace();
+    if (!owner) return guestServerConfig();
     const { rows } = await db.query("SELECT * FROM workspace_state WHERE id = 'main'");
     const ws = rows[0];
     return {
       isOwner: true,
       standalone: true,
-      sceneJson: ws?.scene_json ?? '',
-      prefabsJson: ws?.prefabs_json ?? '[]',
-      blueprintId: ws?.blueprint_id ?? '',
       color: ws?.color ?? '#ff7a1a',
       relayUrl: ws?.relay_url ?? '',
       turnUrl: ws?.turn_url ?? '',
@@ -433,24 +449,49 @@ const actions = {
       turnCred: ws?.turn_cred ?? '',
     };
   },
-  async saveProject(args, req) {
+  async loadLegacySoloProject(_args, req) {
+    // Migration douce, une fois : ancien solo serveur du propriétaire,
+    // récupéré par un navigateur sans projet local, puis purgé par
+    // clearLegacySoloProject après écriture locale réussie.
     if (!isLocalOwner(req)) {
-      return { ok: false, error: 'Sauvegarde du projet réservée à l\'accès local (loopback, sans reverse-proxy) du serveur auto-hébergé.' };
+      return {
+        ok: false, isOwner: false, hasProject: false, sceneJson: '',
+        prefabsJson: '[]', blueprintId: '',
+        error: "Ancien projet solo réservé à l'accès local (loopback, sans reverse-proxy) du serveur auto-hébergé.",
+      };
+    }
+    let db;
+    try { db = await ensureDb(); } catch (err) {
+      return {
+        ok: false, isOwner: true, hasProject: false, sceneJson: '',
+        prefabsJson: '[]', blueprintId: '', error: err.message,
+      };
+    }
+    const { rows } = await db.query("SELECT * FROM workspace_state WHERE id = 'main'");
+    const ws = rows[0];
+    const sceneJson = ws?.scene_json ?? '';
+    return {
+      ok: true,
+      isOwner: true,
+      hasProject: sceneJson.length > 0,
+      sceneJson,
+      prefabsJson: ws?.prefabs_json ?? '[]',
+      blueprintId: ws?.blueprint_id ?? '',
+      error: null,
+    };
+  },
+  async clearLegacySoloProject(_args, req) {
+    if (!isLocalOwner(req)) {
+      return { ok: false, error: "Purge de l'ancien projet solo réservée à l'accès local (loopback, sans reverse-proxy) du serveur auto-hébergé." };
     }
     let db;
     try { db = await ensureDb(); } catch (err) { return { ok: false, error: err.message }; }
     await db.query(
       `INSERT INTO workspace_state (id, scene_json, prefabs_json, blueprint_id, updated_at)
-       VALUES ('main', COALESCE($1, ''), COALESCE($2, '[]'), COALESCE($3, ''), $4)
-       ON CONFLICT (id) DO UPDATE SET
-         scene_json = COALESCE($1, workspace_state.scene_json),
-         prefabs_json = COALESCE($2, workspace_state.prefabs_json),
-         blueprint_id = COALESCE($3, workspace_state.blueprint_id),
-         updated_at = EXCLUDED.updated_at`,
-      [args.sceneJson !== undefined ? str(args.sceneJson, 600_000) : null,
-       args.prefabsJson !== undefined ? str(args.prefabsJson, 600_000) : null,
-       args.blueprintId !== undefined ? str(args.blueprintId, 128) : null,
-       Date.now()]);
+       VALUES ('main', '', '[]', '', $1)
+       ON CONFLICT (id) DO UPDATE SET scene_json = '', prefabs_json = '[]',
+         blueprint_id = '', updated_at = EXCLUDED.updated_at`,
+      [Date.now()]);
     return { ok: true, error: null };
   },
   async savePreferences(args, req) {
@@ -595,13 +636,26 @@ const server = http.createServer((req, res) => {
       return res.end(JSON.stringify({ error: 'POST attendu : {action, args}' }));
     }
     let size = 0;
+    let tooLarge = false;
     const chunks = [];
     req.on('data', (chunk) => {
       size += chunk.length;
-      if (size > MAX_BODY_BYTES) { req.destroy(); return; }
-      chunks.push(chunk);
+      if (size > MAX_BODY_BYTES) {
+        // On draine sans stocker (mémoire bornée) puis 413 JSON propre :
+        // détruire la socket faisait répondre 502 au reverse-proxy.
+        tooLarge = true;
+        chunks.length = 0;
+        return;
+      }
+      if (!tooLarge) chunks.push(chunk);
     });
     req.on('end', async () => {
+      if (tooLarge) {
+        res.writeHead(413, { 'content-type': 'application/json' });
+        return res.end(JSON.stringify({
+          error: `Corps de requête trop volumineux : ${size} octets (plafond ${MAX_BODY_BYTES} octets). Le projet reste ouvert dans l'éditeur ; exporte le zip/JSON pour le conserver.`,
+        }));
+      }
       let body;
       try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); }
       catch {

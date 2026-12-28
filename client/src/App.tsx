@@ -12,6 +12,8 @@ import {
   Undo2, Redo2, Upload, Users, Volume2, X,
 } from "lucide-react";
 import { Editor3D, VR_CONTROL_LINES, xrBlockedByPermissionsPolicy, type Presence, type ToolMode } from "./Editor3D";
+import { SceneCompass } from "./SceneCompass";
+import { SCENE_AXIS_VIEWS } from "./sceneCompassModel";
 import {
   ALL_KINDS, DEFAULT_GROUND_TEXTURE_ID, DEFAULT_GROUND_TEXTURE_LABEL,
   INTERACTION_METHODS, LAYERS, READY_TO_PLACE_GROUPS, SDK_PREFABS, TAGS,
@@ -44,6 +46,13 @@ import {
   vscodeContextKey, writeVsCodeSession, type VsCodeSession,
 } from "./vscodeSync";
 import { api } from "./api";
+import {
+  clearProjectBackup, loadProjectBackup, saveProjectBackup, type ProjectBackup,
+} from "./projectBackup";
+import {
+  SOLO_LOCAL_STORAGE_LABEL, loadLegacySoloMigrationMarker, loadLocalSoloProject,
+  saveLegacySoloMigrationMarker, saveLocalSoloProject, shouldLoadLegacySoloProject,
+} from "./localSoloProject";
 // Logo officiel (variante 2 : cube low-poly, casque VR, trois avatars
 // boule-à-2-yeux en orbite, fond transparent), affiché dans la barre
 // de titre custom (frame PWA) — pas dans la barre de menus, où les
@@ -69,7 +78,7 @@ import { LayoutSeparator } from "./LayoutSeparator";
 import { AiPanel } from "./AiPanel";
 import {
   importProjectZip, ProjectZipError,
-  type ImportedProject, type ProjectZipProgress,
+  type ImportedProject,
 } from "./projectZip";
 import { readAiEnabled, writeAiEnabled } from "./aiAgent";
 import {
@@ -102,10 +111,12 @@ type Prefab = ProjectPrefab;
 
 // 1 projet par room, et le solo à part : un projet complet = scène
 // (objets + scripts) + Blueprint ID + prefabs du projet. Le projet solo
-// vit dans le workspace propriétaire ; chaque room stocke le sien dans sa
-// ligne serveur. Les deux ne se lisent ni ne s'écrivent jamais l'un
-// l'autre : entrer dans une room met le solo de côté (snapshot mémoire,
-// déjà persisté si propriétaire), quitter le restaure tel quel.
+// vit 100 % en local (IndexedDB du navigateur, ADR-0037) ; chaque room
+// stocke le sien dans sa ligne serveur. Les deux ne se lisent ni ne
+// s'écrivent jamais l'un l'autre : créer une room en copiant le solo est
+// le seul envoi du projet local vers le serveur ; rejoindre une room met
+// l'enregistrement local de côté intact et affiche la map de la room,
+// quitter restaure le local tel quel.
 interface ProjectSnapshot { scene: SceneData; blueprintId: string; prefabs: Prefab[] }
 
 function parsePrefabsJson(json: string): Prefab[] {
@@ -131,15 +142,20 @@ const projectFingerprint = (project: ProjectSnapshot): string => JSON.stringify(
 });
 
 const PLAYER_COLORS = ["#ff7a1a", "#2dd4ee", "#4ade80", "#f472b6", "#facc15", "#a78bfa", "#fb7185", "#38bdf8"];
-// Persistance des projets : base intégrée de l'espace via les actions
-// serveur. loadWorkspace/saveProject = projet SOLO du propriétaire
-// uniquement ; createRoom/joinRoom/saveScene/getScene = projet de LA room
-// concernée. Aucun projet dans le stockage navigateur : c'était lui qui
-// bloquait la publication du lien public de l'espace. Seule exception,
-// strictement locale : les tailles des zones et le docking des onglets
-// (layout.ts) vivent dans le localStorage de chaque navigateur — jamais
-// dans un projet, jamais dans les ops P2P ni le snapshot d'une room,
-// donc jamais synchronisés entre créateurs.
+// Persistance des projets (ADR-0037) : le SOLO est 100 % local
+// (IndexedDB de ce navigateur, localSoloProject.ts), pour le propriétaire
+// comme pour un invité — aucune action serveur ne le sauvegarde, et il
+// n'est envoyé au serveur qu'au moment où l'utilisateur décide de créer
+// une room en le copiant comme projet de room. createRoom/joinRoom/
+// saveScene/getScene = projet de LA room concernée, côté serveur.
+// Rejoindre une room ne touche pas l'enregistrement local : il est mis de
+// côté intact, la map de la room s'affiche/s'édite, puis le local est
+// restauré tel quel à la sortie. Migration douce : un ancien solo serveur
+// est récupéré une fois (propriétaire, navigateur sans projet local),
+// écrit en local, puis purgé côté serveur. Autres états strictement
+// locaux : tailles/docking/panneaux (layout.ts, localStorage), pseudo
+// (pseudoStorage.ts) et copie de secours IndexedDB (ADR-0036) en cas
+// d'échec de sauvegarde — jamais synchronisés avec une room.
 
 function NumField({ label, value, onCommit, step = 0.1, ariaLabel }: { label: string; value: number; onCommit: (v: number) => void; step?: number; ariaLabel?: string }) {
   const [text, setText] = useState<string | null>(null);
@@ -281,8 +297,9 @@ function PhoneJoystick({ onMove }: { onMove: (x: number, z: number) => void }) {
 
 export function App() {
   const [scene, setSceneState] = useState<SceneData>(() => defaultScene());
-  // null = pas encore chargé ; true = propriétaire (persistance serveur) ;
-  // false = invité du lien public (session seulement, voir saveProject).
+  // null = pas encore chargé ; true = propriétaire (préférences relais +
+  // migration de l'ancien solo) ; false = invité. Dans les deux cas, le
+  // projet solo est sauvegardé localement dans ce navigateur.
   const [isOwner, setIsOwner] = useState<boolean | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [tool, setTool] = useState<ToolMode>("translate");
@@ -482,6 +499,16 @@ export function App() {
   const [vrBlocked] = useState(() => xrBlockedByPermissionsPolicy());
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [notice, setNotice] = useState("");
+  // Échec de sauvegarde serveur (gros import, réseau, 502…) : le projet
+  // reste ouvert dans l'éditeur + copie locale IndexedDB, bandeau avec
+  // Réessayer / Restaurer / Ignorer — jamais de projet perdu (ADR-0036).
+  const [saveFailure, setSaveFailure] = useState<{
+    projectName: string; context: "solo" | "room"; roomCode: string | null;
+    error: string; backupAt: number | null; retrying: boolean;
+  } | null>(null);
+  const saveFailureLogRef = useRef("");
+  const saveFailureRef = useRef<typeof saveFailure>(null);
+  useEffect(() => { saveFailureRef.current = saveFailure; }, [saveFailure]);
   // File > New Project… : formulaire (nom + modèle) puis confirmation
   // explicite avant de remplacer le projet courant.
   const [newProjectOpen, setNewProjectOpen] = useState(false);
@@ -503,55 +530,95 @@ export function App() {
   } | null>(null);
   const [importingProject, setImportingProject] = useState(false);
   const [importProjectError, setImportProjectError] = useState("");
-  // Progression d'import (zip projet, scène .unity/.json) : visible dès
-  // que l'import dure (gros fichiers), sans flash pour les petits.
-  const [importProgress, setImportProgress] = useState<{
-    fileName: string;
-    fileSize: number;
+  // Loader de chargement de map (gros zip/scène, construction de la
+  // scène, sauvegarde locale, envoi/récupération room) : overlay plein
+  // écran dès que l'opération dépasse un court seuil (250 ms, pas de
+  // flash pour les petites maps). Progression RÉELLE uniquement :
+  // pourcentage quand les octets/fichiers traités sont connus (lecture
+  // zip, extraction), barre indéterminée + libellé de phase sinon —
+  // jamais de faux pourcentage inventé.
+  type MapLoadPhase =
+    | "lecture" | "extraction" | "analyse" | "construction"
+    | "sauvegarde-locale" | "envoi-room" | "reception-room" | "restauration-locale";
+  const [mapLoad, setMapLoad] = useState<{
+    title: string;
+    phase: MapLoadPhase;
     message: string;
     file?: string;
+    fileSize: number;
     doneBytes: number;
     totalBytes: number;
     doneFiles: number;
     totalFiles: number;
+    note?: string;
     visible: boolean;
   } | null>(null);
-  const importProgressToken = useRef(0);
-  const importProgressLastAt = useRef(0);
-  const beginImportProgress = useCallback((fileName: string, fileSize: number): number => {
-    const token = ++importProgressToken.current;
-    importProgressLastAt.current = 0;
-    setImportProgress({
-      fileName, fileSize, message: "Ouverture du fichier…",
-      doneBytes: 0, totalBytes: 0, doneFiles: 0, totalFiles: 0, visible: false,
-    });
+  const mapLoadToken = useRef(0);
+  const mapLoadLastAt = useRef(0);
+  const beginMapLoad = useCallback((
+    title: string,
+    options?: { fileSize?: number; phase?: MapLoadPhase; message?: string; note?: string },
+  ): number => {
+    const token = ++mapLoadToken.current;
+    mapLoadLastAt.current = 0;
+    setMapLoad((current) => ({
+      title,
+      phase: options?.phase ?? "lecture",
+      message: options?.message ?? "Préparation…",
+      fileSize: options?.fileSize ?? 0,
+      doneBytes: 0, totalBytes: 0, doneFiles: 0, totalFiles: 0,
+      note: options?.note,
+      // Enchaînement de phases (import -> construction -> sauvegarde) :
+      // si l'overlay est déjà visible, il le reste sans nouveau seuil.
+      visible: current?.visible ?? false,
+    }));
     window.setTimeout(() => {
-      if (importProgressToken.current === token) {
-        setImportProgress((current) => (current ? { ...current, visible: true } : current));
+      if (mapLoadToken.current === token) {
+        setMapLoad((current) => (current ? { ...current, visible: true } : current));
       }
     }, 250);
     return token;
   }, []);
-  const updateImportProgress = useCallback((token: number, progress: ProjectZipProgress) => {
-    if (importProgressToken.current !== token) return;
+  const updateMapLoad = useCallback((token: number, progress: {
+    phase?: MapLoadPhase;
+    message: string;
+    file?: string;
+    doneBytes?: number;
+    totalBytes?: number;
+    doneFiles?: number;
+    totalFiles?: number;
+    note?: string;
+  }) => {
+    if (mapLoadToken.current !== token) return;
     const now = Date.now();
-    const finished = progress.totalBytes > 0 && progress.doneBytes >= progress.totalBytes;
-    if (!finished && now - importProgressLastAt.current < 80) return;
-    importProgressLastAt.current = now;
-    setImportProgress((current) => (current ? {
+    const finished = (progress.totalBytes ?? 0) > 0
+      && (progress.doneBytes ?? 0) >= (progress.totalBytes ?? 0);
+    // Les phases (construction, sauvegarde…) passent toujours ; le flux
+    // d'octets d'extraction est throttlé pour ne pas re-rendre en continu.
+    if (!finished && progress.phase === undefined && now - mapLoadLastAt.current < 80) return;
+    mapLoadLastAt.current = now;
+    setMapLoad((current) => (current ? {
       ...current,
+      phase: progress.phase ?? current.phase,
       message: progress.message,
       file: progress.file,
-      doneBytes: progress.doneBytes,
-      totalBytes: progress.totalBytes,
-      doneFiles: progress.doneFiles,
-      totalFiles: progress.totalFiles,
+      doneBytes: progress.doneBytes ?? 0,
+      totalBytes: progress.totalBytes ?? 0,
+      doneFiles: progress.doneFiles ?? 0,
+      totalFiles: progress.totalFiles ?? 0,
+      note: progress.note ?? current.note,
     } : current));
   }, []);
-  const endImportProgress = useCallback((token: number) => {
-    if (importProgressToken.current !== token) return;
-    importProgressToken.current++;
-    setImportProgress(null);
+  const endMapLoad = useCallback((token: number) => {
+    if (mapLoadToken.current !== token) return;
+    mapLoadToken.current++;
+    setMapLoad(null);
+  }, []);
+  // Laisse le navigateur peindre l'overlay avant une phase synchrone
+  // lourde (construction de la scène / synchronisation 3D).
+  const yieldForLoader = useCallback(async () => {
+    await new Promise<void>((resolve) => { window.setTimeout(resolve, 0); });
+    await new Promise<void>((resolve) => { window.requestAnimationFrame(() => resolve()); });
   }, []);
 
   // Pseudo STRICTEMENT local : pré-rempli depuis le localStorage de ce
@@ -646,10 +713,15 @@ export function App() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const projectZipInputRef = useRef<HTMLInputElement>(null);
   const logId = useRef(0);
-  // Persistance serveur : rien n'est sauvegardé avant la fin du chargement
-  // initial (sinon la scène par défaut écraserait le projet sauvegardé), et
-  // seul le propriétaire persiste (un invité reste en session).
+  // Persistance solo locale : rien n'est sauvegardé avant la fin du
+  // chargement initial (sinon la scène par défaut écraserait le projet
+  // local ou l'ancien solo à migrer). L'empreinte du dernier solo écrit
+  // en IndexedDB évite de réécrire un projet inchangé.
   const hydratedRef = useRef(false);
+  const lastPersistedSoloFingerprintRef = useRef("");
+  const legacyServerClearedRef = useRef(true);
+  const localSoloSourceRef = useRef<"local" | "legacy-server">("local");
+  const loadedPreferencesFingerprintRef = useRef("");
   const isOwnerRef = useRef<boolean | null>(null);
   const initialSceneRef = useRef(scene);
   const prefabsRef = useRef(prefabs);
@@ -696,7 +768,7 @@ export function App() {
     setEntered(true);
     if (!roomCode) log(phoneRef.current
       ? `Mode téléphone spectateur : projet solo « ${sceneRef.current.name} » en lecture seule (vue 3D, Play tactile). Rejoins une room avec son code pour voir l'édition des autres en direct ; l'édition se fait sur tablette ou PC.`
-      : `Mode solo : projet « ${sceneRef.current.name} ». Tu pourras créer/rejoindre une room depuis l'onglet Room & Vocal ou Window > Popup de démarrage — chaque room a son propre projet, ton solo sera restauré tel quel à la sortie.`);
+      : `Mode solo local : projet « ${sceneRef.current.name} », enregistré uniquement dans ce navigateur (${SOLO_LOCAL_STORAGE_LABEL}), sans envoi au serveur. Tu pourras créer/rejoindre une room depuis l'onglet Room & Vocal ou Window > Popup de démarrage — créer une room en copiant ce projet est le seul envoi vers le serveur ; rejoindre une room affichera sa map et restaurera ton enregistrement local tel quel à la sortie.`);
   }, [log, roomCode]);
   const reopenWelcome = useCallback(() => { setEntered(false); }, []);
 
@@ -1083,6 +1155,98 @@ export function App() {
     setContextMenu(null);
   }, []);
 
+  // Sauvegarde réussie (solo local ou room serveur) : bandeau retiré et
+  // copie de secours effacée
+  // UNIQUEMENT si elle concerne le même contexte, la même room et le même
+  // projet que l'échec en attente. Une sauvegarde réussie ailleurs (solo
+  // pendant qu'une copie de room attend, ou l'inverse) ne doit jamais
+  // effacer la copie du projet en échec.
+  const noteSaveSuccess = useCallback((
+    context: "solo" | "room",
+    roomCode: string | null,
+    projectName: string,
+  ) => {
+    const failure = saveFailureRef.current;
+    if (!failure) return;
+    if (failure.context !== context || failure.roomCode !== roomCode
+      || failure.projectName !== projectName) return;
+    saveFailureLogRef.current = "";
+    saveFailureRef.current = null;
+    setSaveFailure(null);
+    void clearProjectBackup();
+  }, []);
+
+  // Sauvegarde échouée (solo : écriture locale IndexedDB ; room : envoi
+  // serveur) : le projet reste appliqué dans l'éditeur, copie de secours
+  // IndexedDB + bandeau Réessayer. Message français + erreur brute en
+  // Console (une fois par erreur distincte, l'autosave ne spamme pas).
+  // Ne lève jamais : un import ne doit pas « échouer » alors que le
+  // projet est ouvert.
+  const noteSaveFailure = useCallback((
+    project: ProjectSnapshot,
+    context: "solo" | "room",
+    roomCode: string | null,
+    rawError: string,
+  ) => {
+    const backup: ProjectBackup = {
+      sceneJson: JSON.stringify(project.scene),
+      prefabsJson: JSON.stringify(project.prefabs),
+      blueprintId: project.blueprintId,
+      projectName: project.scene.name,
+      context,
+      roomCode,
+      savedAt: Date.now(),
+      error: rawError,
+    };
+    void saveProjectBackup(backup).catch(() => undefined);
+    setSaveFailure((prev) => ({
+      projectName: project.scene.name, context, roomCode,
+      error: rawError, backupAt: backup.savedAt,
+      retrying: prev?.retrying ?? false,
+    }));
+    if (saveFailureLogRef.current !== rawError) {
+      saveFailureLogRef.current = rawError;
+      log(
+        context === "room"
+          ? `Sauvegarde serveur impossible pour « ${project.scene.name} » (room ${roomCode}) : `
+            + `le projet reste ouvert dans l'éditeur et une copie de secours locale a été gardée dans ce navigateur. `
+            + `Réessaie avec le bouton du bandeau, ou exporte le zip/JSON. Détail brut : ${rawError}`
+          : `Sauvegarde locale impossible pour « ${project.scene.name} » (projet solo, ${SOLO_LOCAL_STORAGE_LABEL}) : `
+            + `le projet reste ouvert dans l'éditeur, mais il n'a pas pu être enregistré dans ce navigateur et rien n'a été envoyé au serveur. `
+            + `Réessaie avec le bouton du bandeau, libère de l'espace navigateur, ou exporte le zip/JSON. Détail brut : ${rawError}`,
+        "error",
+      );
+    }
+    setNotice(context === "room"
+      ? `Projet « ${project.scene.name} » ouvert, mais sauvegarde serveur de la room impossible : copie locale gardée, réessaie depuis le bandeau.`
+      : `Projet « ${project.scene.name} » ouvert, mais sauvegarde locale impossible : rien n'a été envoyé au serveur, réessaie depuis le bandeau ou exporte le zip/JSON.`);
+  }, [log]);
+
+  // Écrit le projet solo dans l'IndexedDB de ce navigateur — et nulle
+  // part ailleurs. Aucun envoi serveur en solo : le projet local ne part
+  // vers le serveur qu'à la création d'une room qui le copie.
+  const persistSoloProject = useCallback(async (
+    project: ProjectSnapshot,
+    options?: { source?: "local" | "legacy-server"; legacyServerCleared?: boolean },
+  ) => {
+    const record = await saveLocalSoloProject({
+      sceneJson: JSON.stringify(project.scene),
+      prefabsJson: JSON.stringify(project.prefabs),
+      blueprintId: project.blueprintId,
+      // Tant que la purge de l'ancienne copie serveur n'est pas confirmée,
+      // les autosaves gardent la provenance legacy : sinon le retry de
+      // purge au démarrage serait perdu après la première édition.
+      source: options?.source
+        ?? (!legacyServerClearedRef.current ? localSoloSourceRef.current : "local"),
+      legacyServerCleared: options?.legacyServerCleared ?? legacyServerClearedRef.current,
+    });
+    legacyServerClearedRef.current = record.legacyServerCleared;
+    localSoloSourceRef.current = record.source;
+    lastPersistedSoloFingerprintRef.current = projectFingerprint(project);
+    noteSaveSuccess("solo", null, project.scene.name);
+    return record;
+  }, [noteSaveSuccess]);
+
   // Projet reçu des autres joueurs de la room (DataChannel ou
   // resynchronisation serveur) : appliqué au contexte room uniquement,
   // sans polluer l'historique local ni le projet solo mis de côté.
@@ -1116,53 +1280,230 @@ export function App() {
     activateTab("scene");
   }, [activateTab]);
 
-  // ---- Chargement du projet SOLO + préférences (base intégrée) ----
+  // ---- Chargement initial : solo LOCAL + configuration serveur ----
+  // Ordre : 1) projet solo dans l'IndexedDB de ce navigateur ; 2) config
+  // serveur (propriétaire/invité, relais/TURN — jamais le projet) ;
+  // 3) si aucun projet local et migration pas encore vérifiée ici,
+  // récupération unique de l'ancien solo serveur (propriétaire), écriture
+  // locale, puis purge de la copie serveur. Loader overlay si ça dure.
   useEffect(() => {
     let cancelled = false;
+    const token = beginMapLoad("Chargement de ta map", {
+      phase: "lecture",
+      message: `Lecture du projet solo local (${SOLO_LOCAL_STORAGE_LABEL})…`,
+      note: "En solo, ton projet reste dans ce navigateur : aucun envoi au serveur.",
+    });
     void (async () => {
-      for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        let localProject: ProjectSnapshot | null = null;
         try {
-          const ws = await api.loadWorkspace({});
-          if (cancelled) return;
-          if (ws.sceneJson && sceneRef.current === initialSceneRef.current) {
-            try {
-              const loaded = parseSceneJson(ws.sceneJson);
-              sceneRef.current = loaded;
-              setSceneState(loaded);
-              log(`Projet solo chargé depuis l'espace : ${loaded.name} (${loaded.objects.length} GameObjects). Chaque room aura son propre projet, distinct de celui-ci.`);
-            } catch { log("Projet sauvegardé illisible : scène par défaut conservée.", "warning"); }
+          const record = await loadLocalSoloProject();
+          if (record) {
+            localProject = {
+              scene: parseSceneJson(record.sceneJson),
+              blueprintId: record.blueprintId,
+              prefabs: parsePrefabsJson(record.prefabsJson),
+            };
+            localSoloSourceRef.current = record.source;
+            legacyServerClearedRef.current = record.legacyServerCleared;
           }
-          const loadedPrefabs = parsePrefabsJson(ws.prefabsJson);
-          if (loadedPrefabs.length) setPrefabs((prev) => (prev.length ? prev : loadedPrefabs));
-          setBlueprintId((prev) => prev || ws.blueprintId);
-          setPlayerColor((prev) => (prev === PLAYER_COLORS[0] && ws.color ? ws.color : prev));
-          setRelayUrl((prev) => prev || ws.relayUrl);
-          setTurnUrl((prev) => prev || ws.turnUrl);
-          setTurnUser((prev) => prev || ws.turnUser);
-          setTurnCred((prev) => prev || ws.turnCred);
-          setIsOwner(ws.isOwner);
-          isOwnerRef.current = ws.isOwner;
-          setStandalone(ws.standalone);
-          if (ws.standalone) {
-            log("Mode auto-hébergé : front + back servis par le même serveur Node, sur un seul port. Relais WebSocket automatique sur /relay (même origine), sauf URL configurée dans Edit > Preferences.");
-          }
-          hydratedRef.current = true;
-          if (!ws.isOwner) {
-            log("Session invité : ton projet solo part de la scène par défaut et reste dans cette session (exporte le zip/JSON pour le garder). Rejoindre une room charge le projet de cette room — distinct de ton solo, restauré quand tu la quittes.", "warning");
-          }
-          return;
         } catch (err) {
-          if (attempt === 1 && !cancelled) {
-            hydratedRef.current = true;
-            setIsOwner(false);
-            log(`Chargement du projet impossible : ${err instanceof Error ? err.message : String(err)}`, "error");
-          } else {
-            await new Promise((r) => window.setTimeout(r, 1500));
+          if (!cancelled) {
+            const raw = err instanceof Error ? err.message : String(err);
+            // Enregistrement présent mais illisible : copie brute en
+            // quarantaine (store de secours) AVANT que la scène par
+            // défaut ou une migration puisse le remplacer. Jamais
+            // d'écrasement silencieux.
+            try {
+              const rawRecord = await loadLocalSoloProject();
+              if (rawRecord) {
+                await saveProjectBackup({
+                  sceneJson: rawRecord.sceneJson,
+                  prefabsJson: rawRecord.prefabsJson,
+                  blueprintId: rawRecord.blueprintId,
+                  projectName: "Enregistrement solo local illisible (quarantaine)",
+                  context: "solo", roomCode: null,
+                  savedAt: Date.now(), error: raw,
+                });
+              }
+            } catch { /* l'erreur d'origine est loguée ci-dessous */ }
+            log(`Lecture du projet solo local impossible (${SOLO_LOCAL_STORAGE_LABEL}) : ${raw} L'enregistrement brut a été mis en quarantaine dans la copie de secours de ce navigateur avant tout remplacement ; scène par défaut conservée. Exporte ton travail en zip/JSON si le problème persiste.`, "error");
           }
         }
+        if (cancelled) return;
+
+        updateMapLoad(token, {
+          phase: "lecture",
+          message: "Lecture de la configuration serveur (relais, propriétaire/invité)…",
+        });
+        let config: Awaited<ReturnType<typeof api.loadServerConfig>> | null = null;
+        let configError = "";
+        for (let attempt = 0; attempt < 2 && !config; attempt++) {
+          try {
+            config = await api.loadServerConfig({});
+          } catch (err) {
+            configError = err instanceof Error ? err.message : String(err);
+            if (attempt === 0) await new Promise((r) => window.setTimeout(r, 1500));
+          }
+        }
+        if (cancelled) return;
+        const isOwner = config?.isOwner ?? false;
+        setIsOwner(isOwner);
+        isOwnerRef.current = isOwner;
+        setStandalone(config?.standalone ?? false);
+        standaloneRef.current = config?.standalone ?? false;
+        if (config) {
+          setPlayerColor((prev) => (prev === PLAYER_COLORS[0] && config.color ? config.color : prev));
+          setRelayUrl((prev) => prev || config.relayUrl);
+          setTurnUrl((prev) => prev || config.turnUrl);
+          setTurnUser((prev) => prev || config.turnUser);
+          setTurnCred((prev) => prev || config.turnCred);
+          loadedPreferencesFingerprintRef.current = JSON.stringify({
+            color: config.color, relayUrl: config.relayUrl,
+            turnUrl: config.turnUrl, turnUser: config.turnUser, turnCred: config.turnCred,
+          });
+          if (config.standalone) {
+            log("Mode auto-hébergé : front + back servis par le même serveur Node, sur un seul port. Relais WebSocket automatique sur /relay (même origine), sauf URL configurée dans Edit > Preferences.");
+          }
+        } else {
+          log(`Configuration serveur injoignable : ${configError} Ton projet solo local reste utilisable ; les rooms et le relais réessaieront à la connexion.`, "warning");
+        }
+
+        const userAlreadyEdited = sceneRef.current !== initialSceneRef.current;
+        let appliedProject: ProjectSnapshot | null = null;
+        let appliedMessage = "";
+
+        if (localProject) {
+          appliedProject = localProject;
+          appliedMessage = `Projet solo chargé depuis ce navigateur (${SOLO_LOCAL_STORAGE_LABEL}) : « ${localProject.scene.name} » (${localProject.scene.objects.length} GameObjects). `
+            + `Il n'est pas envoyé au serveur en solo : l'envoi n'aura lieu que si tu crées une room en copiant ce projet. `
+            + `Rejoindre une room le mettra de côté intact et affichera la map de la room.`;
+          // Migration déjà faite mais purge serveur pas confirmée : on
+          // réessaie la purge (aucun projet ne transite, juste l'effacement).
+          if (!legacyServerClearedRef.current && isOwner) {
+            try {
+              const cleared = await api.clearLegacySoloProject({});
+              if (cleared.ok) {
+                legacyServerClearedRef.current = true;
+                await persistSoloProject(localProject, {
+                  source: "legacy-server", legacyServerCleared: true,
+                });
+                appliedMessage += " Ancienne copie serveur purgée après migration locale.";
+              } else {
+                log(`Ancienne copie serveur du solo pas encore purgée : ${cleared.error ?? "refus sans détail"} Ton enregistrement local fait foi et ne sera plus renvoyé au serveur.`, "warning");
+              }
+            } catch (err) {
+              log(`Ancienne copie serveur du solo pas encore purgée : ${err instanceof Error ? err.message : String(err)} Ton enregistrement local fait foi et ne sera plus renvoyé au serveur.`, "warning");
+            }
+          }
+        } else {
+          let migrationChecked = false;
+          try {
+            migrationChecked = (await loadLegacySoloMigrationMarker()) !== null;
+          } catch { /* IndexedDB déjà signalé ci-dessus si illisible */ }
+          if (shouldLoadLegacySoloProject({
+            hasLocalProject: false, migrationChecked, isOwner,
+          })) {
+            updateMapLoad(token, {
+              phase: "reception-room",
+              message: "Récupération unique de ton ancien projet solo serveur pour le basculer en local…",
+            });
+            try {
+              const legacy = await api.loadLegacySoloProject({});
+              if (cancelled) return;
+              if (legacy.ok && legacy.hasProject) {
+                const migrated: ProjectSnapshot = {
+                  scene: parseSceneJson(legacy.sceneJson),
+                  blueprintId: legacy.blueprintId,
+                  prefabs: parsePrefabsJson(legacy.prefabsJson),
+                };
+                updateMapLoad(token, {
+                  phase: "sauvegarde-locale",
+                  message: `Enregistrement local de « ${migrated.scene.name} » (${SOLO_LOCAL_STORAGE_LABEL})…`,
+                });
+                await persistSoloProject(migrated, {
+                  source: "legacy-server", legacyServerCleared: false,
+                });
+                await saveLegacySoloMigrationMarker("migrated").catch(() => undefined);
+                appliedProject = migrated;
+                appliedMessage = `Ancien projet solo récupéré une fois depuis le serveur puis basculé en local : « ${migrated.scene.name} » (${migrated.scene.objects.length} GameObjects), enregistré dans ${SOLO_LOCAL_STORAGE_LABEL}. `
+                  + `Désormais, en solo, aucun envoi au serveur : l'envoi n'aura lieu que si tu crées une room en copiant ce projet.`;
+                try {
+                  const cleared = await api.clearLegacySoloProject({});
+                  if (cleared.ok) {
+                    legacyServerClearedRef.current = true;
+                    await persistSoloProject(migrated, {
+                      source: "legacy-server", legacyServerCleared: true,
+                    });
+                    appliedMessage += " Copie serveur purgée.";
+                  } else {
+                    log(`Projet migré en local, mais copie serveur pas encore purgée : ${cleared.error ?? "refus sans détail"} Elle ne sera plus utilisée ; la purge réessaiera à la prochaine ouverture.`, "warning");
+                  }
+                } catch (err) {
+                  log(`Projet migré en local, mais copie serveur pas encore purgée : ${err instanceof Error ? err.message : String(err)} Elle ne sera plus utilisée ; la purge réessaiera à la prochaine ouverture.`, "warning");
+                }
+              } else if (legacy.ok) {
+                await saveLegacySoloMigrationMarker("none").catch(() => undefined);
+                appliedMessage = `Aucun ancien projet solo serveur à migrer. Ton projet solo sera enregistré uniquement dans ce navigateur (${SOLO_LOCAL_STORAGE_LABEL}) : aucun envoi au serveur en solo.`;
+              } else {
+                log(`Récupération de l'ancien projet solo impossible : ${legacy.error ?? "refus sans détail"} Scène par défaut conservée, migration réessayée à la prochaine ouverture.`, "warning");
+              }
+            } catch (err) {
+              if (!cancelled) {
+                log(`Récupération de l'ancien projet solo impossible : ${err instanceof Error ? err.message : String(err)} Scène par défaut conservée, migration réessayée à la prochaine ouverture.`, "error");
+              }
+            }
+          } else {
+            appliedMessage = isOwner
+              ? `Projet solo local : aucun enregistrement dans ce navigateur pour l'instant, scène par défaut. Tes modifications seront sauvegardées uniquement ici (${SOLO_LOCAL_STORAGE_LABEL}), sans envoi au serveur.`
+              : `Projet solo local : enregistré uniquement dans ce navigateur (${SOLO_LOCAL_STORAGE_LABEL}), propriétaire ou invité. Rejoindre une room le mettra de côté intact et affichera la map de la room ; créer une room en le copiant est le seul envoi vers le serveur.`;
+          }
+        }
+        if (cancelled) return;
+
+        if (appliedProject && !userAlreadyEdited) {
+          updateMapLoad(token, {
+            phase: "construction",
+            message: `Construction de la scène « ${appliedProject.scene.name} » (${appliedProject.scene.objects.length} GameObjects)…`,
+          });
+          await yieldForLoader();
+          if (cancelled) return;
+          sceneRef.current = appliedProject.scene;
+          setSceneState(appliedProject.scene);
+          blueprintRef.current = appliedProject.blueprintId;
+          setBlueprintId(appliedProject.blueprintId);
+          prefabsRef.current = appliedProject.prefabs;
+          setPrefabs(appliedProject.prefabs);
+          lastPersistedSoloFingerprintRef.current = projectFingerprint(appliedProject);
+          await yieldForLoader();
+        } else if (appliedProject && userAlreadyEdited) {
+          log("Tu as commencé à éditer pendant le chargement : ton édition courante est conservée et sera enregistrée localement ; le projet chargé n'a pas écrasé ton travail.", "warning");
+          lastPersistedSoloFingerprintRef.current = "";
+        } else {
+          lastPersistedSoloFingerprintRef.current = projectFingerprint(currentProject());
+        }
+        if (appliedMessage && !cancelled) log(appliedMessage);
+        hydratedRef.current = true;
+
+        const backup = await loadProjectBackup();
+        if (backup && !cancelled) {
+          setSaveFailure({
+            projectName: backup.projectName, context: backup.context,
+            roomCode: backup.roomCode, error: backup.error,
+            backupAt: backup.savedAt, retrying: false,
+          });
+          log(
+            `Copie locale de secours retrouvée : « ${backup.projectName} » (${backup.context === "room" ? `room ${backup.roomCode}` : "projet solo local"}, `
+            + `${new Date(backup.savedAt).toLocaleString("fr-FR")}), gardée après un échec de sauvegarde. `
+            + `Restaure-la ou réessaie la sauvegarde depuis le bandeau. Détail brut de l'échec : ${backup.error}`,
+            "warning",
+          );
+        }
+      } finally {
+        endMapLoad(token);
       }
     })();
-    return () => { cancelled = true; };
+    return () => { cancelled = true; endMapLoad(token); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -1201,7 +1542,7 @@ export function App() {
       // Sans WebGL (navigateur headless, GPU bloqué…), l'éditeur doit rester
       // utilisable : Hierarchy, Inspector, scripts, rooms et outils WebMCP
       // fonctionnent, seule la vue 3D est absente.
-      log(`Vue 3D indisponible : WebGL n'a pas pu démarrer (${err instanceof Error ? err.message : String(err)}). L'édition via Hierarchy, Inspector, scripts et outils WebMCP reste fonctionnelle.`, "error");
+      log(`Vue 3D indisponible : WebGL n'a pas pu démarrer (${err instanceof Error ? (err.stack ?? err.message) : String(err)}). L'édition via Hierarchy, Inspector, scripts et outils WebMCP reste fonctionnelle.`, "error");
       return;
     }
     editorRef.current = editor;
@@ -1234,11 +1575,13 @@ export function App() {
     editor.syncAvatars([...presences.values()], networkRef.current.peerId);
   }, [presences]);
 
-  // Autosave STRICTEMENT par contexte (1 projet par room) :
-  // - en solo : projet solo -> workspace propriétaire (saveProject) ;
+  // Autosave STRICTEMENT par contexte (1 projet par room, ADR-0037) :
+  // - en solo : projet solo -> IndexedDB de ce navigateur uniquement,
+  //   aucun envoi serveur (propriétaire comme invité) ;
   // - en room : projet de la room -> ligne de cette room (saveScene) +
   //   diffusion P2P aux autres joueurs. Jamais l'inverse : éditer une
-  //   room n'écrase pas le solo, éditer le solo ne touche aucune room.
+  //   room n'écrase pas l'enregistrement local, éditer le solo ne touche
+  //   aucune room.
   // Les valeurs sont capturées à la planification et le contexte est
   // revérifié au déclenchement : un timer en attente ne peut pas écrire
   // le projet d'un contexte dans l'autre après une bascule.
@@ -1249,14 +1592,13 @@ export function App() {
     if (isPhone) return;
     const project: ProjectSnapshot = { scene, blueprintId, prefabs };
     if (!roomCode) {
-      if (!hydratedRef.current || isOwnerRef.current !== true) return;
+      if (!hydratedRef.current) return;
+      if (projectFingerprint(project) === lastPersistedSoloFingerprintRef.current) return;
       const t = window.setTimeout(() => {
         if (roomCodeRef.current || phoneRef.current) return; // bascule en room / téléphone entre-temps
-        void api.saveProject({
-          sceneJson: JSON.stringify(project.scene),
-          prefabsJson: JSON.stringify(project.prefabs),
-          blueprintId: project.blueprintId,
-        }).catch(() => undefined);
+        void persistSoloProject(project).catch((err) => {
+          noteSaveFailure(project, "solo", null, err instanceof Error ? err.message : String(err));
+        });
       }, 800);
       return () => window.clearTimeout(t);
     }
@@ -1304,13 +1646,16 @@ export function App() {
     if (saveTimer.current) window.clearTimeout(saveTimer.current);
     saveTimer.current = window.setTimeout(() => {
       if (networkRef.current === net && roomCodeRef.current === code && !phoneRef.current) {
-        void net.saveProject(payload).then((v) => { if (v) knownSceneVersion.current = v; });
+        void net.saveRoomProject(payload).then((v) => {
+          if (v) { knownSceneVersion.current = v; noteSaveSuccess("room", code, project.scene.name); }
+          else noteSaveFailure(project, "room", code, net.lastSaveError ?? "sauvegarde room non confirmée");
+        });
       }
     }, 900);
     return () => {
       if (saveTimer.current) window.clearTimeout(saveTimer.current);
     };
-  }, [scene, blueprintId, prefabs, roomCode, isOwner, playState, currentProject, isPhone]);
+  }, [scene, blueprintId, prefabs, roomCode, playState, currentProject, isPhone, noteSaveSuccess, noteSaveFailure, persistSoloProject]);
 
   // Pseudo : mémorisé UNIQUEMENT dans le localStorage de ce navigateur
   // (auto-saisie à la prochaine connexion depuis le même navigateur).
@@ -1319,18 +1664,28 @@ export function App() {
   // prochaine personne qui rejoint ne retrouve pas le pseudo d'une autre.
   useEffect(() => { storePseudo(pseudo); }, [pseudo]);
 
-  // Autres préférences persistées côté serveur (propriétaire uniquement,
-  // SANS le pseudo) ; pour un invité elles restent en mémoire de session.
+  // Préférences relais/TURN/couleur persistées côté serveur
+  // (propriétaire uniquement, SANS le pseudo ni le projet solo) ; pour un
+  // invité elles restent en mémoire de session. Les valeurs déjà chargées
+  // ne sont pas renvoyées en écho : seul un changement réel part.
   useEffect(() => {
     if (!hydratedRef.current || isOwnerRef.current !== true) return;
+    const fingerprint = JSON.stringify({
+      color: playerColor, relayUrl, turnUrl, turnUser, turnCred,
+    });
+    if (fingerprint === loadedPreferencesFingerprintRef.current) return;
     const t = window.setTimeout(() => {
-      void api.savePreferences({ relayUrl, turnUrl, turnUser, turnCred, color: playerColor }).catch(() => undefined);
+      void api.savePreferences({ relayUrl, turnUrl, turnUser, turnCred, color: playerColor })
+        .then((res) => {
+          if (res.ok) loadedPreferencesFingerprintRef.current = fingerprint;
+        })
+        .catch(() => undefined);
     }, 600);
     return () => window.clearTimeout(t);
   }, [relayUrl, turnUrl, turnUser, turnCred, playerColor, isOwner]);
 
   // Blueprint ID : persisté par l'autosave contextuelle ci-dessus, dans le
-  // projet courant uniquement (solo -> workspace, room -> ligne de la room).
+  // projet courant uniquement (solo -> IndexedDB local, room -> sa ligne).
 
   // ---- Actions d'édition (DX Unity) ----
   const createObject = useCallback((kind: Kind, parentId: string | null = null, pos?: Vec3, name?: string) => {
@@ -1471,8 +1826,10 @@ export function App() {
   vrUndoRef.current = () => undo();
 
   // Ctrl+S / File > Save : sauvegarde le projet du contexte courant, et
-  // lui seul — en room, le projet de la room (tout joueur, invité inclus) ;
-  // en solo, le projet solo du propriétaire.
+  // lui seul — en room, le projet de la room côté serveur (tout joueur) ;
+  // en solo, l'enregistrement local IndexedDB de ce navigateur, sans
+  // aucun envoi serveur (propriétaire comme invité). Loader overlay si
+  // la sauvegarde d'une grosse map dépasse le court seuil.
   const saveLocal = useCallback(async (): Promise<{ ok: boolean; error: string | null; context: "solo" | "room"; roomCode: string | null }> => {
     const code = roomCodeRef.current;
     if (phoneRef.current) {
@@ -1482,55 +1839,131 @@ export function App() {
     const net = networkRef.current;
     if (code && net) {
       const project = currentProject();
-      const payload = {
-        sceneJson: JSON.stringify(project.scene),
-        blueprintId: project.blueprintId,
-        prefabsJson: JSON.stringify(project.prefabs),
-      };
-      net.broadcast({ t: "project", ...payload });
-      const version = await net.saveProject(payload);
-      if (version) {
-        knownSceneVersion.current = version;
-        lastRemoteProjectRef.current = projectFingerprint(project);
-        lastSyncedProjectRef.current = cloneProject(project);
-        log(`Projet de la room ${code} sauvegardé côté serveur : « ${project.scene.name} » (scène, scripts, Blueprint ID, prefabs). Ton projet solo n'a pas été touché.`);
-        setNotice(`Projet de la room ${code} sauvegardé.`);
-        return { ok: true, error: null, context: "room", roomCode: code };
+      const token = beginMapLoad(`Sauvegarde de la room ${code}`, {
+        phase: "envoi-room",
+        message: `Envoi du projet de la room « ${project.scene.name} » au serveur…`,
+        note: "Ton enregistrement solo local n'est pas touché.",
+      });
+      try {
+        const payload = {
+          sceneJson: JSON.stringify(project.scene),
+          blueprintId: project.blueprintId,
+          prefabsJson: JSON.stringify(project.prefabs),
+        };
+        net.broadcast({ t: "project", ...payload });
+        const version = await net.saveRoomProject(payload);
+        if (version) {
+          knownSceneVersion.current = version;
+          noteSaveSuccess("room", code, project.scene.name);
+          lastRemoteProjectRef.current = projectFingerprint(project);
+          lastSyncedProjectRef.current = cloneProject(project);
+          log(`Projet de la room ${code} sauvegardé côté serveur : « ${project.scene.name} » (scène, scripts, Blueprint ID, prefabs). Ton enregistrement solo local n'a pas été touché.`);
+          setNotice(`Projet de la room ${code} sauvegardé.`);
+          return { ok: true, error: null, context: "room", roomCode: code };
+        }
+        const raw = net.lastSaveError ?? "sauvegarde room non confirmée";
+        noteSaveFailure(project, "room", code, raw);
+        return { ok: false, error: `Sauvegarde du projet de la room ${code} impossible : ${raw}`, context: "room", roomCode: code };
+      } finally {
+        endMapLoad(token);
       }
-      const msg = `Sauvegarde du projet de la room ${code} impossible : serveur injoignable ou session expirée. Réessaie, ou exporte le zip/JSON.`;
-      log(msg, "error");
-      setNotice(msg);
-      return { ok: false, error: msg, context: "room", roomCode: code };
     }
     if (!hydratedRef.current) {
-      log("Chargement du projet solo en cours : réessaie dans un instant.", "warning");
-      return { ok: false, error: "Chargement du projet solo en cours : réessaie dans un instant.", context: "solo", roomCode: null };
+      log("Chargement du projet solo local en cours : réessaie dans un instant.", "warning");
+      return { ok: false, error: "Chargement du projet solo local en cours : réessaie dans un instant.", context: "solo", roomCode: null };
     }
-    if (isOwnerRef.current !== true) {
-      log("Session invité : le projet solo n'est pas sauvegardé dans l'espace. Exporte le zip VRChat ou la scène en JSON (File), ou crée/rejoins une room : son projet, lui, est conservé côté serveur.", "warning");
-      setNotice("Session invité : exporte le zip/JSON, ou crée/rejoins une room pour conserver son projet côté serveur.");
-      return { ok: false, error: "Session invité : le projet solo n'est pas sauvegardé dans l'espace. Exporte le zip VRChat ou la scène en JSON, ou crée/rejoins une room pour conserver son projet côté serveur.", context: "solo", roomCode: null };
-    }
+    const project = currentProject();
+    const token = beginMapLoad("Sauvegarde locale", {
+      phase: "sauvegarde-locale",
+      message: `Enregistrement de « ${project.scene.name} » dans ${SOLO_LOCAL_STORAGE_LABEL}…`,
+      note: "Aucun envoi au serveur en solo.",
+    });
     try {
-      const project = currentProject();
-      const res = await api.saveProject({
-        sceneJson: JSON.stringify(project.scene),
-        prefabsJson: JSON.stringify(project.prefabs),
-        blueprintId: project.blueprintId,
-      });
-      if (res.ok) {
-        log(`Projet solo sauvegardé dans l'espace : « ${project.scene.name} » (Assets/Scenes/${project.scene.name}.unity, base intégrée, retrouvé à la prochaine ouverture). Aucune room n'a été touchée.`);
-        setNotice("Projet solo sauvegardé dans l'espace.");
-      } else {
-        log(`Sauvegarde du projet solo refusée : ${res.error ?? "erreur inconnue"}`, "error");
-      }
-      return { ...res, context: "solo" as const, roomCode: null };
+      await persistSoloProject(project);
+      log(`Projet solo sauvegardé localement : « ${project.scene.name} » (${project.scene.objects.length} GameObjects, ${SOLO_LOCAL_STORAGE_LABEL}, retrouvé à la prochaine ouverture dans ce navigateur). Aucun envoi au serveur, aucune room touchée.`);
+      setNotice("Projet solo sauvegardé localement dans ce navigateur.");
+      return { ok: true, error: null, context: "solo", roomCode: null };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      log(`Sauvegarde du projet solo impossible : ${msg}`, "error");
+      noteSaveFailure(project, "solo", null, msg);
       return { ok: false, error: msg, context: "solo", roomCode: null };
+    } finally {
+      endMapLoad(token);
     }
-  }, [log, currentProject]);
+  }, [log, currentProject, noteSaveSuccess, noteSaveFailure, persistSoloProject, beginMapLoad, endMapLoad]);
+
+  // Bandeau échec de sauvegarde : Réessayer (restaure d'abord la copie
+  // locale si le projet courant n'est plus celui en échec, dans le bon
+  // contexte uniquement), Restaurer la copie locale, Ignorer.
+  const retryFailedSave = useCallback(async () => {
+    if (!saveFailure || saveFailure.retrying) return;
+    // Même verrou que Restaurer : réessayer depuis un autre contexte
+    // sauvegarderait le mauvais projet et risquerait d'effacer la copie.
+    if (saveFailure.context === "room" && roomCodeRef.current !== saveFailure.roomCode) {
+      log(`Copie locale de « ${saveFailure.projectName} » : elle appartient à la room ${saveFailure.roomCode}, rejoins cette room pour réessayer sa sauvegarde (jamais depuis le solo ni une autre room).`, "warning");
+      setNotice(`Copie locale de la room ${saveFailure.roomCode} : rejoins cette room pour réessayer.`);
+      return;
+    }
+    if (saveFailure.context === "solo" && roomCodeRef.current) {
+      log(`Copie locale solo de « ${saveFailure.projectName} » : quitte la room pour réessayer sa sauvegarde dans le solo.`, "warning");
+      setNotice("Copie locale solo : quitte la room pour réessayer.");
+      return;
+    }
+    setSaveFailure((prev) => (prev ? { ...prev, retrying: true } : prev));
+    try {
+      const backup = await loadProjectBackup();
+      const inRoom = roomCodeRef.current;
+      if (backup && backup.context === saveFailure.context
+        && (backup.context === "solo" ? !inRoom : inRoom === backup.roomCode)
+        && projectFingerprint(currentProject()) !== projectFingerprint({
+          scene: parseSceneJson(backup.sceneJson),
+          blueprintId: backup.blueprintId,
+          prefabs: parsePrefabsJson(backup.prefabsJson),
+        })) {
+        switchProject({
+          scene: parseSceneJson(backup.sceneJson),
+          blueprintId: backup.blueprintId,
+          prefabs: parsePrefabsJson(backup.prefabsJson),
+        });
+        log(`Copie locale de « ${backup.projectName} » restaurée dans l'éditeur avant de réessayer la sauvegarde.`);
+      }
+      const res = await saveLocal();
+      if (res.ok) log(`Sauvegarde de « ${saveFailure.projectName} » réussie au nouvel essai : copie locale effacée.`);
+    } catch (err) {
+      log(`Nouvel essai de sauvegarde impossible : ${err instanceof Error ? err.message : String(err)}`, "error");
+    } finally {
+      setSaveFailure((prev) => (prev ? { ...prev, retrying: false } : prev));
+    }
+  }, [saveFailure, currentProject, switchProject, saveLocal, log]);
+
+  const restoreSaveBackup = useCallback(async () => {
+    const backup = await loadProjectBackup();
+    if (!backup) { setSaveFailure(null); return; }
+    if (backup.context === "room" && roomCodeRef.current !== backup.roomCode) {
+      log(`Copie locale de « ${backup.projectName} » : elle appartient à la room ${backup.roomCode}, rejoins cette room pour la restaurer (jamais restaurée dans le solo ni une autre room).`, "warning");
+      setNotice(`Copie locale de la room ${backup.roomCode} : rejoins cette room pour la restaurer.`);
+      return;
+    }
+    if (backup.context === "solo" && roomCodeRef.current) {
+      log(`Copie locale solo de « ${backup.projectName} » : quitte la room pour la restaurer dans le solo.`, "warning");
+      setNotice("Copie locale solo : quitte la room pour la restaurer.");
+      return;
+    }
+    switchProject({
+      scene: parseSceneJson(backup.sceneJson),
+      blueprintId: backup.blueprintId,
+      prefabs: parsePrefabsJson(backup.prefabsJson),
+    });
+    log(`Copie locale de « ${backup.projectName} » restaurée (${new Date(backup.savedAt).toLocaleString("fr-FR")}). Sauvegarde ${backup.context === "room" ? "serveur de la room" : "locale"} toujours à réessayer depuis le bandeau.`);
+    setNotice(`Copie locale de « ${backup.projectName} » restaurée : réessaie la sauvegarde.`);
+  }, [switchProject, log]);
+
+  const dismissSaveFailure = useCallback(() => {
+    void clearProjectBackup();
+    saveFailureLogRef.current = "";
+    setSaveFailure(null);
+    log("Copie locale de secours ignorée et effacée à ta demande.");
+  }, [log]);
 
   // Même export que le bouton « Builder pour VRChat » ; download=false sert
   // aux outils WebMCP qui récupèrent le résumé (ou le zip en base64).
@@ -1560,10 +1993,16 @@ export function App() {
   }, [setScene, log]);
 
   // Import d'une scène seule (.unity YAML / .json) : lecture en flux
-  // avec progression, sans limite de poids imposée ; si le navigateur
-  // sature réellement, erreur française + détail brut, projet intact.
+  // avec progression réelle, analyse, construction, puis sauvegarde du
+  // contexte courant (locale en solo, room côté serveur), loader overlay
+  // si ça dure. Sans limite de poids imposée ; si le navigateur sature
+  // réellement, erreur française + détail brut, projet intact.
   const importFile = useCallback(async (file: File) => {
-    const token = beginImportProgress(file.name, file.size);
+    const token = beginMapLoad(`Ouverture de « ${file.name} »`, {
+      fileSize: file.size,
+      phase: "lecture",
+      message: `Lecture de la scène ${file.name}…`,
+    });
     try {
       const decoder = new TextDecoder("utf-8");
       const parts: string[] = [];
@@ -1575,21 +2014,35 @@ export function App() {
         if (!value || value.length === 0) continue;
         done += value.length;
         parts.push(decoder.decode(value, { stream: true }));
-        updateImportProgress(token, {
-          phase: "extraction",
+        updateMapLoad(token, {
           message: `Lecture de la scène ${file.name}…`,
           file: file.name,
           doneBytes: done, totalBytes: file.size, doneFiles: 0, totalFiles: 1,
         });
       }
       parts.push(decoder.decode());
-      updateImportProgress(token, {
+      updateMapLoad(token, {
         phase: "analyse",
-        message: `Reconstruction de la scène ${file.name}…`,
+        message: `Analyse de la scène ${file.name}…`,
         file: file.name,
-        doneBytes: file.size, totalBytes: file.size, doneFiles: 1, totalFiles: 1,
       });
-      importSceneText(parts.join(""), file.name);
+      await yieldForLoader();
+      const text = parts.join("");
+      const imported = file.name.toLowerCase().endsWith(".json")
+        ? parseSceneJson(text)
+        : parseUnityYaml(text, file.name);
+      updateMapLoad(token, {
+        phase: "construction",
+        message: `Construction de la scène « ${imported.name} » (${imported.objects.length} GameObjects)…`,
+        file: file.name,
+      });
+      await yieldForLoader();
+      setScene(imported, { undo: true });
+      setSelectedId(null);
+      await yieldForLoader();
+      log(`Import réussi : ${file.name} → ${imported.objects.length} GameObjects.`);
+      setNotice(`Scène importée : ${imported.name}`);
+      await saveLocal();
     } catch (err) {
       const raw = err instanceof Error ? `${err.name} : ${err.message}` : String(err);
       const saturated = err instanceof RangeError
@@ -1601,9 +2054,9 @@ export function App() {
       setNotice(msg);
       activateTab("console");
     } finally {
-      endImportProgress(token);
+      endMapLoad(token);
     }
-  }, [importSceneText, log, activateTab, beginImportProgress, updateImportProgress, endImportProgress]);
+  }, [setScene, saveLocal, log, activateTab, beginMapLoad, updateMapLoad, endMapLoad, yieldForLoader]);
 
   // ---- Play / Pause / Step ----
   const physicsStep = useCallback((dt: number) => {
@@ -1952,58 +2405,78 @@ export function App() {
 
   // Quitter une room : le projet de la room est d'abord sauvegardé dans SA
   // ligne serveur (flush, même si l'autosave débouncée n'a pas encore
-  // tourné), puis le projet solo mis de côté à l'entrée est restauré tel
-  // quel. Le solo n'a jamais été lu ni écrit pendant la room.
+  // tourné), puis l'enregistrement solo local mis de côté à l'entrée est
+  // restauré tel quel. Le solo local n'a jamais été lu ni écrit pendant
+  // la room, et il n'est pas renvoyé au serveur à la sortie.
   const leaveRoom = useCallback(async (): Promise<{ left: boolean; restoredProjectName: string | null }> => {
     const net = networkRef.current;
     const code = roomCodeRef.current;
     if (!net && !code) return { left: false, restoredProjectName: null };
-    if (broadcastTimer.current) { window.clearTimeout(broadcastTimer.current); broadcastTimer.current = null; }
-    if (saveTimer.current) { window.clearTimeout(saveTimer.current); saveTimer.current = null; }
-    if (net && code && !phoneRef.current) {
-      const project = currentProject();
-      const payload = {
-        sceneJson: JSON.stringify(project.scene),
-        blueprintId: project.blueprintId,
-        prefabsJson: JSON.stringify(project.prefabs),
-      };
-      net.broadcast({ t: "project", ...payload });
-      const version = await net.saveProject(payload);
-      if (version) knownSceneVersion.current = version;
-      else log(`Projet de la room ${code} non confirmé côté serveur avant la sortie (réseau ?) : la dernière autosave fait foi.`, "warning");
-    } else if (net && code) {
-      // Spectateur téléphone : sortie sans flush — le téléphone n'a rien
-      // modifié, il ne renvoie ni projet ni snapshot à la room.
-      log(`Room ${code} quittée en spectateur téléphone : aucune modification envoyée.`);
+    const token = beginMapLoad(code ? `Sortie de la room ${code}` : "Sortie de la room", {
+      phase: "envoi-room",
+      message: code ? `Sauvegarde du projet de la room ${code} côté serveur…` : "Sortie de la room…",
+      note: "Ton enregistrement solo local sera restauré tel quel, sans envoi au serveur.",
+    });
+    try {
+      if (broadcastTimer.current) { window.clearTimeout(broadcastTimer.current); broadcastTimer.current = null; }
+      if (saveTimer.current) { window.clearTimeout(saveTimer.current); saveTimer.current = null; }
+      if (net && code && !phoneRef.current) {
+        const project = currentProject();
+        const payload = {
+          sceneJson: JSON.stringify(project.scene),
+          blueprintId: project.blueprintId,
+          prefabsJson: JSON.stringify(project.prefabs),
+        };
+        net.broadcast({ t: "project", ...payload });
+        const version = await net.saveRoomProject(payload);
+        if (version) knownSceneVersion.current = version;
+        else log(`Projet de la room ${code} non confirmé côté serveur avant la sortie (réseau ?) : la dernière autosave fait foi.`, "warning");
+      } else if (net && code) {
+        // Spectateur téléphone : sortie sans flush — le téléphone n'a rien
+        // modifié, il ne renvoie ni projet ni snapshot à la room.
+        log(`Room ${code} quittée en spectateur téléphone : aucune modification envoyée.`);
+      }
+      await net?.leave();
+      networkRef.current = null;
+      roomCodeRef.current = null;
+      setRoomCode(null);
+      syncRoomUrl(null);
+      setPlayers([]);
+      setPresences(new Map());
+      setMicOn(false);
+      setSignalingMode(null);
+      stopPlayIfNeeded();
+      const solo = soloProjectRef.current;
+      soloProjectRef.current = null;
+      if (solo) {
+        updateMapLoad(token, {
+          phase: "restauration-locale",
+          message: `Restauration de ton enregistrement local « ${solo.scene.name} » (${solo.scene.objects.length} GameObjects)…`,
+        });
+        await yieldForLoader();
+        switchProject(solo);
+        lastPersistedSoloFingerprintRef.current = projectFingerprint(solo);
+        await yieldForLoader();
+        log(`Room ${code ?? ""} quittée : projet de la room conservé côté serveur (rejoins-la avec son code pour le retrouver), enregistrement solo local « ${solo.scene.name} » restauré tel quel depuis ce navigateur. Aucun envoi du solo au serveur.`);
+        setNotice(`Projet solo local « ${solo.scene.name} » restauré.`);
+        return { left: true, restoredProjectName: solo.scene.name };
+      }
+      log("Room quittée. Édition solo locale.");
+      return { left: true, restoredProjectName: null };
+    } finally {
+      endMapLoad(token);
     }
-    await net?.leave();
-    networkRef.current = null;
-    roomCodeRef.current = null;
-    setRoomCode(null);
-    syncRoomUrl(null);
-    setPlayers([]);
-    setPresences(new Map());
-    setMicOn(false);
-    setSignalingMode(null);
-    stopPlayIfNeeded();
-    const solo = soloProjectRef.current;
-    soloProjectRef.current = null;
-    if (solo) {
-      switchProject(solo);
-      log(`Room ${code ?? ""} quittée : projet de la room conservé côté serveur (rejoins-la avec son code pour le retrouver), projet solo « ${solo.scene.name} » restauré tel quel.`);
-      setNotice(`Projet solo « ${solo.scene.name} » restauré.`);
-      return { left: true, restoredProjectName: solo.scene.name };
-    }
-    log("Room quittée. Édition solo.");
-    return { left: true, restoredProjectName: null };
-  }, [log, currentProject, switchProject, stopPlayIfNeeded, syncRoomUrl]);
+  }, [log, currentProject, switchProject, stopPlayIfNeeded, syncRoomUrl, beginMapLoad, updateMapLoad, endMapLoad, yieldForLoader]);
 
   // overrides : utilisés par les outils WebMCP (pseudo/code/couleur/source
   // du projet passés en paramètres) ; sans eux, ce sont les champs de
-  // l'UI qui font foi. 1 projet par room : créer = nouveau projet de room
-  // (copie du solo ou nouveau projet, choix explicite) ; rejoindre =
-  // charger le projet de cette room. Dans les deux cas, le solo est mis
-  // de côté intact et restauré à la sortie.
+  // l'UI qui font foi. 1 projet par room, règle d'envoi stricte
+  // (ADR-0037) : créer une room en copiant le solo est le SEUL moment où
+  // le projet local est envoyé au serveur (il devient le projet de la
+  // room) ; créer avec un nouveau projet n'envoie pas le solo ; rejoindre
+  // n'envoie pas le solo du tout — l'enregistrement local est mis de côté
+  // intact, la map de la room s'affiche/s'édite, puis le local est
+  // restauré tel quel à la sortie. Loader overlay si ça dure.
   const enterRoom = useCallback(async (
     mode: "create" | "join",
     overrides?: {
@@ -2038,21 +2511,34 @@ export function App() {
     if (overrides?.code) setJoinCode(code);
     setJoining(true);
     setNotice("");
+    const token = beginMapLoad(
+      mode === "create" ? "Création de la room" : `Jonction de la room ${code}`,
+      {
+        phase: "sauvegarde-locale",
+        message: "Enregistrement local de ton projet solo avant la bascule…",
+        note: mode === "create" && source === "copy"
+          ? "L'envoi au serveur n'a lieu que maintenant, pour créer la room avec une copie de ton projet local."
+          : "Ton enregistrement local reste intact et n'est pas envoyé au serveur.",
+      },
+    );
     try {
       // Déjà dans une room : on la quitte proprement (son projet est
-      // sauvegardé, le solo restauré) avant d'en créer/rejoindre une
+      // sauvegardé, le solo local restauré) avant d'en créer/rejoindre une
       // autre — le projet d'une room ne fuit jamais dans une autre.
       if (networkRef.current || roomCodeRef.current) await leaveRoom();
       stopPlayIfNeeded();
       const solo = currentProject();
-      // Solo propriétaire : persisté avant la bascule, pour qu'aucune
-      // édition récente (< délai d'autosave) ne soit perdue.
-      if (hydratedRef.current && isOwnerRef.current === true && !phoneRef.current) {
-        await api.saveProject({
-          sceneJson: JSON.stringify(solo.scene),
-          prefabsJson: JSON.stringify(solo.prefabs),
-          blueprintId: solo.blueprintId,
-        }).catch(() => undefined);
+      // Enregistrement local avant bascule (jamais un envoi serveur) :
+      // aucune édition récente (< délai d'autosave) ne doit être perdue.
+      // Téléphone spectateur : on ne touche pas à l'enregistrement local.
+      if (hydratedRef.current && !phoneRef.current) {
+        try {
+          await persistSoloProject(solo);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          noteSaveFailure(solo, "solo", null, msg);
+          throw new Error(`Enregistrement local impossible avant la bascule room : ${msg} Ton projet reste ouvert en solo, rien n'a été envoyé au serveur.`);
+        }
       }
       const net = makeNetwork();
       let roomCodeResult: string;
@@ -2069,6 +2555,12 @@ export function App() {
               // (ceux de la room et ceux du solo divergeront sans se toucher).
               prefabs: structuredClone(solo.prefabs),
             };
+        updateMapLoad(token, {
+          phase: "envoi-room",
+          message: source === "copy"
+            ? `Envoi de la copie de « ${solo.scene.name} » pour créer la room (seul envoi du projet local)…`
+            : `Création de la room avec le nouveau projet « ${roomProject.scene.name} » (ton solo local n'est pas envoyé)…`,
+        });
         const res = await net.create({
           sceneJson: JSON.stringify(roomProject.scene),
           blueprintId: roomProject.blueprintId,
@@ -2077,9 +2569,13 @@ export function App() {
         knownSceneVersion.current = res.sceneVersion;
         roomCodeResult = res.code;
         log(source === "copy"
-          ? `Room créée : ${res.code}, avec une copie de ton projet solo « ${solo.scene.name} » comme projet de la room. À partir de maintenant ils sont indépendants : éditer la room ne touche pas le solo, restauré tel quel à la sortie. Partage le code ou le lien d'invitation (Multi > Copier le lien de la room, ?room=CODE, sans pseudo) pour inviter (max 8 joueurs, mesh P2P).`
-          : `Room créée : ${res.code}, avec le nouveau projet « ${roomProject.scene.name} » (ton projet solo « ${solo.scene.name} » reste intact, restauré à la sortie). Partage le code ou le lien d'invitation (Multi > Copier le lien de la room, ?room=CODE, sans pseudo) pour inviter (max 8 joueurs, mesh P2P).`);
+          ? `Room créée : ${res.code}. C'est le seul moment où ton projet local « ${solo.scene.name} » a été envoyé au serveur : sa copie devient le projet de la room. À partir de maintenant ils sont indépendants : éditer la room ne touche pas ton enregistrement local, restauré tel quel à la sortie. Partage le code ou le lien d'invitation (Multi > Copier le lien de la room, ?room=CODE, sans pseudo) pour inviter (max 8 joueurs, mesh P2P).`
+          : `Room créée : ${res.code}, avec le nouveau projet « ${roomProject.scene.name} ». Ton enregistrement solo local « ${solo.scene.name} » n'a pas été envoyé et reste intact, restauré à la sortie. Partage le code ou le lien d'invitation (Multi > Copier le lien de la room, ?room=CODE, sans pseudo) pour inviter (max 8 joueurs, mesh P2P).`);
       } else {
+        updateMapLoad(token, {
+          phase: "reception-room",
+          message: `Récupération de la map de la room ${code} (ton enregistrement local reste de côté, intact)…`,
+        });
         const res = await net.join(code, name, color);
         knownSceneVersion.current = res.sceneVersion;
         roomCodeResult = code;
@@ -2088,10 +2584,16 @@ export function App() {
           blueprintId: res.blueprintId,
           prefabs: parsePrefabsJson(res.prefabsJson),
         };
-        log(`Room rejointe : ${code} (${res.peers.length} joueur(s)). Projet de la room chargé : « ${roomProject.scene.name} ». Ton projet solo « ${solo.scene.name} » est mis de côté intact et sera restauré quand tu quitteras la room.`);
+        log(`Room rejointe : ${code} (${res.peers.length} joueur(s)). Map de la room affichée : « ${roomProject.scene.name} ». Ton enregistrement solo local « ${solo.scene.name} » n'a pas été envoyé au serveur : il est mis de côté intact et sera restauré tel quel quand tu quitteras la room.`);
       }
       soloProjectRef.current = solo;
+      updateMapLoad(token, {
+        phase: "construction",
+        message: `Construction de la map de la room « ${roomProject.scene.name} » (${roomProject.scene.objects.length} GameObjects)…`,
+      });
+      await yieldForLoader();
       switchProject(roomProject);
+      await yieldForLoader();
       roomCodeRef.current = roomCodeResult;
       setRoomCode(roomCodeResult);
       syncRoomUrl(roomCodeResult);
@@ -2116,9 +2618,10 @@ export function App() {
       log(`Connexion room refusée : ${msg} Tu restes sur ton projet solo, intact.`, "error");
       return fail(msg);
     } finally {
+      endMapLoad(token);
       setJoining(false);
     }
-  }, [pseudo, playerColor, joinCode, createRoomSource, createRoomProjectName, makeNetwork, log, standalone, relayUrl, leaveRoom, currentProject, switchProject, stopPlayIfNeeded, syncRoomUrl]);
+  }, [pseudo, playerColor, joinCode, createRoomSource, createRoomProjectName, makeNetwork, log, standalone, relayUrl, leaveRoom, currentProject, switchProject, stopPlayIfNeeded, syncRoomUrl, beginMapLoad, updateMapLoad, endMapLoad, yieldForLoader, persistSoloProject, noteSaveFailure]);
 
   // ---- Help > Documentation ----
   // La documentation utilisateur vit sur /docs du serveur auto-hébergé
@@ -2151,48 +2654,76 @@ export function App() {
   // Remplace le projet du CONTEXTE COURANT (solo ou room, jamais les
   // deux) et le persiste/diffuse dans ce seul contexte : en room, projet
   // de la room diffusé aux autres créateurs + sauvegardé dans sa ligne
-  // serveur (1 projet par room, solo mis de côté intact) ; en solo,
-  // workspace propriétaire ou session invité. Partagé par File > New
-  // Project… et File > Open Project… (zip).
+  // serveur (enregistrement solo local mis de côté intact) ; en solo,
+  // enregistrement IndexedDB de ce navigateur, aucun envoi serveur.
+  // Loader overlay : construction de la scène puis sauvegarde locale /
+  // envoi room, dès que ça dépasse le court seuil. Partagé par File >
+  // New Project… et File > Open Project… (zip).
   const replaceProjectInContext = useCallback(async (
     project: ProjectSnapshot,
     messages: {
       noticeRoom: string; logRoom: string;
-      noticeSolo: string; logSolo: string; logGuest: string;
+      noticeSolo: string; logSolo: string;
     },
   ) => {
     if (phoneRef.current) throw new Error(PHONE_SPECTATOR_MESSAGE);
     stopPlayIfNeeded();
     const code = roomCodeRef.current;
     const net = networkRef.current;
-    switchProject(project);
-    setOpenMenu(null);
-    setProjectFolder("Assets");
-    if (code && net) {
-      const payload = {
-        sceneJson: JSON.stringify(project.scene),
-        blueprintId: project.blueprintId,
-        prefabsJson: JSON.stringify(project.prefabs),
-      };
-      net.broadcast({ t: "project", ...payload });
-      const version = await net.saveProject(payload);
-      if (version) knownSceneVersion.current = version;
-      setNotice(messages.noticeRoom);
-      log(messages.logRoom);
-    } else if (hydratedRef.current && isOwnerRef.current === true) {
-      const res = await api.saveProject({
-        sceneJson: JSON.stringify(project.scene),
-        prefabsJson: JSON.stringify(project.prefabs),
-        blueprintId: project.blueprintId,
-      });
-      if (!res.ok) log(`Projet appliqué, mais sauvegarde workspace refusée : ${res.error ?? "erreur inconnue"}`, "warning");
-      setNotice(messages.noticeSolo);
-      log(messages.logSolo);
-    } else {
-      setNotice(messages.noticeSolo);
-      log(messages.logGuest);
+    const token = beginMapLoad(`Chargement de « ${project.scene.name} »`, {
+      phase: "construction",
+      message: `Construction de la scène « ${project.scene.name} » (${project.scene.objects.length} GameObjects)…`,
+      note: code
+        ? "Le projet de la room sera envoyé au serveur ; ton enregistrement solo local reste intact."
+        : "Sauvegarde uniquement dans ce navigateur : aucun envoi au serveur en solo.",
+    });
+    try {
+      await yieldForLoader();
+      switchProject(project);
+      setOpenMenu(null);
+      setProjectFolder("Assets");
+      await yieldForLoader();
+      if (code && net) {
+        updateMapLoad(token, {
+          phase: "envoi-room",
+          message: `Envoi du projet « ${project.scene.name} » à la room ${code}…`,
+        });
+        const payload = {
+          sceneJson: JSON.stringify(project.scene),
+          blueprintId: project.blueprintId,
+          prefabsJson: JSON.stringify(project.prefabs),
+        };
+        net.broadcast({ t: "project", ...payload });
+        const version = await net.saveRoomProject(payload);
+        if (version) {
+          knownSceneVersion.current = version;
+          noteSaveSuccess("room", code, project.scene.name);
+          setNotice(messages.noticeRoom);
+          log(messages.logRoom);
+        } else {
+          // Projet ouvert et diffusé, sauvegarde room à réessayer : copie
+          // locale + bandeau, l'ouverture n'est pas « refusée ».
+          noteSaveFailure(project, "room", code, net.lastSaveError ?? "sauvegarde room non confirmée");
+          log(messages.logRoom);
+        }
+      } else {
+        updateMapLoad(token, {
+          phase: "sauvegarde-locale",
+          message: `Enregistrement local de « ${project.scene.name} » (${SOLO_LOCAL_STORAGE_LABEL})…`,
+        });
+        try {
+          await persistSoloProject(project);
+          setNotice(messages.noticeSolo);
+          log(messages.logSolo);
+        } catch (err) {
+          noteSaveFailure(project, "solo", null, err instanceof Error ? err.message : String(err));
+          log(messages.logSolo);
+        }
+      }
+    } finally {
+      endMapLoad(token);
     }
-  }, [log, switchProject, stopPlayIfNeeded]);
+  }, [log, switchProject, stopPlayIfNeeded, noteSaveSuccess, noteSaveFailure, persistSoloProject, beginMapLoad, updateMapLoad, endMapLoad, yieldForLoader]);
 
   // Cœur de création de projet, partagé par le dialogue File > New
   // Project… (formulaire + confirmation) et l'outil WebMCP new_project
@@ -2215,16 +2746,12 @@ export function App() {
       logRoom:
         `Nouveau projet « ${name} » créé dans la room ${code} (modèle ${templateLabel}, ${next.objects.length} GameObjects) : `
         + `seul le projet de cette room est remplacé, diffusé aux autres joueurs et sauvegardé côté serveur. `
-        + `Ton projet solo${soloProjectRef.current ? ` « ${soloProjectRef.current.scene.name} »` : ""} n'a pas été touché et sera restauré à la sortie. `
+        + `Ton enregistrement solo local${soloProjectRef.current ? ` « ${soloProjectRef.current.scene.name} »` : ""} n'a pas été touché et sera restauré à la sortie. `
         + `Sélection, historique undo/redo et Blueprint ID réinitialisés ; ${project.prefabs.length} prefab(s) du projet conservé(s).`,
-      noticeSolo: `Nouveau projet solo créé : ${name}`,
+      noticeSolo: `Nouveau projet solo local créé : ${name}`,
       logSolo:
-        `Nouveau projet solo « ${name} » créé (modèle ${templateLabel}, ${next.objects.length} GameObjects) et sauvegardé dans l'espace. `
-        + `Aucune room n'a été touchée. Sélection, historique undo/redo et Blueprint ID réinitialisés ; ${project.prefabs.length} prefab(s) du projet conservé(s).`,
-      logGuest:
-        `Nouveau projet solo « ${name} » créé (modèle ${templateLabel}, ${next.objects.length} GameObjects). `
-        + `Session invité : conservé dans cette session, aucune room touchée. `
-        + `Sélection, historique undo/redo et Blueprint ID réinitialisés ; ${project.prefabs.length} prefab(s) du projet conservé(s).`,
+        `Nouveau projet solo « ${name} » créé (modèle ${templateLabel}, ${next.objects.length} GameObjects) et enregistré localement dans ce navigateur (${SOLO_LOCAL_STORAGE_LABEL}). `
+        + `Aucun envoi au serveur, aucune room touchée. Sélection, historique undo/redo et Blueprint ID réinitialisés ; ${project.prefabs.length} prefab(s) du projet conservé(s).`,
     });
     return next;
   }, [replaceProjectInContext]);
@@ -2239,20 +2766,33 @@ export function App() {
     fileName: string,
     scenePath?: string,
   ): Promise<ImportedProject> => {
-    const token = beginImportProgress(fileName, source.size);
+    const token = beginMapLoad(`Ouverture de « ${fileName} »`, {
+      fileSize: source.size,
+      phase: "lecture",
+      message: "Lecture du répertoire du zip…",
+      note: "Seuls les fichiers reconnus du projet sont extraits ; ton projet courant ne changera qu'après confirmation.",
+    });
     try {
       const result = await importProjectZip(source, {
         fileName,
         scenePath,
-        onProgress: (progress) => updateImportProgress(token, progress),
+        onProgress: (progress) => updateMapLoad(token, {
+          phase: progress.phase === "repertoire" ? "lecture" : progress.phase,
+          message: progress.message,
+          file: progress.file,
+          doneBytes: progress.doneBytes,
+          totalBytes: progress.totalBytes,
+          doneFiles: progress.doneFiles,
+          totalFiles: progress.totalFiles,
+        }),
       });
       setImportProjectError("");
       setPendingImport({ fileName, source, result });
       return result;
     } finally {
-      endImportProgress(token);
+      endMapLoad(token);
     }
-  }, [beginImportProgress, updateImportProgress, endImportProgress]);
+  }, [beginMapLoad, updateMapLoad, endMapLoad]);
 
   const openProjectZipFile = useCallback(async (file: File) => {
     try {
@@ -2290,14 +2830,11 @@ export function App() {
       logRoom:
         `Projet « ${result.projectName} » ouvert depuis ${fileName} dans la room ${code} : ${result.summary} `
         + `Seul le projet de cette room est remplacé, diffusé aux autres créateurs et sauvegardé côté serveur. `
-        + `Ton projet solo${soloProjectRef.current ? ` « ${soloProjectRef.current.scene.name} »` : ""} n'a pas été touché et sera restauré à la sortie.${warningsText}`,
-      noticeSolo: `Projet ouvert : ${result.projectName}`,
+        + `Ton enregistrement solo local${soloProjectRef.current ? ` « ${soloProjectRef.current.scene.name} »` : ""} n'a pas été touché et sera restauré à la sortie.${warningsText}`,
+      noticeSolo: `Projet ouvert et enregistré localement : ${result.projectName}`,
       logSolo:
-        `Projet « ${result.projectName} » ouvert depuis ${fileName} et sauvegardé comme projet solo dans l'espace : ${result.summary} `
-        + `Aucune room n'a été touchée.${warningsText}`,
-      logGuest:
-        `Projet « ${result.projectName} » ouvert depuis ${fileName} dans cette session invité : ${result.summary} `
-        + `Aucune room n'a été touchée ; exporte le zip/JSON pour le garder.${warningsText}`,
+        `Projet « ${result.projectName} » ouvert depuis ${fileName} et enregistré comme projet solo local dans ce navigateur (${SOLO_LOCAL_STORAGE_LABEL}) : ${result.summary} `
+        + `Aucun envoi au serveur, aucune room touchée.${warningsText}`,
     });
     return result;
   }, [replaceProjectInContext]);
@@ -2313,7 +2850,11 @@ export function App() {
     // Décodage par morceaux vers un Blob, sans limite de poids imposée :
     // jamais la chaîne binaire entière ni un second tableau complet.
     const clean = base64.replace(/\s/g, "");
-    const token = beginImportProgress(fileName, Math.floor(clean.length * 3 / 4));
+    const token = beginMapLoad(`Ouverture de « ${fileName} »`, {
+      fileSize: Math.floor(clean.length * 3 / 4),
+      phase: "lecture",
+      message: "Décodage du zip reçu en base64…",
+    });
     try {
       const parts: Uint8Array[] = [];
       const CHUNK = 1024 * 1024; // multiple de 4 : tranches base64 alignées
@@ -2329,8 +2870,7 @@ export function App() {
           throw new Error("zipBase64 illisible : ce n'est pas du base64 valide.");
         }
         parts.push(Uint8Array.from(binary, (c) => c.charCodeAt(0)));
-        updateImportProgress(token, {
-          phase: "repertoire",
+        updateMapLoad(token, {
           message: "Décodage du zip reçu en base64…",
           doneBytes: Math.min(clean.length, at + CHUNK),
           totalBytes: clean.length,
@@ -2344,13 +2884,21 @@ export function App() {
       const result = await importProjectZip(source, {
         fileName,
         scenePath,
-        onProgress: (progress) => updateImportProgress(token, progress),
+        onProgress: (progress) => updateMapLoad(token, {
+          phase: progress.phase === "repertoire" ? "lecture" : progress.phase,
+          message: progress.message,
+          file: progress.file,
+          doneBytes: progress.doneBytes,
+          totalBytes: progress.totalBytes,
+          doneFiles: progress.doneFiles,
+          totalFiles: progress.totalFiles,
+        }),
       });
       return await applyImportedProject(result, fileName);
     } finally {
-      endImportProgress(token);
+      endMapLoad(token);
     }
-  }, [applyImportedProject, beginImportProgress, updateImportProgress, endImportProgress]);
+  }, [applyImportedProject, beginMapLoad, updateMapLoad, endMapLoad]);
 
   const confirmPendingImport = useCallback(async () => {
     if (!pendingImport || importingProject) return;
@@ -2374,12 +2922,25 @@ export function App() {
     if (!pendingImport || importingProject) return;
     setImportingProject(true);
     setImportProjectError("");
-    const token = beginImportProgress(pendingImport.fileName, pendingImport.source.size);
+    const token = beginMapLoad(`Ouverture de « ${pendingImport.fileName} »`, {
+      fileSize: pendingImport.source.size,
+      phase: "lecture",
+      message: "Lecture du répertoire du zip…",
+      note: "Seuls les fichiers reconnus du projet sont extraits ; ton projet courant ne changera qu'après confirmation.",
+    });
     try {
       const result = await importProjectZip(pendingImport.source, {
         fileName: pendingImport.fileName,
         scenePath,
-        onProgress: (progress) => updateImportProgress(token, progress),
+        onProgress: (progress) => updateMapLoad(token, {
+          phase: progress.phase === "repertoire" ? "lecture" : progress.phase,
+          message: progress.message,
+          file: progress.file,
+          doneBytes: progress.doneBytes,
+          totalBytes: progress.totalBytes,
+          doneFiles: progress.doneFiles,
+          totalFiles: progress.totalFiles,
+        }),
       });
       setPendingImport({ ...pendingImport, result });
     } catch (err) {
@@ -2388,10 +2949,10 @@ export function App() {
       setImportProjectError(`${msg}${detail}`);
       log(`Changement de scène du zip refusé : ${msg}${detail}`, "error");
     } finally {
-      endImportProgress(token);
+      endMapLoad(token);
       setImportingProject(false);
     }
-  }, [pendingImport, importingProject, log, beginImportProgress, updateImportProgress, endImportProgress]);
+  }, [pendingImport, importingProject, log, beginMapLoad, updateMapLoad, endMapLoad]);
 
   const submitNewProject = useCallback(async () => {
     const name = cleanProjectName(newProjectName);
@@ -2439,18 +3000,23 @@ export function App() {
 
   // ---- Prefabs (mêmes fonctions pour le menu Assets, le panneau Project
   // et les outils WebMCP) ----
-  // Prefabs du projet courant : en solo propriétaire, persistés tout de
-  // suite dans le workspace ; en room, l'autosave contextuelle les écrit
-  // dans la ligne de la room (et le flush de sortie les confirme) —
-  // jamais dans le workspace solo.
+  // Prefabs du projet courant : en solo, persistés tout de suite dans
+  // l'enregistrement local IndexedDB (aucun envoi serveur) ; en room,
+  // l'autosave contextuelle les écrit dans la ligne de la room (et le
+  // flush de sortie les confirme) — jamais dans l'enregistrement solo.
   const persistPrefabs = useCallback((next: Prefab[]) => {
     if (phoneRef.current) return; // spectateur téléphone
     setPrefabs(next);
     prefabsRef.current = next;
-    if (!roomCodeRef.current && hydratedRef.current && isOwnerRef.current === true) {
-      void api.saveProject({ prefabsJson: JSON.stringify(next) }).catch(() => undefined);
+    if (!roomCodeRef.current && hydratedRef.current) {
+      const project: ProjectSnapshot = {
+        scene: sceneRef.current, blueprintId: blueprintRef.current, prefabs: next,
+      };
+      void persistSoloProject(project).catch((err) => {
+        noteSaveFailure(project, "solo", null, err instanceof Error ? err.message : String(err));
+      });
     }
-  }, []);
+  }, [persistSoloProject, noteSaveFailure]);
 
   const createPrefabFromObject = useCallback((obj: GameObjectData) => {
     if (phoneRef.current) return obj.name; // spectateur téléphone
@@ -2458,9 +3024,7 @@ export function App() {
     persistPrefabs(next);
     log(`Prefab créé : Assets/Prefabs/${obj.name}.prefab${roomCodeRef.current
       ? ` (prefab du projet de la room ${roomCodeRef.current}, sauvegardé avec lui)`
-      : isOwnerRef.current === true
-        ? " (prefab du projet solo, sauvegardé dans l'espace)"
-        : " (session invité solo : non persisté)"}`);
+      : " (prefab du projet solo, enregistré localement dans ce navigateur)"}`);
     activateTab("project"); setProjectFolder("Prefabs");
     return obj.name;
   }, [persistPrefabs, log]);
@@ -3077,7 +3641,7 @@ export function App() {
       const sel = a.scene.objects.find((o) => o.id === a.selectedId) ?? null;
       return {
         project: a.scene.name, sceneName: a.scene.name,
-        // Contexte du projet courant : "solo" (workspace propriétaire) ou
+        // Contexte du projet courant : "solo" (enregistrement local IndexedDB de ce navigateur) ou
         // "room" (projet propre à cette room). Toutes les modifications
         // et sauvegardes ne touchent que ce contexte.
         context: a.roomCode ? "room" : "solo",
@@ -3094,6 +3658,15 @@ export function App() {
         spectator: a.isPhone,
         playInteractables: a.playInteractables(),
         playHover: a.playHover,
+        // Caméra Scene / boussole d'orientation Unity (haut à droite,
+        // desktop/tablette en édition ; masquée sur téléphone
+        // spectateur, en Play et dans l'onglet Game) : projection
+        // perspective/orthographique et vue alignée courante ou null.
+        sceneCamera: {
+          projection: a.editor()?.compassState().projection ?? "perspective",
+          alignedView: a.editor()?.compassState().alignedView ?? null,
+          compassVisible: !a.isPhone && a.playState === "edit",
+        },
         // Panneaux ouverts/fermés (boutons swipe desktop/tablette) :
         // état strictement local, comme les tailles ci-dessous.
         panels: { hierarchy: a.showHierarchy, inspector: a.showInspector, bottom: a.showBottom, scope: "local-browser" },
@@ -3139,7 +3712,7 @@ export function App() {
       // ---------- Lecture ----------
       {
         name: "get_editor_state",
-        description: "État complet de l'éditeur : projet/scène et son contexte (context solo = projet solo du workspace, context room = projet propre à la room rejointe, avec soloProjectName = projet solo mis de côté intact), nombre d'objets, sélection, outil actif, snap, Play/Pause, onglets, panneaux, leurs tailles locales (panelSizes) et le docking des onglets par zone (dockLayout left/center/right/bottom + onglet actif par zone ; aucun onglet IA par défaut : il n\u2019apparaît, en zone de droite, que si l\u2019agent est activé et le toggle panneau du menu IA actif), scope local-browser : jamais synchronisés avec la room, plateforme VRChat, Blueprint ID du projet courant, propriétaire/invité, historique undo/redo, prefabs du projet courant et room (code, joueurs, micro).",
+        description: "État complet de l'éditeur : projet/scène et son contexte (context solo = projet solo enregistré localement dans ce navigateur (IndexedDB, aucun envoi serveur), context room = projet propre à la room rejointe, avec soloProjectName = projet solo mis de côté intact), nombre d'objets, sélection, outil actif, snap, Play/Pause, onglets, panneaux, leurs tailles locales (panelSizes) et le docking des onglets par zone (dockLayout left/center/right/bottom + onglet actif par zone ; aucun onglet IA par défaut : il n\u2019apparaît, en zone de droite, que si l\u2019agent est activé et le toggle panneau du menu IA actif), scope local-browser : jamais synchronisés avec la room, plateforme VRChat, Blueprint ID du projet courant, propriétaire/invité, historique undo/redo, prefabs du projet courant et room (code, joueurs, micro).",
         inputSchema: schema({}),
         annotations: { readOnly: true },
         execute: () => toolOk({ state: editorState() }),
@@ -3800,7 +4373,7 @@ export function App() {
       // ---------- Projet / scène ----------
       {
         name: "new_project",
-        description: "Crée un nouveau projet (File > New Project…) DANS LE CONTEXTE COURANT : en room, seul le projet de la room est remplacé (diffusé aux joueurs, sauvegardé dans la room) et le projet solo mis de côté n'est pas touché ; en solo, seul le projet solo est remplacé (sauvegardé dans l'espace si propriétaire) et aucune room n'est touchée. Réinitialise sélection, historique undo/redo et Blueprint ID, conserve les prefabs du projet courant. DESTRUCTIF pour le projet du contexte courant.",
+        description: "Crée un nouveau projet (File > New Project…) DANS LE CONTEXTE COURANT : en room, seul le projet de la room est remplacé (diffusé aux joueurs, sauvegardé dans la room) et le projet solo mis de côté n'est pas touché ; en solo, seul l'enregistrement solo local de ce navigateur est remplacé (IndexedDB, aucun envoi serveur) et aucune room n'est touchée. Réinitialise sélection, historique undo/redo et Blueprint ID, conserve les prefabs du projet courant. DESTRUCTIF pour le projet du contexte courant.",
         inputSchema: schema({
           name: { type: "string", description: "Nom du projet (devient le nom de la scène et des fichiers exportés)." },
           template: { type: "string", enum: ["vrchat", "empty"], description: "vrchat = map VRChat minimale valide ; empty = caméra + lumière seulement. Défaut vrchat." },
@@ -3852,13 +4425,13 @@ export function App() {
       },
       {
         name: "save_project",
-        description: "Sauvegarde le projet du contexte courant, comme Ctrl+S : en room, le projet de la room côté serveur (tout joueur) ; en solo, le projet solo dans la base intégrée de l'espace (propriétaire uniquement ; en session invité solo, renvoie l'explication et les alternatives). Ne touche jamais l'autre contexte.",
+        description: "Sauvegarde le projet du contexte courant, comme Ctrl+S : en room, le projet de la room côté serveur (tout joueur) ; en solo, uniquement l'enregistrement local IndexedDB de ce navigateur, propriétaire ou invité, sans aucun envoi serveur. Ne touche jamais l'autre contexte.",
         inputSchema: schema({}),
         annotations: { consequential: true },
         execute: async () => {
           const res = await A().saveLocal();
           if (!res.ok) fail(res.error ?? "Sauvegarde refusée.");
-          return toolOk({ saved: A().scene.name, context: res.context, roomCode: res.roomCode });
+          return toolOk({ saved: A().scene.name, context: res.context, roomCode: res.roomCode, destination: res.context === "room" ? "serveur-room" : "indexeddb-navigateur" });
         },
       },
       {
@@ -3984,7 +4557,7 @@ export function App() {
       },
       {
         name: "set_blueprint_id",
-        description: "Règle le Blueprint ID VRChat du projet du contexte courant (wrld_…, champ Content Manager de l'onglet VRChat SDK) : persisté avec le projet solo si propriétaire en solo, avec le projet de la room en room. Chaîne vide pour l'effacer.",
+        description: "Règle le Blueprint ID VRChat du projet du contexte courant (wrld_…, champ Content Manager de l'onglet VRChat SDK) : persisté avec l'enregistrement solo local en solo, avec le projet de la room en room. Chaîne vide pour l'effacer.",
         inputSchema: schema({
           blueprintId: { type: "string", description: "Blueprint ID (wrld_xxxxxxxx-…) ou chaîne vide." },
         }, ["blueprintId"]),
@@ -4146,9 +4719,11 @@ export function App() {
       },
       {
         name: "set_editor_view",
-        description: "Disposition de l'éditeur comme le menu Window et les onglets : vue centrale Scene/Game, onglet du bas (Project, Console, VRChat SDK, Room, Scripts), docking des onglets façon Unity (dockTab + dockZone left/center/right/bottom + dockIndex optionnel : déplace l'onglet dans la zone, comme le drag & drop ; dockTab seul = activer l'onglet là où il est docké), panneaux Hierarchy/Inspector/bas affichés ou masqués, tailles locales des zones (hierarchyWidth/inspectorWidth/bottomHeight/projectTreeWidth/scriptListWidth en px, mobilePanelHeight en % ; bornées, persistées dans ce navigateur uniquement, jamais synchronisées avec les autres créateurs d'une room), resetLayout pour revenir aux tailles et au docking par défaut (aucun onglet IA), agent IA (aiEnabled seul n\u2019affiche aucun onglet ; aiPanel=true, agent activé, place l\u2019onglet IA en zone de droite comme le toggle du menu IA, aiPanel=false le retire, état local), plateforme VRChat PC/Quest, dossier Project, recherche Hierarchy, et ouverture d'un dialogue (Aide, Preferences, aide VR, New Project) ou de la documentation utilisateur (Help > Documentation, /docs dans un nouvel onglet).",
+        description: "Disposition de l'éditeur comme le menu Window et les onglets, et caméra de la vue Scene comme la boussole d'orientation Unity en haut à droite (sceneView front/back/right/left/top/bottom = clic sur un axe, vue alignée face/dos/droite/gauche/dessus/dessous point focal et distance conservés ; projection perspective/orthographic = clic au centre de la boussole, Play/VR restent en perspective et le choix s'applique au retour en édition ; boussole desktop/tablette en édition, masquée sur téléphone spectateur) : vue centrale Scene/Game, onglet du bas (Project, Console, VRChat SDK, Room, Scripts), docking des onglets façon Unity (dockTab + dockZone left/center/right/bottom + dockIndex optionnel : déplace l'onglet dans la zone, comme le drag & drop ; dockTab seul = activer l'onglet là où il est docké), panneaux Hierarchy/Inspector/bas affichés ou masqués, tailles locales des zones (hierarchyWidth/inspectorWidth/bottomHeight/projectTreeWidth/scriptListWidth en px, mobilePanelHeight en % ; bornées, persistées dans ce navigateur uniquement, jamais synchronisées avec les autres créateurs d'une room), resetLayout pour revenir aux tailles et au docking par défaut (aucun onglet IA), agent IA (aiEnabled seul n\u2019affiche aucun onglet ; aiPanel=true, agent activé, place l\u2019onglet IA en zone de droite comme le toggle du menu IA, aiPanel=false le retire, état local), plateforme VRChat PC/Quest, dossier Project, recherche Hierarchy, et ouverture d'un dialogue (Aide, Preferences, aide VR, New Project) ou de la documentation utilisateur (Help > Documentation, /docs dans un nouvel onglet).",
         inputSchema: schema({
           centerTab: { type: "string", enum: ["scene", "game"], description: "Onglet central." },
+          sceneView: { type: "string", enum: [...SCENE_AXIS_VIEWS], description: "Vue alignée de la boussole Unity (clic sur un axe X rouge/Y vert/Z bleu) : front = face (-Z), back = dos (+Z), right = droite (+X), left = gauche (-X), top = dessus (+Y), bottom = dessous (-Y). Point focal et distance conservés ; refusé en Play (arrêter Play d'abord)." },
+          projection: { type: "string", enum: ["perspective", "orthographic"], description: "Projection de la vue Scene (centre de la boussole Unity) : perspective ou orthographic (orthographique, même cadrage au point focal). En Play/VR la caméra reste perspective, le choix s'applique au retour en édition." },
           bottomTab: { type: "string", enum: ["project", "console", "vrcsdk", "room", "scripts"], description: "Onglet du panneau du bas." },
           dockTab: { type: "string", enum: ["hierarchy", "scene", "game", "inspector", "ai", "project", "console", "vrcsdk", "room", "scripts"], description: "Onglet à activer (seul) ou à déplacer (avec dockZone), docking façon Unity, local à ce navigateur. ai = agent IA, onglet absent par défaut : ne se déplace/s\u2019active que s\u2019il est déjà affiché (agent activé + toggle panneau du menu IA), sinon sans effet." },
           dockZone: { type: "string", enum: ["left", "center", "right", "bottom"], description: "Zone de dépôt de dockTab (gauche/centre/droite/bas)." },
@@ -4180,6 +4755,13 @@ export function App() {
           const aiEnabledArg = asBool(args, "aiEnabled");
           const aiPanelArg = asBool(args, "aiPanel");
           const dockTab = asEnum(args, "dockTab", ["hierarchy", "scene", "game", "inspector", "ai", "project", "console", "vrcsdk", "room", "scripts"] as const);
+          const sceneView = asEnum(args, "sceneView", SCENE_AXIS_VIEWS);
+          const projection = asEnum(args, "projection", ["perspective", "orthographic"] as const);
+          if (sceneView && a.playState !== "edit") {
+            fail("Vue alignée de la boussole refusée en Play : arrête Play (set_play_state stop) puis réessaie, comme la boussole masquée en Play/Game.");
+          }
+          if (projection) a.editor()?.setProjection(projection);
+          if (sceneView) a.editor()?.alignSceneView(sceneView);
           const dockZone = asEnum(args, "dockZone", ["left", "center", "right", "bottom"] as const);
           const dockIndex = asNum(args, "dockIndex");
           let dockLayout = a.dock;
@@ -4232,6 +4814,11 @@ export function App() {
           return toolOk({
             view: {
               centerTab: centerTab ?? a.centerTab, bottomTab: bottomTab ?? a.bottomTab,
+              sceneCamera: {
+                projection: a.editor()?.compassState().projection ?? projection ?? "perspective",
+                alignedView: a.editor()?.compassState().alignedView ?? sceneView ?? null,
+                compassVisible: !a.isPhone && a.playState === "edit",
+              },
               platform: platform ?? a.platform, dialog: dialog ?? null,
               panelSizes: { ...panelSizes, scope: "local-browser" },
               dockLayout: { ...dockLayout, scope: "local-browser" },
@@ -4382,7 +4969,7 @@ export function App() {
       // ---------- Prefabs ----------
       {
         name: "create_prefab",
-        description: "Crée un prefab du projet courant depuis un objet (Assets > Create Prefab from Selected) : sauvegardé avec le projet solo si propriétaire en solo, avec le projet de la room en room. Un prefab du même nom est remplacé.",
+        description: "Crée un prefab du projet courant depuis un objet (Assets > Create Prefab from Selected) : enregistré avec le projet solo local en solo, avec le projet de la room en room. Un prefab du même nom est remplacé.",
         inputSchema: schema({ object: objProp }),
         execute: (args) => {
           const obj = resolveObject(args);
@@ -5219,13 +5806,16 @@ export function App() {
       <>
                 <div className="relative flex-1 min-h-0">
                   <div ref={attachViewport} className="absolute inset-0" />
+                  {tab === "scene" && playState === "edit" && !isPhone && (
+                    <SceneCompass editorRef={editorRef} />
+                  )}
                   <div className="viewport-hint absolute bottom-2 left-2 z-10 pointer-events-none bg-black/55 text-white/90 text-[11px] leading-snug px-2.5 py-1.5 rounded max-w-[calc(100%-72px)]">
                     {isPhone
                       ? playState === "edit"
                         ? "Spectateur : glisse pour orbiter · pince ou +/− pour zoomer · tu vois l'édition des autres en direct"
                         : "Touche un objet interactif · glisse pour regarder · joystick pour marcher"
                       : playState === "edit"
-                        ? "Alt + glisser gauche : orbiter · Alt + glisser droit, boutons +/− ou touches +/− : zoom · Outil Main (Q) + glisser : pan · Clic droit maintenu + WASD/QE : vol · F : cadrer"
+                        ? "Alt + glisser gauche : orbiter · Boussole en haut à droite : clic axe = vue alignée, centre = perspective/orthographique, glisser = orbiter · Alt + glisser droit, boutons +/− ou touches +/− : zoom · Outil Main (Q) + glisser : pan · Clic droit maintenu + WASD/QE : vol · F : cadrer"
                         : "Clique sur un objet interactif · WASD/ZQSD : marcher · glisser : regarder · Espace : sauter · Shift : courir"}
                   </div>
                   {playState !== "edit" && (
@@ -5629,7 +6219,7 @@ export function App() {
                           <label className="flex flex-col gap-1 text-[11px] text-[var(--dim)] mt-2">
                             Content Manager — Blueprint ID du projet {roomCode ? `de la room ${roomCode}` : "solo"} (wrld_…)
                             <input
-                              {...FIELDS.saveProject.blueprintId}
+                              {...FIELDS.project.blueprintId}
                               aria-label="Blueprint ID"
                               className="field mono"
                               placeholder="wrld_xxxxxxxx-… (après 1er publish)"
@@ -6138,9 +6728,21 @@ export function App() {
   // Haut de la barre de menus (pour les dropdowns fixed) : sous la
   // barre de titre maison quand elle est affichée (spacer overlay/aperçu).
   const menuBarTop = titlebar ? titlebar.spacerHeight : 0;
-  const importPercent = importProgress && importProgress.totalBytes > 0
-    ? Math.min(100, Math.floor(importProgress.doneBytes / importProgress.totalBytes * 100))
+  // Pourcentage du loader uniquement quand les octets traités sont
+  // connus (lecture/extraction) ; sinon phase indéterminée, sans faux %.
+  const mapLoadPercent = mapLoad && mapLoad.totalBytes > 0
+    ? Math.min(100, Math.floor(mapLoad.doneBytes / mapLoad.totalBytes * 100))
     : null;
+  const mapLoadPhaseLabel = mapLoad ? {
+    lecture: "Lecture",
+    extraction: "Extraction",
+    analyse: "Analyse",
+    construction: "Construction de la scène",
+    "sauvegarde-locale": "Sauvegarde locale",
+    "envoi-room": "Envoi room",
+    "reception-room": "Récupération room",
+    "restauration-locale": "Restauration locale",
+  }[mapLoad.phase] : "";
   return (
     <div className="flex flex-col h-dvh-safe bg-[var(--bg)] overflow-hidden select-none" onClick={() => { setOpenMenu(null); setContextMenu(null); setCompMenu(null); }}>
       <input
@@ -6306,7 +6908,7 @@ export function App() {
             <strong className="text-[var(--text)] text-[13px] truncate">{scene.name}</strong>
             {roomCode
               ? <span className="mono text-green-400">Room {roomCode} · {players.length}/8</span>
-              : <span className="mono text-[var(--cyan)]">Solo</span>}
+              : <span className="mono text-[var(--cyan)]">Solo local</span>}
             <span className="mono hidden lg:inline">{scene.name}.unity</span>
           </span>
         </div>
@@ -6366,7 +6968,7 @@ export function App() {
           <span className="truncate">Projet : <strong className="text-[var(--text)]">{scene.name}</strong></span>
           {roomCode
             ? <span className="mono text-green-400">Room {roomCode} · {players.length}/8</span>
-            : <span className="mono text-[var(--cyan)]">Solo</span>}
+            : <span className="mono text-[var(--cyan)]">Solo local</span>}
           <span className="mono">{scene.name}.unity</span>
         </span>
       </div>
@@ -6444,6 +7046,36 @@ export function App() {
         <div className="flex items-center gap-2 px-3 py-1.5 bg-[#3d2f16] text-amber-200 text-xs flex-none" role="status">
           <span className="flex-1">{notice}</span>
           <button type="button" aria-label="Fermer le message" onClick={() => setNotice("")}><X size={13} /></button>
+        </div>
+      )}
+
+      {/* Échec de sauvegarde serveur : projet gardé ouvert + copie locale
+          IndexedDB, réessai explicite — jamais de projet perdu (ADR-0036). */}
+      {saveFailure && (
+        <div
+          className="flex flex-wrap items-center gap-2 px-3 py-1.5 bg-[#4a1f1f] text-red-100 text-xs flex-none"
+          role="alert"
+        >
+          <span className="flex-1 min-w-[220px]">
+            Sauvegarde serveur impossible pour « {saveFailure.projectName} »
+            ({saveFailure.context === "room" ? `room ${saveFailure.roomCode}` : "projet solo"}) :
+            le projet reste ouvert et une copie locale est gardée dans ce navigateur.
+            Détail brut : {saveFailure.error}
+          </span>
+          <button
+            type="button"
+            className="btn"
+            disabled={saveFailure.retrying}
+            onClick={() => void retryFailedSave()}
+          >
+            {saveFailure.retrying ? "Nouvel essai…" : "Réessayer la sauvegarde"}
+          </button>
+          <button type="button" className="btn" onClick={() => void restoreSaveBackup()}>
+            Restaurer la copie locale
+          </button>
+          <button type="button" className="btn" onClick={dismissSaveFailure}>
+            Ignorer
+          </button>
         </div>
       )}
 
@@ -6662,9 +7294,9 @@ export function App() {
 
       {/* Barre de statut + navigation mobile */}
       <div className="flex items-center gap-3 px-3 h-[26px] bg-[var(--header)] border-t border-[var(--border)] text-[11.5px] text-[var(--dim)] flex-none pb-safe">
-        <span className="truncate max-w-[46vw] sm:max-w-none" title={roomCode ? `Projet propre à la room ${roomCode} — ton projet solo est mis de côté intact` : "Projet solo (workspace propriétaire)"}>
+        <span className="truncate max-w-[46vw] sm:max-w-none" title={roomCode ? `Projet propre à la room ${roomCode} — ton enregistrement solo local est mis de côté intact` : "Projet solo local (IndexedDB de ce navigateur, aucun envoi serveur)"}>
           Projet : <strong className="text-[var(--text)]">{scene.name}</strong>{" · "}
-          {roomCode ? <span className="mono text-green-400">Room {roomCode}</span> : <span className="mono text-[var(--cyan)]">Solo</span>}
+          {roomCode ? <span className="mono text-green-400">Room {roomCode}</span> : <span className="mono text-[var(--cyan)]">Solo local</span>}
         </span>
         <span className="hidden sm:inline">{selected ? `Sélection : ${selected.name} (${kindLabel(selected.kind)})` : "Aucune sélection"}</span>
         <span className="hidden md:inline">{scene.objects.length} GameObjects</span>
@@ -6672,7 +7304,7 @@ export function App() {
         <span className="hidden lg:inline">
           {roomCode
             ? `Multi : room ${roomCode} · ${signalingMode === "relais" ? "relais WS" : "signalisation intégrée"} · mesh P2P max 8 · solo mis de côté intact`
-            : "Solo — crée ou rejoins une room pour éditer à plusieurs (1 projet par room)"}
+            : "Solo local — aucun envoi serveur ; crée une room en copiant ce projet pour l'envoyer, ou rejoins-en une (ton local reste intact)"}
         </span>
         <span className="flex-1" />
         <span className="flex md:hidden gap-1">
@@ -6916,7 +7548,7 @@ export function App() {
                       <li>Ton projet solo mis de côté n'est <strong>pas</strong> touché : il sera restauré tel quel quand tu quitteras la room.</li>
                     </>
                   ) : (
-                    <li>Ton projet solo actuel « {scene.name} » ({scene.objects.length} GameObjects) sera remplacé{isOwner === true ? " et le projet solo sauvegardé dans l'espace sera écrasé" : " dans cette session invité"}. Aucune room n'est touchée.</li>
+                    <li>Ton projet solo actuel « {scene.name} » ({scene.objects.length} GameObjects) sera remplacé dans l'enregistrement solo local de ce navigateur. Aucun envoi serveur, aucune room touchée.</li>
                   )}
                   {playState !== "edit" && <li>Le mode Play sera arrêté.</li>}
                   <li>Sélection et historique undo/redo réinitialisés{blueprintId ? " ; Blueprint ID actuel effacé" : ""}.</li>
@@ -6943,47 +7575,62 @@ export function App() {
         </div>
       )}
 
-      {/* Progression d'import (gros zip projet / grosse scène) : lecture
-          en flux sans limite de poids, avancement visible. */}
-      {importProgress?.visible && (
-        <div className="fixed inset-0 z-[80] bg-black/55 flex items-center justify-center p-4" role="dialog" aria-label="Import en cours">
+      {/* Loader de chargement de map : overlay plein écran dès que
+          l'opération dépasse le court seuil (lecture zip, extraction,
+          analyse, construction, sauvegarde locale, envoi/récupération
+          room). Pourcentage uniquement si les octets sont connus. */}
+      {mapLoad?.visible && (
+        <div className="fixed inset-0 z-[80] bg-black/60 flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-label="Chargement de la map en cours">
           <div className="bg-[var(--surface)] border border-[var(--border)] rounded-md shadow-2xl w-full max-w-[480px] p-5 text-[13px]">
-            <h2 className="font-semibold">Ouverture de « {importProgress.fileName} »</h2>
-            <p className="text-[var(--dim)] mt-2" role="status" aria-live="polite">
-              {importProgress.message}
+            <div className="flex items-center gap-3">
+              <span className="map-load-spinner" aria-hidden="true" />
+              <div className="min-w-0">
+                <h2 className="font-semibold truncate">{mapLoad.title}</h2>
+                <p className="text-[11px] uppercase tracking-wide text-[var(--dim)]">{mapLoadPhaseLabel}</p>
+              </div>
+            </div>
+            <p className="text-[var(--dim)] mt-3" role="status" aria-live="polite">
+              {mapLoad.message}
             </p>
-            {importProgress.file && (
-              <p className="mono text-[11.5px] text-[var(--dim)] mt-1 truncate" title={importProgress.file}>
-                {importProgress.file}
+            {mapLoad.file && (
+              <p className="mono text-[11.5px] text-[var(--dim)] mt-1 truncate" title={mapLoad.file}>
+                {mapLoad.file}
               </p>
             )}
             <div
               className="mt-4 h-2.5 rounded bg-[var(--header)] overflow-hidden"
               role="progressbar"
-              aria-label="Progression de l'import"
+              aria-label="Progression du chargement de la map"
               aria-valuemin={0}
               aria-valuemax={100}
-              aria-valuenow={importPercent ?? undefined}
+              aria-valuenow={mapLoadPercent ?? undefined}
+              aria-valuetext={mapLoadPercent === null ? mapLoadPhaseLabel : `${mapLoadPercent} %`}
             >
-              <div
-                className="h-full bg-[var(--accent)] transition-[width] duration-150"
-                style={{ width: importPercent === null ? "8%" : `${Math.max(2, importPercent)}%` }}
-              />
+              {mapLoadPercent === null ? (
+                <div className="map-load-indeterminate h-full bg-[var(--accent)]" />
+              ) : (
+                <div
+                  className="h-full bg-[var(--accent)] transition-[width] duration-150"
+                  style={{ width: `${Math.max(2, mapLoadPercent)}%` }}
+                />
+              )}
             </div>
             <p className="text-[var(--dim)] mt-2 flex flex-wrap justify-between gap-2">
               <span>
-                {importProgress.totalBytes > 0
-                  ? `${formatBytes(importProgress.doneBytes)} / ${formatBytes(importProgress.totalBytes)}${importPercent !== null ? ` (${importPercent} %)` : ""}`
-                  : "Préparation…"}
-                {importProgress.totalFiles > 0
-                  ? ` · ${importProgress.doneFiles}/${importProgress.totalFiles} fichier(s)`
+                {mapLoad.totalBytes > 0
+                  ? `${formatBytes(mapLoad.doneBytes)} / ${formatBytes(mapLoad.totalBytes)} (${mapLoadPercent} %)`
+                  : "Étape en cours…"}
+                {mapLoad.totalFiles > 0
+                  ? ` · ${mapLoad.doneFiles}/${mapLoad.totalFiles} fichier(s)`
                   : ""}
               </span>
-              <span>Fichier : {formatBytes(importProgress.fileSize)}, sans limite de poids</span>
+              {mapLoad.fileSize > 0 && (
+                <span>Fichier : {formatBytes(mapLoad.fileSize)}, sans limite de poids</span>
+              )}
             </p>
-            <p className="text-[var(--dim)] mt-2">
-              Seuls les fichiers reconnus du projet sont extraits ; les assets binaires ne sont pas chargés. Ton projet courant ne changera qu'après confirmation.
-            </p>
+            {mapLoad.note && (
+              <p className="text-[var(--dim)] mt-2">{mapLoad.note}</p>
+            )}
           </div>
         </div>
       )}
@@ -7030,7 +7677,7 @@ export function App() {
                   <li>Ton projet solo mis de côté n'est <strong>pas</strong> touché : il sera restauré tel quel quand tu quitteras la room.</li>
                 </>
               ) : (
-                <li>Ton projet solo actuel « {scene.name} » ({scene.objects.length} GameObjects) sera remplacé par le projet importé{isOwner === true ? " et le projet solo sauvegardé dans l'espace sera écrasé" : " dans cette session invité"}. Aucune room n'est touchée.</li>
+                <li>Ton projet solo actuel « {scene.name} » ({scene.objects.length} GameObjects) sera remplacé par le projet importé dans l'enregistrement solo local de ce navigateur. Aucun envoi serveur, aucune room touchée.</li>
               )}
               <li>
                 Scripts : {pendingImport.result.scene.scripts.length} ({pendingImport.result.attachedScriptCount} attaché(s)) ;
@@ -7105,8 +7752,8 @@ export function App() {
             </div>
             <p className="text-[11.5px] text-[var(--dim)] mt-3">
               {isOwner === true
-                ? "Ces réglages sont sauvegardés dans l'espace (base intégrée) et retrouvés à la prochaine ouverture."
-                : "Session invité : ces réglages restent dans cette session et ne sont pas sauvegardés dans l'espace."}{" "}
+                ? "Seuls ces réglages relais/TURN/couleur sont sauvegardés côté serveur pour le propriétaire et retrouvés à la prochaine ouverture ; jamais ton projet solo, qui reste local dans ce navigateur."
+                : "Session invité : ces réglages relais/TURN restent dans cette session ; ton projet solo, lui, est quand même enregistré localement dans ce navigateur."}{" "}
               Ils s'appliquent à la prochaine connexion à une room.
               Mesh P2P : ~8 joueurs max (chaque joueur est connecté à tous les autres).
             </p>
@@ -7210,6 +7857,7 @@ export function App() {
                 ["F", "Cadrer la sélection (ou la map entière si rien n'est sélectionné)"],
                 ["Suppr", "Delete"],
                 ["Alt + glisser (gauche)", "Orbiter autour de la map / du point focal"],
+                ["Boussole (haut à droite de la vue Scene)", "Axes X rouge / Y vert / Z bleu façon Unity, suivent la caméra : clic sur un axe = vue alignée (face/dos/droite/gauche/dessus/dessous, extrémités négatives comprises), clic au centre = bascule perspective/orthographique, glisser = orbiter — sans molette ni clic milieu, boutons accessibles au clavier. Desktop/tablette en édition uniquement (pas sur téléphone spectateur, ni en Play/Game)"],
                 ["Molette / pincement trackpad", "Zoom avant / arrière"],
                 ["Alt + glisser (droit)", "Zoom"],
                 ["Boutons +/− ou touches +/−", "Zoom sans molette (appui maintenu accepté)"],

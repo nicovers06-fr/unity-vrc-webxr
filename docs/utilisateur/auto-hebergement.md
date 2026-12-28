@@ -78,7 +78,7 @@ Sans `DATABASE_URL`, ou si PostgreSQL est injoignable, le serveur démarre quand
 node server/test-standalone.mjs
 ```
 
-Sans base, le test vérifie le mode dégradé, le front, la documentation `/docs` et le relais. Avec `TEST_DATABASE_URL` pointant sur un PostgreSQL de test, il ajoute le bout en bout complet : rooms, signalisation, snapshot, workspace propriétaire contre invité.
+Sans base, le test vérifie le mode dégradé, le front, la documentation `/docs` et le relais. Avec `TEST_DATABASE_URL` pointant sur un PostgreSQL de test, il ajoute le bout en bout complet : rooms, signalisation, snapshot, configuration propriétaire contre invité, migration/purge de l'ancien solo serveur.
 
 ```bash
 node server/websocket-relay/test.mjs

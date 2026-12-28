@@ -27,7 +27,7 @@ flowchart TB
 
 Le client ne dépend d'aucun SDK privé : protocole maison `POST ./actions`. Toute évolution d'action se répercute dans `client/src/api.ts`, `server/src/actions.ts` et `server/standalone.mjs` (miroir manuel, même contrat).
 
-Actions (11) : `createRoom`, `joinRoom`, `heartbeat`, `postSignal`, `pollSignals`, `saveScene`, `getScene`, `leaveRoom`, `loadWorkspace`, `saveProject`, `savePreferences`.
+Actions (12) : `createRoom`, `joinRoom`, `heartbeat`, `postSignal`, `pollSignals`, `saveScene`, `getScene`, `leaveRoom`, `loadServerConfig`, `loadLegacySoloProject`, `clearLegacySoloProject`, `savePreferences`. Aucune action de sauvegarde du solo : le projet solo est 100 % local (IndexedDB navigateur, ADR-0037) ; `loadLegacySoloProject`/`clearLegacySoloProject` ne servent qu'à la migration unique de l'ancien solo serveur (propriétaire uniquement), puis purge.
 
 ## 2. Standalone : routes sur un port
 
@@ -38,7 +38,7 @@ Actions (11) : `createRoom`, `joinRoom`, `heartbeat`, `postSignal`, `pollSignals
 | `GET /vscode`, `/vscode/`, `/vscode/udon.d.ts`, `/vscode/UdonSharp.cs` | Clone VS Code (Monaco) et définitions de types Udon# TS/C# (ADR-0014/0018) ; `/vscode/README.md` = 404 |
 | `GET /ai/status`, `POST /ai/chat` | Statut et proxy Gemini streaming de l'agent IA (ADR-0015), clé `GEMINI_API_KEY` côté serveur uniquement |
 | `GET /logo.png`, `/favicon*.png`, `/icon-*.png`, `/og-image.png`, `/manifest.webmanifest` (+ `/assets/…`) | Logo transparent, icônes et Open Graph buildés dans `client/dist` (ADR-0017) |
-| `POST /actions` | API ci-dessus ; corps ≤ 1 Mio ; erreurs JSON françaises (400 args, 404 action inconnue, 503 base absente) |
+| `POST /actions` | API ci-dessus ; corps ≤ 32 Mio (413 JSON français au-delà, ADR-0036) ; erreurs JSON françaises (400 args, 404 action inconnue, 503 base absente) |
 | `WS /relay` | Relais de signalisation (upgrade du même serveur HTTP) |
 | `GET /health` | `{ok, service, front, database: absent|ok|erreur, docs, vscode, ai:{geminiConfigured, models, firstChunkTimeoutMs}, relay:{rooms,peers}, uptimeSec}` ; mot de passe DB et clé Gemini jamais exposés |
 | `/specs*`, `/adr*`, `*.md` hors `/docs` | **404 explicite** (garde-fou non-exposition, avant le repli SPA) |
@@ -46,7 +46,7 @@ Actions (11) : `createRoom`, `joinRoom`, `heartbeat`, `postSignal`, `pollSignals
 
 Configuration : `PORT` (défaut 18765), `HOST`/`IP` (défaut 127.0.0.1) ; les variables de la plateforme d'hébergement, capturées avant chargement du `.env`, ont priorité sur le `.env`. `DATABASE_URL` obligatoire pour rooms/workspace. `GEMINI_API_KEY` optionnelle (repli Gemini de l'agent IA, ADR-0015 ; absente = repli désactivé proprement), `GEMINI_INTERACTIONS_URL` pour surcharger l'endpoint. En-têtes `x-content-type-options: nosniff`, `referrer-policy: same-origin`. Arrêt propre SIGTERM/SIGINT.
 
-Mode dégradé sans base : front + docs + clone VS Code + proxy IA + relais + health actifs, `loadWorkspace` invité standalone, actions rooms en 503 français ; nouvelle tentative DB au plus toutes les 10 s, reprise sans redémarrage.
+Mode dégradé sans base : front + docs + clone VS Code + proxy IA + relais + health actifs, `loadServerConfig` invité standalone (solo local navigateur utilisable), actions rooms en 503 français ; nouvelle tentative DB au plus toutes les 10 s, reprise sans redémarrage.
 
 ## 3. Propriétaire / invité
 
@@ -64,7 +64,7 @@ Mode dégradé sans base : front + docs + clone VS Code + proxy IA + relais + he
 erDiagram
     rooms {
         text code_hash PK "SHA-256 du code, jamais en clair"
-        text scene_json "projet de la room (scène+scripts), ≤ 600 000 car."
+        text scene_json "projet de la room (scène+scripts, clair ou gz1: compressé), ≤ 16 M car."
         text blueprint_id "Blueprint ID du projet de la room (0004)"
         text prefabs_json "prefabs du projet de la room (0004)"
         int scene_version

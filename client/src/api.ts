@@ -5,6 +5,20 @@
 // Les types ci-dessous reflètent le contrat de server/src/actions.ts
 // (espace, SQLite) et de server/standalone.mjs (auto-hébergé, PostgreSQL) :
 // toute évolution d'une action se répercute ici et dans les deux serveurs.
+//
+// Gros projets de ROOM (ADR-0036) : sceneJson/prefabsJson sont compressés
+// gzip+base64 (préfixe gz1:, projectPayload.ts) à cette frontière quand
+// ils sont gros, stockés tels quels par les deux serveurs (chaîne opaque)
+// et décompressés ici à la réception. Le reste du client ne voit que du
+// JSON en clair. Les actions idempotentes (sauvegardes room, lectures)
+// sont réessayées sur erreur réseau ou HTTP 502/503/504 (proxy alwaysdata).
+//
+// Projet solo 100 % local (ADR-0037) : aucune action ne sauvegarde le
+// solo côté serveur. Le serveur ne sert qu'aux rooms (projet partagé),
+// au relais/signalisation et aux préférences relais/TURN du propriétaire.
+// Seules exceptions héritées, une fois par navigateur : lire l'ancien
+// solo serveur pour le migrer en IndexedDB, puis purger cette copie.
+import { decodeProjectPayload, encodeProjectPayload } from "./projectPayload";
 
 // Aucun pseudo reçu : le serveur reconnaît le créateur synchronisé,
 // mais ne rediffuse le pseudo de personne aux clients.
@@ -19,7 +33,9 @@ export interface Peer {
 export interface ActionContract {
   // 1 projet par room : create/join/save/get transportent le projet
   // complet de la room (scène + Blueprint ID + prefabs du projet),
-  // distinct du projet solo (loadWorkspace/saveProject).
+  // distinct du projet solo local (localSoloProject.ts, IndexedDB).
+  // Créer une room en copiant le solo est le seul envoi du projet
+  // local vers le serveur ; rejoindre une room n'envoie pas le solo.
   createRoom: {
     request: { pseudo: string; peerId: string; color: string; sceneJson: string; blueprintId?: string; prefabsJson?: string };
     response: { ok: boolean; code: string; peers: Peer[]; sceneJson: string; blueprintId: string; prefabsJson: string; sceneVersion: number; error: string | null };
@@ -48,16 +64,15 @@ export interface ActionContract {
     request: { code: string; peerId: string };
     response: { ok: boolean; sceneJson: string; blueprintId: string; prefabsJson: string; sceneVersion: number };
   };
-  loadWorkspace: {
+  // Configuration serveur uniquement (propriétaire/invité, standalone,
+  // couleur, relais, TURN) : jamais le projet solo, qui vit en local.
+  // Pas de pseudo : il ne vit que dans le localStorage du navigateur de
+  // chacun (pseudoStorage.ts), jamais côté serveur.
+  loadServerConfig: {
     request: Record<string, never>;
     response: {
       isOwner: boolean;
       standalone: boolean;
-      sceneJson: string;
-      prefabsJson: string;
-      blueprintId: string;
-      // Pas de pseudo : il ne vit que dans le localStorage du navigateur
-      // de chacun (pseudoStorage.ts), jamais côté serveur.
       color: string;
       relayUrl: string;
       turnUrl: string;
@@ -65,8 +80,23 @@ export interface ActionContract {
       turnCred: string;
     };
   };
-  saveProject: {
-    request: { sceneJson?: string; prefabsJson?: string; blueprintId?: string };
+  // Migration douce, une fois : ancien solo serveur du propriétaire,
+  // récupéré uniquement si ce navigateur n'a pas encore de projet local.
+  loadLegacySoloProject: {
+    request: Record<string, never>;
+    response: {
+      ok: boolean;
+      isOwner: boolean;
+      hasProject: boolean;
+      sceneJson: string;
+      prefabsJson: string;
+      blueprintId: string;
+      error: string | null;
+    };
+  };
+  // Après écriture locale réussie du solo migré : purge la copie serveur.
+  clearLegacySoloProject: {
+    request: Record<string, never>;
     response: { ok: boolean; error: string | null };
   };
   savePreferences: {
@@ -82,7 +112,56 @@ export interface ActionContract {
 export type ApiRequest<K extends keyof ActionContract> = ActionContract[K]["request"];
 export type ApiResponse<K extends keyof ActionContract> = ActionContract[K]["response"];
 
-async function callAction<K extends keyof ActionContract>(action: K, args: ApiRequest<K>): Promise<ApiResponse<K>> {
+// Actions réessayées automatiquement : idempotentes (réécrire le même
+// projet, relire) — jamais createRoom (créerait plusieurs rooms) ni
+// postSignal (doublons de signalisation).
+const RETRYABLE_ACTIONS = new Set([
+  "saveScene", "loadServerConfig", "loadLegacySoloProject",
+  "clearLegacySoloProject", "getScene", "heartbeat", "pollSignals",
+]);
+const RETRY_DELAYS_MS = [600, 1500];
+
+// Champs projet compressés à l'envoi / décompressés à la réception.
+const ENCODE_REQUEST_FIELDS: Record<string, string[]> = {
+  createRoom: ["sceneJson", "prefabsJson"],
+  saveScene: ["sceneJson", "prefabsJson"],
+};
+const DECODE_RESPONSE_FIELDS: Record<string, string[]> = {
+  createRoom: ["sceneJson", "prefabsJson"],
+  joinRoom: ["sceneJson", "prefabsJson"],
+  getScene: ["sceneJson", "prefabsJson"],
+  loadLegacySoloProject: ["sceneJson", "prefabsJson"],
+};
+
+async function encodeRequestArgs(action: string, args: unknown): Promise<unknown> {
+  const fields = ENCODE_REQUEST_FIELDS[action];
+  if (!fields || !args || typeof args !== "object") return args;
+  const out: Record<string, unknown> = { ...(args as Record<string, unknown>) };
+  for (const field of fields) {
+    if (typeof out[field] === "string") out[field] = await encodeProjectPayload(out[field]);
+  }
+  return out;
+}
+
+async function decodeResponseData(action: string, data: unknown): Promise<unknown> {
+  const fields = DECODE_RESPONSE_FIELDS[action];
+  if (!fields || !data || typeof data !== "object") return data;
+  const out: Record<string, unknown> = { ...(data as Record<string, unknown>) };
+  for (const field of fields) {
+    if (typeof out[field] === "string" && out[field]) out[field] = await decodeProjectPayload(out[field]);
+  }
+  return out;
+}
+
+class HttpActionError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
+
+async function callActionOnce<K extends keyof ActionContract>(action: K, args: unknown): Promise<ApiResponse<K>> {
   const endpoint = new URL("./actions", window.location.href);
   let res: Response;
   try {
@@ -91,8 +170,9 @@ async function callAction<K extends keyof ActionContract>(action: K, args: ApiRe
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ action, args }),
     });
-  } catch {
-    throw new Error("Serveur injoignable : vérifie ta connexion puis réessaie.");
+  } catch (err) {
+    const raw = err instanceof Error ? err.message : String(err);
+    throw new Error(`Serveur injoignable : vérifie ta connexion puis réessaie. Détail brut : ${raw}`);
   }
   let body: unknown = null;
   try {
@@ -108,12 +188,29 @@ async function callAction<K extends keyof ActionContract>(action: K, args: ApiRe
         : typeof record.message === "string" && record.message
           ? record.message
           : `Le serveur a refusé l'action ${action} (HTTP ${res.status}).`;
-    throw new Error(message);
+    throw new HttpActionError(message, res.status);
   }
   if (!("data" in record)) {
     throw new Error(`Réponse serveur inattendue pour l'action ${action}.`);
   }
-  return record.data as ApiResponse<K>;
+  return (await decodeResponseData(action, record.data)) as ApiResponse<K>;
+}
+
+async function callAction<K extends keyof ActionContract>(action: K, args: ApiRequest<K>): Promise<ApiResponse<K>> {
+  const encodedArgs = await encodeRequestArgs(action, args);
+  const attempts = RETRYABLE_ACTIONS.has(action) ? RETRY_DELAYS_MS.length + 1 : 1;
+  let lastError: unknown = null;
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    try {
+      return await callActionOnce(action, encodedArgs);
+    } catch (err) {
+      lastError = err;
+      const retryable = !(err instanceof HttpActionError) || [502, 503, 504].includes(err.status);
+      if (!retryable || attempt === attempts - 1) throw err;
+      await new Promise((resolve) => { setTimeout(resolve, RETRY_DELAYS_MS[attempt]); });
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error(`Action ${action} impossible.`);
 }
 
 type ApiClient = { [K in keyof ActionContract]: (args: ApiRequest<K>) => Promise<ApiResponse<K>> };

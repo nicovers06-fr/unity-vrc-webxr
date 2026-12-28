@@ -51,13 +51,13 @@ Dans les deux modes, création/jonction/heartbeat/snapshot passent par les actio
 
 ## 4. Synchronisation du projet remote (fluide) — et solo jamais synchronisé
 
-- **Solo** : aucune diffusion, aucune lecture/écriture room ; autosave workspace propriétaire uniquement (ou session invité). Édition solo invisible des autres, par construction (l'autosave est strictement par contexte, timers revérifiés au déclenchement).
+- **Solo** : aucune diffusion, aucune lecture/écriture room, aucun envoi serveur ; autosave uniquement dans l'IndexedDB du navigateur (propriétaire et invité, ADR-0037). Seul envoi du projet local : création d'une room en le copiant. Rejoindre = enregistrement local intact mis de côté, map de la room affichée/éditée, restauration intacte à la sortie. Édition solo invisible des autres, par construction (l'autosave est strictement par contexte, timers revérifiés au déclenchement).
 - **Remote, chemin chaud** : toute mutation locale en room produit des **ops incrémentales** (`diffProject` : `upsertObject` / `deleteObject` / `order` ordre complet des objets dès qu'il change — réordonnancement Hierarchy ADR-0033, un déplacement pur ne change aucun objet / `meta` nom+scripts+Blueprint+prefabs) diffusées en DataChannel `{t:"ops", ops}`, **throttlées à 50 ms** leading+trailing (pas débouncées : un drag est visible en continu chez les autres, ~20 envois/s, seuls les objets modifiés voyagent). Réception : `applyProjectOps` sur le projet de la room, réconciliation 3D par id, pas de rechargement de scène, historique local non pollué.
 - **Remote, snapshot serveur** : `saveScene` du projet complet (scène + Blueprint ID + prefabs), débouncé 900 ms, version incrémentée, `updatedBy` = peerId. Flush explicite à Ctrl+S, à la sortie de room et à New Project en room (avec diffusion `{t:"project"}`).
 - Heartbeat renvoie `sceneVersion`/`sceneUpdatedBy` : version supérieure d'un autre pair → `getScene` puis application du projet de la room (hors Play) — filet de sécurité si des ops ont été manquées (coupure P2P, arrivant tardif entre deux snapshots).
 - Arrivant tardif : projet complet de `joinRoom`, puis ops en direct.
 - Conflits : dernier écrivain gagne, par objet pour les ops (pas d'OT/CRDT — limite connue assumée, coordination vocale).
-- Plafonds : scène 600 000 caractères, prefabs 600 000, Blueprint 128 (schéma d'action) ; corps HTTP standalone ≤ 1 Mio.
+- Plafonds (ADR-0036) : scène/prefabs 16 M caractères (payloads compressés gzip+base64 `gz1:` côté client, stockés opaques), Blueprint 128 (schéma d'action) ; corps HTTP standalone ≤ 32 Mio (413 JSON français au-delà, jamais de socket détruite) ; retry client 502/503/504 sur actions idempotentes.
 - Tests : `client/test-project-sync.ts` (diff/apply/convergence/solo intact) ; scénario isolation A/B/solo dans `server/test-standalone.mjs` avec PostgreSQL réel.
 
 ## 5. Présence et vocal

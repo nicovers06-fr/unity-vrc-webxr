@@ -311,7 +311,7 @@ export interface UsePwa {
 }
 
 /**
- * État PWA de l'éditeur. `standalone` vient de loadWorkspace (serveur
+ * État PWA de l'éditeur. `standalone` vient de loadServerConfig (serveur
  * auto-hébergé) : tant qu'il est faux, aucun service worker n'est
  * enregistré (espace Muse). `onLaunchFiles` reçoit les fichiers
  * ouverts depuis l'OS par l'app installée (.zip projet, .unity/.json).
@@ -350,7 +350,7 @@ export function usePwa(opts: {
   }, []);
 
   // Invite d'installation : capturée dès qu'elle arrive (elle peut
-  // précéder la réponse loadWorkspace), mais jamais déclenchée hors
+  // précéder la réponse loadServerConfig), mais jamais déclenchée hors
   // standalone — le menu Help gère ce cas avec un message clair.
   useEffect(() => {
     const onBeforeInstall = (event: Event) => {

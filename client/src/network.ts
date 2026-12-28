@@ -311,16 +311,25 @@ export class RoomNetwork {
     return true;
   }
 
+  // Dernière erreur brute de sauvegarde room (null si la dernière a
+  // réussi) : l'UI l'affiche en français + détail, copie locale à l'appui.
+  lastSaveError: string | null = null;
+
   // Sauvegarde le projet complet de CETTE room (et d'elle seule).
-  async saveProject(project: RoomProject): Promise<number> {
+  async saveRoomProject(project: RoomProject): Promise<number> {
     if (!this.code) return 0;
     try {
       const res = await api.saveScene({
         code: this.code, peerId: this.peerId,
         sceneJson: project.sceneJson, blueprintId: project.blueprintId, prefabsJson: project.prefabsJson,
       });
-      return res.sceneVersion;
-    } catch { return 0; }
+      if (res.ok) { this.lastSaveError = null; return res.sceneVersion; }
+      this.lastSaveError = "sauvegarde room refusée par le serveur (session expirée ?)";
+      return 0;
+    } catch (err) {
+      this.lastSaveError = err instanceof Error ? err.message : String(err);
+      return 0;
+    }
   }
   async fetchProject(): Promise<(RoomProject & { sceneVersion: number }) | null> {
     if (!this.code) return null;

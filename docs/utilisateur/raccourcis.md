@@ -51,6 +51,7 @@ Sur macOS, **Cmd** remplace Ctrl pour ces raccourcis.
 | Geste | Action |
 | --- | --- |
 | **Alt + glisser gauche** | Orbiter autour du point focal |
+| **Boussole (haut à droite de la vue Scene)** | Axes X rouge / Y vert / Z bleu façon Unity suivant la caméra : clic sur un axe = vue alignée (face/dos/droite/gauche/dessus/dessous), clic au centre = bascule perspective/orthographique, glisser = orbiter — sans molette ni clic milieu, boutons accessibles au clavier ; desktop/tablette en édition uniquement (pas sur téléphone spectateur, ni en Play/Game) |
 | **Molette** / pincement trackpad | Zoom avant / arrière (vers le curseur) |
 | **Alt + glisser droit** | Zoom |
 | **Boutons +/−** (bas à droite de la vue) | Zoom sans molette, appui maintenu accepté |

@@ -6,7 +6,7 @@
 
 C'est le fonctionnement confirmé de l'éditeur :
 
-- **Ton projet solo** (celui que tu édites sans room) n'est **jamais synchronisé** : il n'est envoyé à personne, aucune room ne peut l'écraser, et tes éditions solo sont invisibles des autres. Il est sauvegardé uniquement dans ton workspace propriétaire (ou ta session, en invité).
+- **Ton projet solo** (celui que tu édites sans room) n'est **jamais synchronisé** : il n'est envoyé à personne, aucune room ne peut l'écraser, et tes éditions solo sont invisibles des autres. Il est enregistré uniquement dans l'IndexedDB de ce navigateur. Le seul envoi a lieu au moment où tu décides de créer une room en le copiant ; si tu rejoins une room, ton enregistrement local reste intact de côté, tu vois et édites la map de la room, et tu retrouves ton local tel quel en quittant.
 - **Chaque room a SON projet** (projet remote) : scène, scripts, Blueprint ID et prefabs propres à cette room, sauvegardés côté serveur dans la room. Deux rooms = deux projets indépendants : modifier l'une ne touche ni l'autre ni ton solo.
 - **Entrer dans une room** met ton projet solo de côté, intact. **Quitter la room** sauvegarde le projet de la room puis **restaure ton solo tel quel**. Revenir dans la room avec son code retrouve son projet.
 - Le contexte courant est affiché en permanence (barre de menus et barre de statut) : **Projet : nom · Solo** ou **Projet : nom · Room MAP-XXXX-XXXX**.

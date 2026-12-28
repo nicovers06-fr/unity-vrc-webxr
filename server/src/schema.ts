@@ -2,7 +2,8 @@ import { integer, real, sqliteTable, text } from "drizzle-orm/sqlite-core";
 
 // 1 projet par room : chaque room porte SON projet complet (scène +
 // scripts dans scene_json, Blueprint ID, prefabs du projet), totalement
-// distinct du projet solo de workspace_state et des autres rooms.
+// distinct du projet solo LOCAL (IndexedDB du navigateur, ADR-0037) et
+// des autres rooms.
 export const rooms = sqliteTable("rooms", {
   codeHash: text("code_hash").primaryKey(),
   sceneJson: text("scene_json").notNull(),
@@ -25,9 +26,11 @@ export const peers = sqliteTable("peers", {
   lastSeen: integer("last_seen").notNull(),
 });
 
-// Projet + préférences du propriétaire, stockés dans la base intégrée de
-// l'espace (remplace l'ancien stockage navigateur, qui bloquait la
-// publication du lien public). Une seule ligne : id = "main".
+// Préférences relais/TURN/couleur du propriétaire + ancien solo serveur
+// en attente de migration locale (scene_json/prefabs_json/blueprint_id,
+// purgés après récupération, ADR-0037). Le projet solo courant n'est
+// jamais écrit ici : il vit dans l'IndexedDB du navigateur. Une seule
+// ligne : id = "main".
 export const workspaceState = sqliteTable("workspace_state", {
   id: text("id").primaryKey(),
   sceneJson: text("scene_json").notNull().default(""),

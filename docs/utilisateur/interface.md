@@ -12,6 +12,16 @@ L'éditeur reprend la disposition par défaut d'Unity. De haut en bas, de gauche
 
 **Sur tablette** (768 px de large et plus) **et sur PC**, rien ne change : même interface complète et mêmes droits d'édition. Le menu **Window** permet d'afficher ou masquer chaque panneau, d'ouvrir directement le panneau VRChat SDK, Room & Vocal ou la Console, et d'**ouvrir le clone de VS Code** avec les scripts du projet (auto-hébergé ; voir [Scripts](scripts.md)).
 
+## La boussole d'orientation (vue Scene)
+
+En **haut à droite de la vue Scene**, comme dans Unity, la **boussole d'orientation** montre les axes de la map : **X en rouge, Y en vert, Z en bleu**, avec les extrémités négatives en petits cercles. Elle tourne en temps réel avec ta caméra : les axes de derrière sont atténués.
+
+- **Clique un axe** (ou son extrémité négative) pour **aligner la vue** : face, dos, droite, gauche, dessus ou dessous. Le point que tu regardes et la distance ne bougent pas, seule l'orientation s'aligne ; l'axe actif est entouré de blanc.
+- **Clique le cube au centre** pour basculer entre **Perspective** et **Orthographique** (le libellé sous la boussole indique le mode courant). En orthographique, les parallèles restent parallèles, pratique pour aligner des objets ; le cadrage au centre, le zoom (boutons +/−, touches +/−), le pan et le gizmo fonctionnent comme en perspective. Play et la VR restent toujours en perspective ; ton choix est retrouvé en revenant en édition.
+- **Glisse la boussole** pour orbiter autour du point focal, sans molette ni clic milieu. Chaque axe et le centre sont aussi des boutons accessibles au clavier.
+
+La boussole n'apparaît que sur **tablette et PC, en édition, dans l'onglet Scene** : pas sur téléphone (mode spectateur, vue 3D seule), ni en Play, ni dans l'onglet Game — comme dans Unity. C'est un état de vue local à ton navigateur, jamais synchronisé avec les autres créateurs d'une room.
+
 ## Fermer et rouvrir les panneaux (desktop/tablette)
 
 Sur **tablette et PC**, chaque panneau a un **petit bouton détaché** à côté de lui : bouton **vertical** pour le panneau de gauche (Hierarchy) et celui de droite (Inspector), bouton **horizontal** pour le panneau du bas (Project / Console…). Clique dessus : le panneau se ferme avec une **animation de swipe** (il glisse vers son bord) et la vue 3D prend la place. Le même bouton **reste visible panneau fermé**, collé au bord de l'écran : clique-le pour rouvrir le panneau, qui revient **à sa taille précédente** avec l'animation inverse. Le menu **Window** (Hierarchy / Inspector / Project / Console) fait la même chose.

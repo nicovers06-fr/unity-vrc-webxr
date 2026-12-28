@@ -4,7 +4,7 @@
 //
 // Sans PostgreSQL disponible, le test vérifie le mode dégradé honnête :
 //   1. DATABASE_URL absent  -> /health database:"absent", front servi,
-//      loadWorkspace invité, createRoom = erreur claire en français (503),
+//      loadServerConfig invité, createRoom = erreur claire en français (503),
 //      relais WebSocket /relay fonctionnel, le tout sur le même port.
 //      Documentation : /docs + pages liées en 200 (rendu et .md brut),
 //      specs fonctionnelles et ADR du repo en 404 sous toutes leurs URL.
@@ -16,9 +16,10 @@
 //     node server/test-standalone.mjs
 //
 // ajoute le bout en bout complet : createRoom/joinRoom/heartbeat/
-// postSignal/pollSignals/saveScene/getScene, workspace propriétaire local
-// vs invité via reverse-proxy (TURN jamais exposé), et le scénario
-// 1 projet par room : room A nommée/modifiée, solo intact, room B
+// postSignal/pollSignals/saveScene/getScene, configuration propriétaire
+// vs invité via reverse-proxy (TURN jamais exposé), migration unique de
+// l'ancien solo serveur puis purge, et le scénario 1 projet par room :
+// room A nommée/modifiée, ancien solo intact jusqu'à purge, room B
 // différente, retour dans A = son projet retrouvé.
 // Nécessite Node >= 22 (WebSocket + fetch globaux côté test) ; le serveur
 // lui-même tourne sous Node >= 18 (+ pilote pg installé).
@@ -339,12 +340,36 @@ try {
   await checkFront(health);
   await checkDocs(health);
   await checkVsCode(health);
-  const wsGuest = await action('loadWorkspace', {});
-  check('sans base : loadWorkspace invité standalone (éditeur ouvrable en solo)',
+  const wsGuest = await action('loadServerConfig', {});
+  check('sans base : loadServerConfig invité standalone (éditeur ouvrable en solo)',
     wsGuest.isOwner === false && wsGuest.standalone === true);
   const noDb = await actionRaw('createRoom', { pseudo: 'Nico', peerId: 'peer-aaaa', color: '#ff7a1a', sceneJson: '{}' });
   check('sans base : createRoom = 503 erreur claire en français',
     noDb.status === 503 && /DATABASE_URL/.test(noDb.body.error ?? ''), noDb.body.error);
+  // Gros projet (bug 2026-12-28 : import 220 objets/22 scripts -> 502) :
+  // un corps de 2 Mio n'est plus détruit (ancien plafond 1 Mio), et un
+  // corps au-delà de 32 Mio reçoit un 413 JSON français propre.
+  const bigScene = JSON.stringify({ name: 'Gros projet', objects: [], padding: 'x'.repeat(2 * 1024 * 1024) });
+  const bigSave = await actionRaw('createRoom', {
+    pseudo: 'Nico', peerId: 'peer-big', color: '#ff7a1a',
+    sceneJson: bigScene, prefabsJson: '[]', blueprintId: '',
+  });
+  check('gros projet room : corps 2 Mio accepté (503 sans base en JSON, pas de connexion détruite/502)',
+    bigSave.status === 503 && /DATABASE_URL/.test(bigSave.body.error ?? ''),
+    `HTTP ${bigSave.status} ${JSON.stringify(bigSave.body).slice(0, 160)}`);
+  const hugeRes = await fetch(`${BASE}/actions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ action: 'createRoom', args: { pseudo: 'Nico', peerId: 'peer-big', color: '#ff7a1a', sceneJson: 'y'.repeat(33 * 1024 * 1024) } }),
+  });
+  const hugeBody = await hugeRes.json();
+  check('corps > 32 Mio : 413 JSON français (jamais de socket détruite)',
+    hugeRes.status === 413 && /trop volumineux/.test(hugeBody.error ?? ''),
+    `HTTP ${hugeRes.status} ${hugeBody.error ?? ''}`);
+  const soloSave = await actionRaw('saveProject', { sceneJson: '{}' });
+  check('solo local : action saveProject absente du serveur (aucun envoi solo possible)',
+    soloSave.status === 404 && /action inconnue/.test(soloSave.body.error ?? ''),
+    `HTTP ${soloSave.status} ${soloSave.body.error ?? ''}`);
   // Agent IA sans clé : statut booléen, flux SSE d'erreur française,
   // aucune clé dans les réponses.
   const aiStatus = await (await fetch(`${BASE}/ai/status`)).json();
@@ -542,8 +567,21 @@ try {
     // --- 1 projet par room : A nommée/modifiée, solo intact, B différente,
     // retour dans A = projet de A retrouvé. Le solo n'est jamais
     // synchronisé ni écrasé par un projet remote.
-    const soloScene = JSON.stringify({ name: 'Projet Solo', objects: [], scripts: [] });
-    await action('saveProject', { sceneJson: soloScene, prefabsJson: '[]', blueprintId: 'wrld_solo' });
+    const soloScene = JSON.stringify({ name: 'Ancien Projet Solo Serveur', objects: [], scripts: [] });
+    const pg = (await import('pg')).default;
+    const seedClient = new pg.Client({ connectionString: process.env.TEST_DATABASE_URL });
+    await seedClient.connect();
+    await seedClient.query(
+      `INSERT INTO workspace_state (id, scene_json, prefabs_json, blueprint_id, updated_at)
+       VALUES ('main', $1, '[]', 'wrld_solo', $2)
+       ON CONFLICT (id) DO UPDATE SET scene_json = EXCLUDED.scene_json,
+         prefabs_json = EXCLUDED.prefabs_json, blueprint_id = EXCLUDED.blueprint_id`,
+      [soloScene, Date.now()],
+    );
+    await seedClient.end();
+    const legacyGuest = await action('loadLegacySoloProject', {}, { 'x-forwarded-for': '203.0.113.7' });
+    check('ancien solo serveur : invité ne le reçoit jamais',
+      legacyGuest.ok === false && legacyGuest.sceneJson === '');
     const sceneA = JSON.stringify({ name: 'Projet Room A', objects: [{ id: 'a1', name: 'CubeA' }], scripts: [] });
     const roomA = await action('createRoom', {
       pseudo: 'Nico', peerId: 'peer-aaaa', color: '#ff7a1a',
@@ -556,9 +594,10 @@ try {
       code: roomA.code, peerId: 'peer-aaaa', sceneJson: sceneAv2,
       blueprintId: 'wrld_a2', prefabsJson: '[{"name":"PrefabA2","data":{"id":"pa2"}}]',
     });
-    const soloAfterA = await action('loadWorkspace', {});
-    check('solo intact après création + édition de la room A',
-      soloAfterA.sceneJson === soloScene && soloAfterA.blueprintId === 'wrld_solo');
+    const soloAfterA = await action('loadLegacySoloProject', {});
+    check('ancien solo intact après création + édition de la room A (migration pas encore faite)',
+      soloAfterA.ok === true && soloAfterA.hasProject === true
+      && soloAfterA.sceneJson === soloScene && soloAfterA.blueprintId === 'wrld_solo');
     const sceneB = JSON.stringify({ name: 'Projet Room B', objects: [], scripts: [] });
     const roomB = await action('createRoom', {
       pseudo: 'Nico', peerId: 'peer-aaaa', color: '#ff7a1a',
@@ -573,26 +612,50 @@ try {
     const backInB = await action('joinRoom', { code: roomB.code, pseudo: 'Ruby', peerId: 'peer-dddd', color: '#2dd4ee' });
     check('room B inchangée par les éditions de A',
       backInB.ok === true && backInB.sceneJson === sceneB && backInB.blueprintId === '');
-    const soloFinal = await action('loadWorkspace', {});
-    check('solo toujours intact après A + B (jamais synchronisé)',
+    const soloFinal = await action('loadLegacySoloProject', {});
+    check('ancien solo toujours intact après A + B (jamais synchronisé par les rooms)',
       soloFinal.sceneJson === soloScene && soloFinal.blueprintId === 'wrld_solo');
-    const wsOwner = await action('loadWorkspace', {});
-    check('loadWorkspace loopback = propriétaire, standalone', wsOwner.isOwner === true && wsOwner.standalone === true);
+    // Gros projet synthétique > anciens plafonds (600 000 car. / 1 Mio) :
+    // sauvegardé et relu en entier, sans troncature.
+    const bigSoloScene = JSON.stringify({
+      name: 'Portfolio XR synthétique',
+      objects: Array.from({ length: 220 }, (_, i) => ({ id: `o${i}`, name: `GameObject (${i})`, padding: 'z'.repeat(6000) })),
+      scripts: Array.from({ length: 22 }, (_, i) => ({ id: `s${i}`, code: 'c'.repeat(20000) })),
+    });
+    check('gros projet synthétique > 1 Mio', bigSoloScene.length > 1024 * 1024, `${bigSoloScene.length} caractères`);
+    const bigRoom = await action('createRoom', {
+      pseudo: 'Nico', peerId: 'peer-big', color: '#ff7a1a',
+      sceneJson: bigSoloScene, prefabsJson: '[]', blueprintId: 'wrld_big',
+    });
+    const bigLoaded = await action('getScene', { code: bigRoom.code, peerId: 'peer-big' });
+    check('gros projet room : createRoom + relecture exacts (aucune troncature)',
+      bigRoom.ok === true && bigLoaded.sceneJson === bigSoloScene && bigLoaded.blueprintId === 'wrld_big',
+      `relu ${bigLoaded.sceneJson.length}/${bigSoloScene.length} caractères`);
+    const wsOwner = await action('loadServerConfig', {});
+    check('loadServerConfig loopback = propriétaire, standalone, sans projet solo', wsOwner.isOwner === true && wsOwner.standalone === true && !('sceneJson' in wsOwner));
     // Le pseudo n'est JAMAIS une préférence serveur : même envoyé par un
-    // ancien client, il est ignoré/purgé et absent de loadWorkspace
+    // ancien client, il est ignoré/purgé et absent de loadServerConfig
     // (propriétaire comme invité) — il ne vit que dans le localStorage
     // du navigateur de chacun.
     await action('savePreferences', { pseudo: 'Nico', color: '#ff7a1a', relayUrl: '', turnUrl: 'turn:exemple.fr:3478', turnUser: 'u', turnCred: 'secret-test' });
-    const wsAfterPrefs = await action('loadWorkspace', {});
-    check('pseudo absent de loadWorkspace propriétaire (jamais stocké serveur)',
+    const wsAfterPrefs = await action('loadServerConfig', {});
+    check('pseudo absent de loadServerConfig propriétaire (jamais stocké serveur)',
       !('pseudo' in wsAfterPrefs));
-    const guest = await action('loadWorkspace', {}, { 'x-forwarded-for': '203.0.113.7' });
-    check('loadWorkspace via reverse-proxy = invité, TURN jamais exposé, aucun pseudo',
-      guest.isOwner === false && guest.turnCred === '' && guest.turnUrl === '' && !('pseudo' in guest));
+    const guest = await action('loadServerConfig', {}, { 'x-forwarded-for': '203.0.113.7' });
+    check('loadServerConfig via reverse-proxy = invité, TURN jamais exposé, aucun pseudo ni projet',
+      guest.isOwner === false && guest.turnCred === '' && guest.turnUrl === '' && !('pseudo' in guest) && !('sceneJson' in guest));
     const guestSave = await action('savePreferences',
       { color: '#fff', relayUrl: '', turnUrl: '', turnUser: '', turnCred: '' },
       { 'x-forwarded-for': '203.0.113.7' });
     check('savePreferences invité refusé', guestSave.ok === false);
+    const clearGuest = await action('clearLegacySoloProject', {}, { 'x-forwarded-for': '203.0.113.7' });
+    check('purge ancien solo : invité refusé', clearGuest.ok === false);
+    const cleared = await action('clearLegacySoloProject', {});
+    const legacyAfterClear = await action('loadLegacySoloProject', {});
+    check('migration douce : purge propriétaire efface scène/prefabs/blueprint hérités',
+      cleared.ok === true && legacyAfterClear.ok === true
+      && legacyAfterClear.hasProject === false && legacyAfterClear.sceneJson === ''
+      && legacyAfterClear.prefabsJson === '[]' && legacyAfterClear.blueprintId === '');
     await checkRelay(created.code);
     srv.kill('SIGTERM'); await wait(500);
   } else {

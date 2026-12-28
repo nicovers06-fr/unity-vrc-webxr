@@ -11,7 +11,23 @@ import { isLightKind, isMeshKind, type GameObjectData, type SceneData, type Vec3
 import { normalizeMaterial, shaderSpec } from "./shaders";
 import { DEFAULT_GROUND_TEXTURE_ID, renderDefaultGroundPixels } from "./groundTexture";
 import { ViewportResizeGate } from "./viewportResize";
+import {
+  alignedSceneView, orthoHalfHeight, projectCompassAxes, SCENE_VIEW_SPECS,
+  toggleSceneProjection,
+  type ProjectedCompassAxis, type SceneAxisView, type SceneProjection, type Vec3Tuple,
+} from "./sceneCompassModel";
 import type { InteractableInfo } from "./playSim";
+
+export type { SceneAxisView, SceneProjection } from "./sceneCompassModel";
+
+/** État de la boussole d'orientation (overlay SceneCompass + WebMCP). */
+export interface SceneCompassState {
+  projection: SceneProjection;
+  /** Vue alignée courante (face/dos/droite/gauche/dessus/dessous) ou null. */
+  alignedView: SceneAxisView | null;
+  /** Extrémités d'axes projetées écran, de la plus lointaine à la plus proche. */
+  axes: ProjectedCompassAxis[];
+}
 
 export type ToolMode = "hand" | "translate" | "rotate" | "scale";
 // label : étiquette locale générique (aucun pseudo reçu des autres).
@@ -471,9 +487,24 @@ function makeAvatar(p: Presence): THREE.Group {
 export class Editor3D {
   private renderer: THREE.WebGLRenderer;
   private scene = new THREE.Scene();
-  private camera: THREE.PerspectiveCamera;
+  // Deux caméras Scene, même pose : perspective (défaut, et toujours en
+  // Play/VR) et orthographique (boussole d'orientation, centre = bascule
+  // comme Unity). `camera` est la caméra active du rendu/raycast/gizmo ;
+  // la bascule copie la pose, le point focal et la distance ne bougent
+  // pas, et le frustum ortho cadre comme la perspective au point focal
+  // (orthoHalfHeight) : zoom/pan/orbite/selection/gizmo marchent pareil.
+  private perspCamera: THREE.PerspectiveCamera;
+  private orthoCamera: THREE.OrthographicCamera;
+  private camera: THREE.PerspectiveCamera | THREE.OrthographicCamera;
+  private projection: SceneProjection = "perspective";
+  private viewportAspect = 1;
   private rig = new THREE.Group();
   private camTarget = new THREE.Vector3(0, 0.6, 0);
+  // Haut d'écran courant, référence de roll pour lookAt : +Y en vue
+  // normale, +Z/-Z en vue de dessus/dessous alignée (boussole). Sans
+  // lui, lookAt au pôle (+Y) serait indéfini et l'orbite depuis la vue
+  // de dessus sauterait. Resynchronisé après chaque lookAt.
+  private camUpHint = new THREE.Vector3(0, 1, 0);
   private drag: { mode: "orbit" | "pan" | "dolly" | "look"; pointerId: number; lastX: number; lastY: number; moved: boolean; touchSelect: boolean } | null = null;
   private pointers = new Map<number, { x: number; y: number }>();
   private pinchDist = 0;
@@ -524,6 +555,7 @@ export class Editor3D {
     cameraPos: THREE.Vector3;
     cameraQuat: THREE.Quaternion;
     camTarget: THREE.Vector3;
+    camUpHint: THREE.Vector3;
     rigPos: THREE.Vector3;
     rigQuat: THREE.Quaternion;
     fov: number;
@@ -568,9 +600,15 @@ export class Editor3D {
     this.scene.background = new THREE.Color("#54687e");
     this.scene.fog = new THREE.Fog("#54687e", 45, 140);
 
-    this.camera = new THREE.PerspectiveCamera(60, 1, 0.1, 400);
-    this.camera.position.set(6, 5, -8);
-    this.rig.add(this.camera);
+    this.perspCamera = new THREE.PerspectiveCamera(60, 1, 0.1, 400);
+    this.perspCamera.position.set(6, 5, -8);
+    // near négatif : en ortho, rien ne doit être clippé entre la caméra
+    // et le point focal quand on zoome fort (la distance ne sert qu'au
+    // cadrage, pas à la profondeur).
+    this.orthoCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, -500, 500);
+    this.orthoCamera.position.copy(this.perspCamera.position);
+    this.camera = this.perspCamera;
+    this.rig.add(this.perspCamera, this.orthoCamera);
     this.scene.add(this.rig, this.root, this.avatarRoot);
 
     const grid = new THREE.GridHelper(60, 60, 0x9aa4b2, 0x5b6572);
@@ -580,7 +618,8 @@ export class Editor3D {
     this.scene.add(grid);
     this.scene.add(new THREE.HemisphereLight(0xdfe8ff, 0x4a4f45, 0.75));
 
-    this.camera.lookAt(this.camTarget);
+    this.lookAtTarget();
+    this.syncOrthoFrustum();
 
     this.gizmo = new TransformControls(this.camera, this.renderer.domElement);
     this.gizmo.setMode("translate");
@@ -598,11 +637,11 @@ export class Editor3D {
     drawVrHelpPanel(this.vrHelpPanel);
     this.vrHelpPanel.mesh.position.set(0, -0.04, -1.45);
     this.vrHelpPanel.mesh.rotation.x = 0.08;
-    this.camera.add(this.vrHelpPanel.mesh);
+    this.perspCamera.add(this.vrHelpPanel.mesh);
     this.vrToastPanel = makeVrPanel(0.92, 0.13, 1024, 144);
     this.vrToastPanel.mesh.position.set(0, -0.46, -1.25);
     this.vrToastPanel.mesh.rotation.x = 0.22;
-    this.camera.add(this.vrToastPanel.mesh);
+    this.perspCamera.add(this.vrToastPanel.mesh);
     this.setupVrControllers();
     this.renderer.xr.addEventListener("sessionstart", this.onVrSessionStart);
     this.renderer.xr.addEventListener("sessionend", this.onVrSessionEnd);
@@ -744,6 +783,113 @@ export class Editor3D {
   // Zoom sans molette : boutons +/− de la vue Scene et touches +/− du clavier.
   zoomBy(factor: number) {
     if (!this.playMode && !this.vrSessionActive) this.dollyBy(factor);
+  }
+
+  // ---- Boussole d'orientation Unity (sceneCompassModel.ts) ----
+  // En haut à droite de la vue Scene (overlay DOM SceneCompass.tsx,
+  // desktop/tablette en édition uniquement ; masquée sur téléphone
+  // spectateur, en Play et en VR) : axes X rouge / Y vert / Z bleu qui
+  // suivent la caméra, clic sur une extrémité = vue alignée, clic au
+  // centre = bascule perspective/orthographique, glisser = orbiter.
+  // Aucune molette ni clic milieu requis.
+
+  get projectionMode(): SceneProjection { return this.projection; }
+
+  /** État courant pour l'overlay boussole et get_editor_state (WebMCP). */
+  compassState(): SceneCompassState {
+    const q = this.camera.quaternion;
+    const basis = (x: number, y: number, z: number): Vec3Tuple => {
+      const v = new THREE.Vector3(x, y, z).applyQuaternion(q);
+      return [v.x, v.y, v.z];
+    };
+    const offset = this.camera.position.clone().sub(this.camTarget);
+    return {
+      projection: this.projection,
+      alignedView: alignedSceneView([offset.x, offset.y, offset.z]),
+      axes: projectCompassAxes(basis(1, 0, 0), basis(0, 1, 0), basis(0, 0, 1)),
+    };
+  }
+
+  /**
+   * Vue alignée façon clic sur un cône de la boussole Unity : la caméra
+   * se place du côté de l'axe, point focal et distance conservés.
+   * Édition uniquement (refusée en Play/VR, où la caméra est l'avatar).
+   */
+  alignSceneView(view: SceneAxisView): boolean {
+    if (this.playMode || this.vrSessionActive) return false;
+    const spec = SCENE_VIEW_SPECS[view];
+    const dist = THREE.MathUtils.clamp(this.camera.position.distanceTo(this.camTarget), 0.5, 120);
+    const offset = new THREE.Vector3(...spec.offset).multiplyScalar(dist);
+    this.camera.position.copy(this.camTarget).add(offset);
+    this.camUpHint.set(...spec.up);
+    this.lookAtTarget();
+    return true;
+  }
+
+  /**
+   * Bascule perspective/orthographique de la vue Scene (centre de la
+   * boussole). En Play/VR la caméra reste perspective ; le choix
+   * s'applique au retour en édition, comme la vue Scene d'Unity garde
+   * son mode pendant que la vue Game tourne.
+   */
+  setProjection(projection: SceneProjection): SceneProjection {
+    this.projection = projection;
+    this.applyActiveCamera();
+    return this.projection;
+  }
+
+  toggleProjection(): SceneProjection {
+    return this.setProjection(toggleSceneProjection(this.projection));
+  }
+
+  /** Orbite par glisser sur la boussole (même geste que Alt+glisser). */
+  orbitByPixels(dx: number, dy: number) {
+    if (this.playMode || this.vrSessionActive) return;
+    this.orbitBy(dx, dy);
+  }
+
+  // Caméra active selon le mode : perspective en Play/VR toujours,
+  // sinon le choix de la boussole. La pose est copiée d'une caméra à
+  // l'autre ; le gizmo TransformControls suit (il gère l'ortho).
+  private applyActiveCamera() {
+    const desired = this.playMode || this.vrSessionActive || this.projection === "perspective"
+      ? this.perspCamera
+      : this.orthoCamera;
+    if (desired === this.camera) { this.syncOrthoFrustum(); return; }
+    desired.position.copy(this.camera.position);
+    desired.quaternion.copy(this.camera.quaternion);
+    desired.up.copy(this.camera.up);
+    this.camera = desired;
+    if (this.gizmo) this.gizmo.camera = desired;
+    this.syncOrthoFrustum();
+  }
+
+  // Frustum ortho recalculé depuis la distance au point focal : même
+  // cadrage que la perspective au centre, zoom dolly identique.
+  private syncOrthoFrustum() {
+    const dist = this.camera.position.distanceTo(this.camTarget);
+    const halfH = orthoHalfHeight(dist, this.perspCamera.fov);
+    const halfW = halfH * Math.max(this.viewportAspect, 0.1);
+    const o = this.orthoCamera;
+    if (Math.abs(o.top - halfH) > 1e-6 || Math.abs(o.right - halfW) > 1e-6) {
+      o.left = -halfW;
+      o.right = halfW;
+      o.top = halfH;
+      o.bottom = -halfH;
+      o.updateProjectionMatrix();
+    }
+  }
+
+  // lookAt du point focal avec la référence de roll courante
+  // (camUpHint), resynchronisée sur le haut d'écran réel ensuite :
+  // continu aux pôles (vue de dessus/dessous alignée), horizon de
+  // niveau en orbite normale.
+  private lookAtTarget() {
+    this.camera.up.copy(this.camUpHint);
+    this.camera.lookAt(this.camTarget);
+    const screenUp = new THREE.Vector3(0, 1, 0).applyQuaternion(this.camera.quaternion);
+    if (screenUp.lengthSq() > 0.5) this.camUpHint.copy(screenUp.normalize());
+    this.camera.up.copy(this.camUpHint);
   }
 
   private onBlur = () => { this.keys.clear(); this.rightHeld = false; this.drag = null; this.pointers.clear(); };
@@ -908,13 +1054,42 @@ export class Editor3D {
     }
   };
 
+  // Orbite turntable façon Unity, en quaternions : yaw autour de l'axe
+  // Y monde, pitch autour de l'axe droit de la caméra, référence de
+  // roll (camUpHint) tournée avec. Équivalent à l'ancien orbite
+  // sphérique en vue normale (horizon de niveau), mais continu aux
+  // pôles : depuis la vue de dessus alignée (boussole), glisser
+  // horizontalement fait tourner la map sur elle-même et glisser
+  // verticalement redescend dans la direction du geste, sans saut.
+  // Le pitch s'arrête juste avant les pôles (on ne passe pas par
+  // dessus) ; les vues exactement alignées s'obtiennent au clic boussole.
   private orbitBy(dx: number, dy: number) {
     const offset = this.camera.position.clone().sub(this.camTarget);
-    const spherical = new THREE.Spherical().setFromVector3(offset);
-    spherical.theta -= dx * 0.005;
-    spherical.phi = THREE.MathUtils.clamp(spherical.phi - dy * 0.005, 0.05, Math.PI - 0.05);
-    this.camera.position.copy(this.camTarget).add(new THREE.Vector3().setFromSpherical(spherical));
-    this.camera.lookAt(this.camTarget);
+    const dist = offset.length();
+    if (dist < 1e-6) return;
+    const yaw = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), -dx * 0.005);
+    offset.applyQuaternion(yaw);
+    this.camUpHint.applyQuaternion(yaw);
+    // Pitch borné : angle polaire dans [0,03 ; π-0,03] en approchant un
+    // pôle, libre en s'en éloignant (départ d'une vue alignée).
+    const right = new THREE.Vector3(1, 0, 0).applyQuaternion(this.camera.quaternion).applyQuaternion(yaw);
+    let pitchAngle = -dy * 0.005;
+    const polar = Math.acos(THREE.MathUtils.clamp(offset.y / dist, -1, 1));
+    const candidate = offset.clone().applyQuaternion(
+      new THREE.Quaternion().setFromAxisAngle(right, pitchAngle),
+    );
+    const candidatePolar = Math.acos(THREE.MathUtils.clamp(candidate.y / dist, -1, 1));
+    const minPolar = 0.03;
+    if (candidatePolar < minPolar && candidatePolar < polar && polar > minPolar) {
+      pitchAngle *= (polar - minPolar) / Math.max(polar - candidatePolar, 1e-9);
+    } else if (candidatePolar > Math.PI - minPolar && candidatePolar > polar && polar < Math.PI - minPolar) {
+      pitchAngle *= (Math.PI - minPolar - polar) / Math.max(candidatePolar - polar, 1e-9);
+    }
+    const pitch = new THREE.Quaternion().setFromAxisAngle(right, pitchAngle);
+    offset.applyQuaternion(pitch);
+    this.camUpHint.applyQuaternion(pitch);
+    this.camera.position.copy(this.camTarget).add(offset);
+    this.lookAtTarget();
   }
 
   private panBy(dx: number, dy: number) {
@@ -925,7 +1100,7 @@ export class Editor3D {
     const move = right.multiplyScalar(-dx * scale).add(up.multiplyScalar(dy * scale));
     this.camera.position.add(move);
     this.camTarget.add(move);
-    this.camera.lookAt(this.camTarget);
+    this.lookAtTarget();
   }
 
   private dollyBy(factor: number) {
@@ -933,7 +1108,8 @@ export class Editor3D {
     const dist = THREE.MathUtils.clamp(offset.length() * factor, 0.5, 120);
     offset.setLength(dist);
     this.camera.position.copy(this.camTarget).add(offset);
-    this.camera.lookAt(this.camTarget);
+    this.lookAtTarget();
+    this.syncOrthoFrustum();
   }
 
   private lookBy(dx: number, dy: number) {
@@ -943,6 +1119,9 @@ export class Editor3D {
     euler.x = THREE.MathUtils.clamp(euler.x - dy * 0.0035, -1.45, 1.45);
     euler.z = 0;
     this.camera.quaternion.setFromEuler(euler);
+    // Orientation à horizon de niveau : la référence de roll suit.
+    this.camUpHint.set(0, 1, 0).applyQuaternion(this.camera.quaternion).normalize();
+    this.camera.up.copy(this.camUpHint);
     const forward = new THREE.Vector3();
     this.camera.getWorldDirection(forward);
     this.camTarget.copy(this.camera.position).add(forward.multiplyScalar(Math.max(dist, 1)));
@@ -1312,13 +1491,13 @@ export class Editor3D {
     const center = box.isEmpty() ? group.getWorldPosition(new THREE.Vector3()) : box.getCenter(new THREE.Vector3());
     const size = box.isEmpty() ? new THREE.Vector3(1, 1, 1) : box.getSize(new THREE.Vector3());
     const radius = Math.max(size.length() / 2, 0.5);
-    const dist = THREE.MathUtils.clamp(radius / Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2)) * 1.15, 2, 40);
+    const dist = THREE.MathUtils.clamp(radius / Math.tan(THREE.MathUtils.degToRad(this.perspCamera.fov / 2)) * 1.15, 2, 40);
     const dir = this.camera.position.clone().sub(this.camTarget);
     if (dir.lengthSq() < 0.001) dir.set(1, 0.7, -1);
     dir.normalize().multiplyScalar(dist);
     this.camTarget.copy(center);
     this.camera.position.copy(center).add(dir);
-    this.camera.lookAt(this.camTarget);
+    this.lookAtTarget();
   }
 
   // F sans sélection : cadrer la map entière.
@@ -1330,19 +1509,19 @@ export class Editor3D {
     if (box.isEmpty()) {
       this.camTarget.set(0, 0.6, 0);
       this.camera.position.set(6, 5, -8);
-      this.camera.lookAt(this.camTarget);
+      this.lookAtTarget();
       return;
     }
     const center = box.getCenter(new THREE.Vector3());
     const size = box.getSize(new THREE.Vector3());
     const radius = Math.max(size.length() / 2, 1);
-    const dist = THREE.MathUtils.clamp(radius / Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2)) * 1.1, 4, 90);
+    const dist = THREE.MathUtils.clamp(radius / Math.tan(THREE.MathUtils.degToRad(this.perspCamera.fov / 2)) * 1.1, 4, 90);
     const dir = this.camera.position.clone().sub(this.camTarget);
     if (dir.lengthSq() < 0.001) dir.set(1, 0.7, -1);
     dir.normalize().multiplyScalar(dist);
     this.camTarget.copy(center);
     this.camera.position.copy(center).add(dir);
-    this.camera.lookAt(this.camTarget);
+    this.lookAtTarget();
   }
 
   async enterVR(spawnPos?: Vec3): Promise<EnterVRResult> {
@@ -1401,11 +1580,17 @@ export class Editor3D {
       cameraPos: this.camera.position.clone(),
       cameraQuat: this.camera.quaternion.clone(),
       camTarget: this.camTarget.clone(),
+      camUpHint: this.camUpHint.clone(),
       rigPos: this.rig.position.clone(),
       rigQuat: this.rig.quaternion.clone(),
-      fov: this.camera.fov,
+      fov: this.perspCamera.fov,
     };
     this.vrSessionActive = true;
+    // VR = perspective toujours, même si la vue Scene bureau est en
+    // orthographique (boussole) : la pose est copiée, le mode bureau
+    // sera restauré à la sortie de session.
+    this.applyActiveCamera();
+    this.camera.up.set(0, 1, 0);
     this.vrStartedAt = performance.now();
     this.vrNoControllerWarned = false;
     this.vrHelpPinned = false;
@@ -1458,11 +1643,18 @@ export class Editor3D {
     if (saved) {
       this.rig.position.copy(saved.rigPos);
       this.rig.quaternion.copy(saved.rigQuat);
-      this.camera.position.copy(saved.cameraPos);
-      this.camera.quaternion.copy(saved.cameraQuat);
-      this.camera.fov = saved.fov;
+      this.perspCamera.position.copy(saved.cameraPos);
+      this.perspCamera.quaternion.copy(saved.cameraQuat);
+      this.perspCamera.fov = saved.fov;
+      this.perspCamera.updateProjectionMatrix();
       this.camTarget.copy(saved.camTarget);
+      this.camUpHint.copy(saved.camUpHint);
       this.desktopCameraState = null;
+      // Retour au mode bureau (orthographique si la boussole l'avait
+      // choisi avant la VR), pose restaurée copiée dans la caméra active.
+      this.camera = this.perspCamera;
+      this.applyActiveCamera();
+      this.lookAtTarget();
     } else {
       this.rig.position.set(0, 0, 0);
       this.rig.quaternion.identity();
@@ -1851,6 +2043,9 @@ export class Editor3D {
 
   startPlay(spawn: Vec3) {
     this.playMode = true;
+    // Play/Game = perspective toujours ; le mode orthographique de la
+    // vue Scene (boussole) est conservé et restauré au Stop.
+    this.applyActiveCamera();
     this.gizmo.detach();
     this.drag = null;
     this.rightHeld = false;
@@ -1874,7 +2069,11 @@ export class Editor3D {
     if (this.vrSessionActive) return; // la caméra bureau sera restaurée à la sortie VR
     this.camera.position.set(6, 5, -8);
     this.camTarget.set(0, 0.6, 0);
-    this.camera.lookAt(this.camTarget);
+    this.camUpHint.set(0, 1, 0);
+    this.lookAtTarget();
+    // Restaure l'orthographique si la boussole l'avait choisi.
+    this.applyActiveCamera();
+    this.lookAtTarget();
   }
 
   private tick = () => {
@@ -1907,6 +2106,8 @@ export class Editor3D {
         if (!this.vrSessionActive) this.movePlayer(dt);
       }
       if (!this.playMode && this.rightHeld && !this.vrSessionActive) this.flyCamera(dt);
+      // Frustum ortho aligné sur la distance courante (zoom/pan/vol).
+      if (this.camera === this.orthoCamera) this.syncOrthoFrustum();
       this.renderer.render(this.scene, this.camera);
     } catch (err) {
       this.cb.onLog(`Erreur rendu : ${err instanceof Error ? err.message : String(err)}`, "error");
@@ -2004,8 +2205,10 @@ export class Editor3D {
     // qui redéclencherait le ResizeObserver en boucle.
     this.renderer.setPixelRatio(size.pixelRatio);
     this.renderer.setSize(size.width, size.height, false);
-    this.camera.aspect = size.width / size.height;
-    this.camera.updateProjectionMatrix();
+    this.viewportAspect = size.width / size.height;
+    this.perspCamera.aspect = this.viewportAspect;
+    this.perspCamera.updateProjectionMatrix();
+    this.syncOrthoFrustum();
   }
 
   dispose() {

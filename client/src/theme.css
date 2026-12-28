@@ -454,3 +454,50 @@ select.field { padding: 2px 4px; }
 }
 .pwa-titlebar-drag { -webkit-app-region: drag; app-region: drag; }
 .pwa-no-drag { -webkit-app-region: no-drag; app-region: no-drag; }
+
+/* ---- Boussole d'orientation Unity (SceneCompass.tsx) ----
+   En haut à droite de la vue Scene, desktop/tablette en édition :
+   axes X/Y/Z projetés en SVG, boutons invisibles sur chaque
+   extrémité et le centre (clavier/aria), glisser = orbiter
+   (touch-action none, curseur grab). Jamais sur téléphone
+   spectateur (non montée, ADR-0020 + ADR-0035). */
+.scene-compass { cursor: grab; touch-action: none; -webkit-tap-highlight-color: transparent; }
+.scene-compass:active { cursor: grabbing; }
+.scene-compass-btn {
+  position: absolute;
+  border-radius: 999px;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+}
+.scene-compass-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+  background: rgba(255, 122, 26, .18);
+}
+
+/* ---- Loader de chargement de map (App.tsx) ----
+   Overlay plein écran après un court seuil : pourcentage réel quand les
+   octets traités sont connus, sinon segment indéterminé animé + libellé
+   de phase (jamais de faux pourcentage). */
+.map-load-spinner {
+  width: 22px; height: 22px; flex: none; border-radius: 999px;
+  border: 3px solid rgba(255, 255, 255, .18);
+  border-top-color: var(--accent);
+  animation: map-load-spin .8s linear infinite;
+}
+.map-load-indeterminate {
+  width: 38%;
+  animation: map-load-slide 1.15s ease-in-out infinite;
+}
+@keyframes map-load-spin { to { transform: rotate(360deg); } }
+@keyframes map-load-slide {
+  0% { transform: translateX(-110%); }
+  55% { transform: translateX(95%); }
+  100% { transform: translateX(270%); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .map-load-spinner, .map-load-indeterminate { animation: none; }
+  .map-load-indeterminate { width: 100%; opacity: .55; }
+}

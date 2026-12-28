@@ -1,6 +1,6 @@
 # ADR-0013 — 1 projet par room, projet solo jamais synchronisé, sync remote fluide
 
-Statut : accepté. Specs associées : [01 — Éditeur](../specs/01-editeur.md), [03 — Multi-joueurs](../specs/03-multi-p2p-webrtc.md), [07 — Standalone et bases](../specs/07-standalone-postgresql.md). Remplace la partie « snapshot de scène » de l'ADR-0005 (le mesh et le plafond de 8 joueurs restent).
+Statut : accepté (stockage du solo remplacé par ADR-0037 : IndexedDB navigateur, aucun envoi serveur en solo). Specs associées : [01 — Éditeur](../specs/01-editeur.md), [03 — Multi-joueurs](../specs/03-multi-p2p-webrtc.md), [07 — Standalone et bases](../specs/07-standalone-postgresql.md). Remplace la partie « snapshot de scène » de l'ADR-0005 (le mesh et le plafond de 8 joueurs restent).
 
 ## Contexte
 

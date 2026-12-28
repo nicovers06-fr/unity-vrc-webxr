@@ -8,7 +8,7 @@ Les erreurs ci-dessous sont celles que l'éditeur affiche réellement, en franç
 Le pseudo est vide. Choisis un pseudo (24 caractères maximum) : il est mémorisé dans ton navigateur pour la prochaine fois, et aucun autre client ne le reçoit (les autres créateurs s'affichent en « Créateur » avec leur couleur).
 
 **« Sauvegarde du projet réservée au propriétaire » / mon projet n'est pas retrouvé.**
-Tu es en session invité (lien public, ou visiteur distant d'une instance auto-hébergée) : ton travail vit dans la session. Exporte-le avant de fermer l'onglet : **File > Save As…** (JSON réimportable) ou **Builder pour VRChat** (zip). Voir [Démarrage](demarrage.md).
+Ton projet solo vit dans l'IndexedDB de **ce navigateur** (et de cette origine) : un autre navigateur, un autre profil ou un nettoyage des données de site ne le retrouvera pas. Pour le transférer ou le mettre en sécurité, exporte-le : **File > Save As…** (JSON réimportable) ou **Builder pour VRChat** (zip). Voir [Démarrage](demarrage.md).
 
 **« Serveur injoignable : vérifie ta connexion puis réessaie. »**
 L'API des rooms/workspace ne répond pas : connexion coupée, ou serveur arrêté. L'édition solo continue de fonctionner ; réessaie la sauvegarde ou la room quand le serveur répond. Sur ta propre instance, `GET /health` dit ce qui va et ce qui ne va pas.

@@ -2,9 +2,9 @@
 
 ## Solo ou room : 1 projet par room
 
-L'éditeur a toujours un **contexte** courant, affiché en permanence (barre de menus et barre de statut) : **Projet : nom · Solo** ou **Projet : nom · Room MAP-XXXX-XXXX**.
+L'éditeur a toujours un **contexte** courant, affiché en permanence (barre de menus et barre de statut) : **Projet : nom · Solo local** ou **Projet : nom · Room MAP-XXXX-XXXX**.
 
-- **Projet solo** : ton projet personnel, **jamais synchronisé** avec qui que ce soit. Sauvegardé uniquement dans ton workspace propriétaire (ou ta session en invité).
+- **Projet solo** : ton projet personnel, **jamais synchronisé** avec qui que ce soit. Enregistré uniquement dans l'IndexedDB de ce navigateur (propriétaire ou invité) : aucun envoi au serveur en solo. Le seul envoi a lieu si tu crées une room en le copiant.
 - **Projet de room** (remote) : chaque room a le sien — scène, scripts, Blueprint ID, prefabs — synchronisé en quasi temps réel entre participants et sauvegardé côté serveur dans la room.
 - Entrer dans une room met le solo de côté intact ; quitter la room le restaure tel quel. Modifier une room ne touche ni ton solo ni les autres rooms. Détail dans [Multi-joueurs](multi-joueurs.md).
 
@@ -19,7 +19,7 @@ L'éditeur a toujours un **contexte** courant, affiché en permanence (barre de 
 
 Ce que fait la création, en toute transparence :
 
-- Seul le projet du **contexte courant** est remplacé : en solo, ton projet solo (et sa sauvegarde propriétaire) ; en room, le projet de cette room, diffusé aux autres joueurs et sauvegardé dans la room. L'autre contexte n'est jamais touché — en particulier, ton solo mis de côté survit à un New Project en room.
+- Seul le projet du **contexte courant** est remplacé : en solo, ton enregistrement solo local dans ce navigateur ; en room, le projet de cette room, diffusé aux autres joueurs et sauvegardé dans la room. L'autre contexte n'est jamais touché — en particulier, ton solo mis de côté survit à un New Project en room.
 - Le mode Play est arrêté, la sélection et l'historique Undo/Redo sont réinitialisés.
 - Le **Blueprint ID du contexte courant est effacé** : nouveau projet = nouveau monde VRChat.
 - Les **prefabs du projet courant sont conservés** : ce sont des assets réutilisables.
@@ -43,6 +43,8 @@ Ce qui est reconnu dans le zip :
 
 L'ouverture remplace le projet du **contexte courant** uniquement, comme New Project : en room, seul le projet de la room est remplacé, diffusé aux autres créateurs et sauvegardé dans la room (ton solo mis de côté n'est pas touché) ; en solo, seul ton projet solo est remplacé. Les prefabs importés remplacent ceux du contexte courant, le Blueprint ID vient du zip, sélection et historique Undo/Redo sont réinitialisés. Un agent peut faire la même chose avec l'outil WebMCP `import_project_zip` (zip en base64, confirmation requise).
 
+**Gros projets** (centaines de GameObjects, dizaines de scripts) : un **loader plein écran** montre l'avancement réel du chargement (lecture, extraction, analyse, construction, sauvegarde) dès que ça dure ; la sauvegarde du projet de room vers le serveur est compressée automatiquement, et si une sauvegarde échoue malgré tout (quota navigateur en solo, réseau/serveur en room), le projet **reste ouvert** dans l'éditeur, une **copie de secours locale** est gardée dans ton navigateur, et un bandeau rouge propose **Réessayer la sauvegarde**, **Restaurer la copie locale** ou **Ignorer** — même après fermeture de l'onglet, la copie est retrouvée au démarrage. Ton projet importé n'est jamais perdu en silence.
+
 > Pour garder le travail actuel avant d'ouvrir un autre projet, annule et exporte-le d'abord : **File > Save As…** (JSON) ou **Builder pour VRChat** (zip, rouvrable ici même).
 
 ## New Scene
@@ -51,7 +53,7 @@ L'ouverture remplace le projet du **contexte courant** uniquement, comme New Pro
 
 ## Sauvegarder
 
-- **Ctrl+S** (ou File > Save, ou l'icône disquette) : sauvegarde le projet du contexte courant, et lui seul. **En room** : le projet de la room côté serveur (tout joueur, invité inclus). **En solo** : ton projet solo côté serveur **si tu es propriétaire** (voir [Démarrage](demarrage.md#proprietaire-ou-invite-ou-vit-ton-projet)) ; en session invité solo, un message t'explique que ton travail vit dans la session : exporte en JSON ou en zip pour le conserver.
+- **Ctrl+S** (ou File > Save, ou l'icône disquette) : sauvegarde le projet du contexte courant, et lui seul. **En room** : le projet de la room côté serveur (tout joueur, invité inclus). **En solo** : uniquement dans l'IndexedDB de ce navigateur, propriétaire ou invité, sans aucun envoi au serveur (voir [Démarrage](demarrage.md#proprietaire-ou-invite-ou-vit-ton-projet)).
 - La plupart des modifications sont aussi persistées automatiquement, dans le contexte courant uniquement, avec un léger délai. En room, elles sont en plus diffusées aux autres participants en quasi temps réel (changements incrémentaux). Ctrl+S reste le geste « je sauvegarde maintenant » explicite.
 - **File > Save As… (JSON de scène)** : télécharge `<NomDuProjet>.scene.json`, la scène complète (objets, composants VRChat, scripts). Réimportable ici même, partageable, versionnable. C'est ta copie de sécurité universelle, propriétaire ou invité.
 
@@ -70,7 +72,7 @@ Un prefab est un objet modèle que tu réutilises d'une map à l'autre. Les pref
 
 1. Sélectionne un objet, puis **Assets > Create Prefab from Selected** (ou crée-le depuis l'onglet Project). Il apparaît dans **Project > Prefabs** sous le nom de l'objet. Créer un prefab du même nom remplace l'ancien.
 2. **Double-clique** un prefab dans Project pour l'instancier dans la scène (il devient la sélection, prêt à placer). Chaque instance est un objet indépendant : la modifier ne modifie pas le prefab.
-3. Les prefabs sont sauvegardés avec le projet courant (solo propriétaire, ou room côté serveur), et conservés quand tu crées un nouveau projet dans ce contexte. En session invité solo, ils vivent dans la session.
+3. Les prefabs sont sauvegardés avec le projet courant (enregistrement local en solo, projet de room côté serveur), et conservés quand tu crées un nouveau projet dans ce contexte.
 4. Suppression : depuis l'onglet Project (ou l'outil WebMCP `delete_prefab`). Les instances déjà posées dans la scène ne sont pas touchées.
 
 À ne pas confondre avec les **prefabs officiels du SDK VRChat Worlds** (Project > Packages > VRChat SDK - Worlds > Prefabs : VRCWorld, VRCMirror, lecteurs vidéo, AvatarPedestal, VRCChair3, VRCPortalMarker, SimplePenSystem, Udon Variable Sync) : ils appartiennent au SDK, pas à ton projet, et l'export les référence par leur chemin dans le package `com.vrchat.worlds` au lieu de les copier. Voir [Objets et composants VRChat](objets-composants.md).

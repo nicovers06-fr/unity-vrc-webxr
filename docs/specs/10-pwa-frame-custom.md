@@ -147,7 +147,7 @@ production versionnée à jour ; ne pas en inventer).
 
 ## 5. Installation et fichiers ouverts
 
-- `beforeinstallprompt` capturé (peut précéder `loadWorkspace`),
+- `beforeinstallprompt` capturé (peut précéder `loadServerConfig`),
   déclenché uniquement en standalone via Help > Installer
   l'application… ; `appinstalled` met à jour l'état (« Application
   installée ✓ »). Invite indisponible (Firefox/Safari/refus) : message

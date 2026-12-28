@@ -1,10 +1,16 @@
+// Plafond sceneJson/prefabsJson : 16 M caractères. Les gros projets sont
+// compressés côté client (gzip+base64, préfixe gz1:, ADR-0036) et stockés
+// tels quels (chaîne opaque) ; le plafond couvre aussi le clair des
+// navigateurs sans CompressionStream. Miroir : server/standalone.mjs.
 // Signalisation intégrée des rooms multi-joueurs : boîte aux lettres par room
 // (join / heartbeat / poll / post-signal / leave) + projet de la room pour les
 // arrivants tardifs. 1 projet par room : chaque room stocke SON projet complet
-// (scène + scripts, Blueprint ID, prefabs), distinct du projet solo du
-// workspace propriétaire et des autres rooms. Le code de room n'est jamais
-// stocké en clair (hash SHA-256) et transite dans le corps des requêtes,
-// jamais dans une URL.
+// (scène + scripts, Blueprint ID, prefabs), distinct du projet solo LOCAL
+// (IndexedDB du navigateur, ADR-0037) et des autres rooms. Le serveur ne
+// sauvegarde jamais le solo : l'envoi du projet local n'a lieu qu'à la
+// création d'une room qui le copie comme projet de room. Le code de room
+// n'est jamais stocké en clair (hash SHA-256) et transite dans le corps
+// des requêtes, jamais dans une URL.
 import { defineAction, z, type ActionsModule, type Ctx } from "@hatch/space-sdk";
 import { and, asc, eq, gt, lt } from "drizzle-orm";
 import * as schema from "./schema";
@@ -71,9 +77,9 @@ export const Actions = {
     description: "Crée une room protégée par un code généré, avec SON projet complet (scène, Blueprint ID, prefabs) distinct du projet solo, et y inscrit le joueur avec son pseudo.",
     request: z.object({
       ...joinFields,
-      sceneJson: z.string().max(600_000),
+      sceneJson: z.string().max(16_000_000),
       blueprintId: z.string().max(128).optional(),
-      prefabsJson: z.string().max(600_000).optional(),
+      prefabsJson: z.string().max(16_000_000).optional(),
     }),
     response: z.object({
       ok: z.boolean(),
@@ -227,9 +233,9 @@ export const Actions = {
     request: z.object({
       code: z.string().min(4).max(32),
       peerId: z.string().min(4).max(64),
-      sceneJson: z.string().max(600_000),
+      sceneJson: z.string().max(16_000_000),
       blueprintId: z.string().max(128).optional(),
-      prefabsJson: z.string().max(600_000).optional(),
+      prefabsJson: z.string().max(16_000_000).optional(),
     }),
     response: z.object({ ok: z.boolean(), sceneVersion: z.number() }),
     async handler(ctx, args) {
@@ -272,18 +278,18 @@ export const Actions = {
     },
   }),
 
-  // ---- Projet SOLO + préférences (base intégrée de l'espace) ----
-  // 1 projet par room, et le solo à part : ce workspace ne contient QUE le
-  // projet solo du propriétaire (scène, prefabs, Blueprint ID) et ses
-  // préférences (couleur, relais, TURN — JAMAIS le pseudo, qui ne vit que
-  // dans le localStorage du navigateur de chacun), réservés au propriétaire
-  // en lecture comme en écriture. Une room ne lit ni n'écrit jamais ici :
-  // son projet vit dans sa ligne rooms. Un invité du lien public part de la
-  // scène par défaut et ne reçoit une map qu'en rejoignant une room avec
-  // son code ; seule l'URL du relais (pas un secret, le code de room l'est)
-  // lui est renvoyée pour pouvoir rejoindre la même signalisation.
-  loadWorkspace: defineAction({
-    description: "Charge, pour le propriétaire uniquement, son projet SOLO sauvegardé (scène, prefabs, blueprint — jamais celui d'une room) et ses préférences (couleur, relais, TURN — jamais le pseudo, local au navigateur) depuis la base intégrée de l'espace.",
+  // ---- Configuration serveur + migration de l'ancien solo ----
+  // Le projet solo est 100 % local (IndexedDB du navigateur, ADR-0037) :
+  // aucune action ne le sauvegarde côté serveur. workspace_state ne garde
+  // que les préférences relais/TURN/couleur du propriétaire et, le temps
+  // de la migration douce, l'ancien solo serveur : loadLegacySoloProject
+  // le rend une fois au propriétaire (navigateur sans projet local), le
+  // client l'écrit en local puis clearLegacySoloProject purge la copie.
+  // Un invité ne reçoit jamais l'ancien solo ni les identifiants TURN ;
+  // seule l'URL du relais (pas un secret, le code de room l'est) lui est
+  // renvoyée pour rejoindre la même signalisation.
+  loadServerConfig: defineAction({
+    description: "Charge la configuration serveur (propriétaire/invité, standalone, couleur, relais, TURN — jamais le projet solo local ni le pseudo) depuis la base intégrée de l'espace.",
     request: z.object({}),
     response: z.object({
       isOwner: z.boolean(),
@@ -292,9 +298,6 @@ export const Actions = {
       // port) : l'éditeur utilise alors automatiquement le relais
       // WebSocket de la même origine (/relay). Dans l'espace Muse : false.
       standalone: z.boolean(),
-      sceneJson: z.string(),
-      prefabsJson: z.string(),
-      blueprintId: z.string(),
       color: z.string(),
       relayUrl: z.string(),
       turnUrl: z.string(),
@@ -308,9 +311,6 @@ export const Actions = {
       return {
         isOwner,
         standalone: false,
-        sceneJson: isOwner ? (row?.sceneJson ?? "") : "",
-        prefabsJson: isOwner ? (row?.prefabsJson ?? "[]") : "[]",
-        blueprintId: isOwner ? (row?.blueprintId ?? "") : "",
         color: isOwner ? (row?.color ?? "#ff7a1a") : "#ff7a1a",
         relayUrl: row?.relayUrl ?? "",
         turnUrl: isOwner ? (row?.turnUrl ?? "") : "",
@@ -320,23 +320,52 @@ export const Actions = {
     },
   }),
 
-  saveProject: defineAction({
-    description: "Sauvegarde le projet SOLO du propriétaire (scène, prefabs et/ou blueprint ID) dans la base intégrée de l'espace ; le projet d'une room se sauvegarde via saveScene, jamais ici.",
-    request: z.object({
-      sceneJson: z.string().max(600_000).optional(),
-      prefabsJson: z.string().max(600_000).optional(),
-      blueprintId: z.string().max(128).optional(),
+  loadLegacySoloProject: defineAction({
+    description: "Récupère une fois, pour le propriétaire uniquement, l'ancien projet solo serveur à migrer vers le stockage local du navigateur ; ensuite le solo ne transite plus par le serveur.",
+    request: z.object({}),
+    response: z.object({
+      ok: z.boolean(),
+      isOwner: z.boolean(),
+      hasProject: z.boolean(),
+      sceneJson: z.string(),
+      prefabsJson: z.string(),
+      blueprintId: z.string(),
+      error: z.string().nullable(),
     }),
-    response: z.object({ ok: z.boolean(), error: z.string().nullable() }),
-    async handler(ctx, args) {
-      if (ctx.viewer?.isOwner !== true) {
-        return { ok: false, error: "Sauvegarde du projet réservée au propriétaire de l'espace." };
+    async handler(ctx) {
+      const isOwner = ctx.viewer?.isOwner === true;
+      if (!isOwner) {
+        return {
+          ok: false, isOwner: false, hasProject: false, sceneJson: "",
+          prefabsJson: "[]", blueprintId: "",
+          error: "Ancien projet solo réservé au propriétaire de l'espace.",
+        };
       }
       const db = ctx.db<typeof schema>();
-      const set: Partial<typeof schema.workspaceState.$inferInsert> = { updatedAt: Date.now() };
-      if (args.sceneJson !== undefined) set.sceneJson = args.sceneJson;
-      if (args.prefabsJson !== undefined) set.prefabsJson = args.prefabsJson;
-      if (args.blueprintId !== undefined) set.blueprintId = args.blueprintId;
+      const [row] = await db.select().from(schema.workspaceState).where(eq(schema.workspaceState.id, "main"));
+      const sceneJson = row?.sceneJson ?? "";
+      return {
+        ok: true,
+        isOwner: true,
+        hasProject: sceneJson.length > 0,
+        sceneJson,
+        prefabsJson: row?.prefabsJson ?? "[]",
+        blueprintId: row?.blueprintId ?? "",
+        error: null,
+      };
+    },
+  }),
+
+  clearLegacySoloProject: defineAction({
+    description: "Purge, pour le propriétaire uniquement, l'ancien projet solo serveur après sa migration réussie vers le stockage local du navigateur.",
+    request: z.object({}),
+    response: z.object({ ok: z.boolean(), error: z.string().nullable() }),
+    async handler(ctx) {
+      if (ctx.viewer?.isOwner !== true) {
+        return { ok: false, error: "Purge de l'ancien projet solo réservée au propriétaire de l'espace." };
+      }
+      const db = ctx.db<typeof schema>();
+      const set = { sceneJson: "", prefabsJson: "[]", blueprintId: "", updatedAt: Date.now() };
       await db.insert(schema.workspaceState).values({ id: "main", ...set })
         .onConflictDoUpdate({ target: schema.workspaceState.id, set });
       return { ok: true, error: null };
@@ -344,7 +373,7 @@ export const Actions = {
   }),
 
   savePreferences: defineAction({
-    description: "Sauvegarde les préférences du propriétaire (couleur d'avatar, URL du relais WebSocket, serveur TURN — jamais le pseudo, qui reste dans le localStorage du navigateur) dans la base intégrée de l'espace.",
+    description: "Sauvegarde les préférences relais du propriétaire (couleur d'avatar, URL du relais WebSocket, serveur TURN — jamais le projet solo local ni le pseudo, qui reste dans le localStorage du navigateur) dans la base intégrée de l'espace.",
     request: z.object({
       color: z.string().max(16),
       relayUrl: z.string().max(512),

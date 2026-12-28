@@ -4,7 +4,9 @@
 // la macro du SDK privé, pour que le client build aussi dans la CI du
 // repo public. Toute limite modifiée côté serveur se répercute ici.
 export const FIELDS = {
-  saveProject: {
+  // Blueprint ID du projet courant : solo local (IndexedDB) ou room
+  // (saveScene/createRoom côté serveur, même limite 128).
+  project: {
     blueprintId: { maxLength: 128 },
   },
   // Pseudo : localStorage du navigateur uniquement, jamais envoyé au
