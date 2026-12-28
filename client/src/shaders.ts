@@ -20,6 +20,8 @@
 // L'import zip reconnaît le shader par le commentaire « Shader visé »,
 // par le fileID built-in connu, ou par le GUID d'un .shader du zip.
 
+import { DEFAULT_GROUND_TEXTURE_ID } from "./groundTexture";
+
 export type ShaderGroup =
   | "Unity (Built-in RP)"
   | "VRChat Mobile (Quest)"
@@ -240,6 +242,10 @@ export interface MaterialSettings {
   cutoff: number; // 0..1 (_Cutoff, shaders cutout)
   tilingX: number;
   tilingY: number;
+  // Texture procédurale de l'éditeur ("" = aucune) : seule valeur
+  // connue DEFAULT_GROUND_TEXTURE_ID (groundTexture.ts, sol par défaut
+  // Udon/TypeScript). Exportée en vrai PNG Assets/Textures/ + _MainTex.
+  textureId: string;
   // Shader custom : nom ShaderLab ("Custom/MonShader") + code complet.
   customShaderName: string;
   customShaderCode: string;
@@ -286,6 +292,7 @@ export function defaultMaterial(kind?: string): MaterialSettings {
     cutoff: 0.5,
     tilingX: 1,
     tilingY: 1,
+    textureId: "",
     customShaderName: "Custom/MonShader",
     customShaderCode: CUSTOM_SHADER_TEMPLATE,
   };
@@ -322,6 +329,9 @@ export function normalizeMaterial(raw: unknown, kind?: string): MaterialSettings
     cutoff: clamp(o.cutoff, 0, 1, base.cutoff),
     tilingX: clamp(o.tilingX, 0.01, 100, base.tilingX),
     tilingY: clamp(o.tilingY, 0.01, 100, base.tilingY),
+    // Ancien projet/room sans textureId : aucune texture (le sol
+    // existant de l'utilisateur n'est jamais modifié en douce).
+    textureId: o.textureId === DEFAULT_GROUND_TEXTURE_ID ? o.textureId : "",
     customShaderName: typeof o.customShaderName === "string" && o.customShaderName.trim()
       ? o.customShaderName.trim().slice(0, 80) : base.customShaderName,
     customShaderCode: typeof o.customShaderCode === "string" && o.customShaderCode.trim()

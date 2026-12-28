@@ -25,6 +25,7 @@ import {
   type GameObjectData, type ProjectPrefab, type SceneData,
 } from "./model";
 import type { ScriptAsset } from "./udon";
+import { DEFAULT_GROUND_TEXTURE_FILE, DEFAULT_GROUND_TEXTURE_ID } from "./groundTexture";
 import {
   BUILTIN_SHADER_GUID, shaderByBuiltinFileId, shaderByName,
   type CustomShaderAsset, type MaterialSettings,
@@ -318,6 +319,11 @@ function parseMaterial(
   }
   const cutoff = /- _Cutoff: ([-\d.eE]+)/.exec(text)?.[1];
   if (cutoff !== undefined) material.cutoff = Math.max(0, Math.min(1, Number(cutoff)));
+  // Texture procédurale du sol par défaut : reconnue au commentaire de
+  // notre export (le PNG lui-même n'est pas importé, il est régénéré).
+  if (text.includes(`# Texture : Assets/Textures/${DEFAULT_GROUND_TEXTURE_FILE}`)) {
+    material.textureId = DEFAULT_GROUND_TEXTURE_ID;
+  }
   const tiling = /- _MainTex:\s*\n\s*m_Texture: \{[^}]*\}\s*\n\s*m_Scale: \{x: ([-\d.eE]+), y: ([-\d.eE]+)\}/.exec(text);
   if (tiling) {
     material.tilingX = Number(tiling[1]);

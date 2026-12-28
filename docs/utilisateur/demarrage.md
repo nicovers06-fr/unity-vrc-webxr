@@ -19,7 +19,7 @@ Ensuite, trois choix :
 
 ## Ta première map en 2 minutes
 
-Si tu débutes, pars du modèle **Map VRChat** (c'est la scène par défaut) : un **VRCWorld** (le prefab SDK qui porte le VRC Scene Descriptor et définit le spawn — pas de Spawn Point séparé), un sol, une lumière, une caméra, un cube et un miroir. Elle est déjà valide pour VRChat.
+Si tu débutes, pars du modèle **Map VRChat** (c'est la scène par défaut) : un **VRCWorld** (le prefab SDK qui porte le VRC Scene Descriptor et définit le spawn — pas de Spawn Point séparé), un sol gris carrelé en damier **Udon / TypeScript** (logos en alternance, comme le sol de la scène par défaut VRChat), une lumière, une caméra, un cube et un miroir. Le nouveau sol ne concerne que les **nouveaux projets** : ton projet solo et tes rooms existantes gardent leur sol actuel ; tu peux appliquer ou retirer la texture sur n'importe quel objet via **Inspector > Mesh Renderer > Texture**. Elle est déjà valide pour VRChat.
 
 1. Clique sur le **Cube** dans la Hierarchy (à gauche) ou directement dans la vue 3D : il se sélectionne et l'Inspector (à droite) affiche ses composants.
 2. Appuie sur **W** (Move Tool) et glisse les flèches du gizmo pour le déplacer. **E** pour tourner, **R** pour redimensionner, **Q** pour l'outil Main (déplacer la vue).

@@ -1,7 +1,10 @@
 # Matériaux et shaders Unity / VRChat
 
 Chaque objet mesh a un matériau réglable dans l'**Inspector > Mesh Renderer** :
-le **shader** (menu déroulant groupé), la couleur, et les propriétés propres au
+le **shader** (menu déroulant groupé), la couleur, la **texture**
+(aucune, ou le damier **Sol Udon / TypeScript** du sol par défaut : gris
+carrelé, logos en alternance, généré procéduralement — Color la teinte,
+Tiling règle la taille des carreaux), et les propriétés propres au
 shader choisi. Le panneau **Project > Materials** liste les matériaux utilisés
 avec leur shader ; cliquer une tuile sélectionne un objet qui l'utilise.
 

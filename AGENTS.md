@@ -36,6 +36,7 @@ compteurs).
 | `client/src/App.tsx` | Éditeur React complet + registre des 71 outils WebMCP (mêmes fonctions que l'UI) |
 | `client/src/model.ts` | Modèle de scène, catalogues (42 prêts à poser, 42 composants, 9 prefabs SDK), validations/budgets VRChat, export `.unity` YAML |
 | `client/src/Editor3D.ts` | Rendu Three.js (boucle rAF unique, resize coalescé dans la frame : `viewportResize.ts`, anti-clignotement), gizmos, WebXR, avatars, aperçu matériau par famille de shader |
+| `client/src/groundTexture.ts` | Texture procédurale du sol par défaut (damier gris Udon/TypeScript alternés, ADR-0031) : même raster aperçu Scene + PNG export Unity, aucun binaire source ; nouveaux projets uniquement |
 | `client/src/shaders.ts`, `viewportResize.ts` | Catalogue des 31 shaders Unity/VRChat (source unique Inspector/aperçu/export/import/validations/WebMCP) + gate de resize anti-clignotement |
 | `client/src/udon.ts`, `udonAssist.ts`, `highlight.ts`, `ScriptEditor.tsx` | Sous-ensemble TS → UdonSharp, aide à l'écriture, coloration syntaxique |
 | `client/src/playSim.ts` | Simulation Play des scripts + interaction paramétrable par objet |

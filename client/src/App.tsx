@@ -13,7 +13,8 @@ import {
 } from "lucide-react";
 import { Editor3D, VR_CONTROL_LINES, xrBlockedByPermissionsPolicy, type Presence, type ToolMode } from "./Editor3D";
 import {
-  ALL_KINDS, INTERACTION_METHODS, LAYERS, READY_TO_PLACE_GROUPS, SDK_PREFABS, TAGS,
+  ALL_KINDS, DEFAULT_GROUND_TEXTURE_ID, DEFAULT_GROUND_TEXTURE_LABEL,
+  INTERACTION_METHODS, LAYERS, READY_TO_PLACE_GROUPS, SDK_PREFABS, TAGS,
   UNITY_REFERENCE_LABEL, VRC_COMPONENT_CATALOG, applyVrcSettings, buildUnityExport,
   cleanProjectName, defaultScene, descendants, downloadBlob, emptyScene, findSpawnObject,
   isLightKind, isMeshKind, isVrcComponentEnabled, isVrcWorldObject, kindLabel,
@@ -2987,7 +2988,7 @@ export function App() {
           const map = new Map<string, {
             name: string; shaderId: string; shader: string; shaderGroup: string; platform: string;
             color: string; opacity: number; roughness: number; metalness: number;
-            emissionColor: string; emissionIntensity: number; usedBy: string[];
+            emissionColor: string; emissionIntensity: number; textureId: string; usedBy: string[];
           }>();
           for (const o of A().scene.objects) {
             if (!isMeshKind(o.kind)) continue;
@@ -2998,7 +2999,8 @@ export function App() {
               name: `${name}.mat`, shaderId: m.shaderId, shader: spec.name,
               shaderGroup: spec.group, platform: spec.platform,
               color: o.color, opacity: m.opacity, roughness: o.roughness, metalness: o.metalness,
-              emissionColor: m.emissionColor, emissionIntensity: m.emissionIntensity, usedBy: [],
+              emissionColor: m.emissionColor, emissionIntensity: m.emissionIntensity,
+              textureId: m.textureId, usedBy: [],
             };
             entry.usedBy.push(o.name);
             map.set(name, entry);
@@ -3302,7 +3304,7 @@ export function App() {
       // ---------- Matériaux & composants ----------
       {
         name: "set_material",
-        description: "Règle le matériau d'un objet mesh (Mesh Renderer de l'Inspector) : shader Unity/VRChat (id du catalogue, voir list_materials : standard, unlit-color, vrc-standard-lite, vrc-toon-lit, skybox-procedural, particles-additive, ui-default, custom…), couleur #rrggbb, opacité, roughness, metalness, émission (couleur + intensité), alpha cutoff, tiling, et pour le shader custom le nom ShaderLab + le code .shader complet. Sur Quest, seuls les shaders VRChat/Mobile sont autorisés/recommandés (validate_vrchat le signale). Le nom du .mat exporté en découle.",
+        description: "Règle le matériau d'un objet mesh (Mesh Renderer de l'Inspector) : shader Unity/VRChat (id du catalogue, voir list_materials : standard, unlit-color, vrc-standard-lite, vrc-toon-lit, skybox-procedural, particles-additive, ui-default, custom…), couleur #rrggbb, opacité, roughness, metalness, émission (couleur + intensité), alpha cutoff, tiling, texture procédurale (texture : chaîne vide = aucune, « udon-typescript-checker » = damier du sol par défaut, logos Udon/TypeScript alternés), et pour le shader custom le nom ShaderLab + le code .shader complet. Sur Quest, seuls les shaders VRChat/Mobile sont autorisés/recommandés (validate_vrchat le signale). Le nom du .mat exporté en découle.",
         inputSchema: schema({
           object: objProp,
           shader: { type: "string", enum: SHADER_IDS, description: "Id du shader dans le catalogue (list_materials > shaderCatalog), ex. vrc-standard-lite pour Quest, unlit-color, custom pour du ShaderLab maison." },
@@ -3315,6 +3317,7 @@ export function App() {
           cutoff: { type: "number", minimum: 0, maximum: 1, description: "Alpha cutoff des shaders cutout." },
           tilingX: { type: "number", exclusiveMinimum: 0, maximum: 100, description: "Tiling texture X." },
           tilingY: { type: "number", exclusiveMinimum: 0, maximum: 100, description: "Tiling texture Y." },
+          texture: { type: "string", enum: ["", "udon-typescript-checker"], description: "Texture procédurale du matériau : \"\" = aucune (couleur unie), \"udon-typescript-checker\" = damier gris du sol par défaut (logos Udon et TypeScript en alternance, exporté en Assets/Textures/UdonTypeScriptGround.png). Le tiling règle la taille des carreaux." },
           customShaderName: { type: "string", description: "Nom ShaderLab du shader custom, ex. Custom/MonShader (doit matcher Shader \"…\" dans le code)." },
           customShaderCode: { type: "string", description: "Code ShaderLab/HLSL complet du shader custom, exporté en Assets/Shaders/*.shader ; avec customShaderName, il devient aussi un shader custom du projet (visible dans Project > Shaders et le clone VS Code, applicable aux autres objets)." },
         }),
@@ -3331,12 +3334,13 @@ export function App() {
           const cutoff = asNum(args, "cutoff");
           const tilingX = asNum(args, "tilingX");
           const tilingY = asNum(args, "tilingY");
+          const texture = asEnum(args, "texture", ["", DEFAULT_GROUND_TEXTURE_ID]);
           const customShaderName = asString(args, "customShaderName")?.trim();
           const customShaderCode = asString(args, "customShaderCode");
           const provided = [shader, color, opacity, roughness, metalness, emissionColor,
-            emissionIntensity, cutoff, tilingX, tilingY, customShaderName, customShaderCode];
+            emissionIntensity, cutoff, tilingX, tilingY, texture, customShaderName, customShaderCode];
           if (provided.every((v) => v === undefined)) {
-            fail("Fournis au moins « shader », « color », « opacity », « roughness », « metalness », « emissionColor », « emissionIntensity », « cutoff », « tilingX/Y » ou le code custom. Catalogue : list_materials.");
+            fail("Fournis au moins « shader », « color », « opacity », « roughness », « metalness », « emissionColor », « emissionIntensity », « cutoff », « tilingX/Y », « texture » ou le code custom. Catalogue : list_materials.");
           }
           for (const [key, v, max] of [["opacity", opacity, 1], ["roughness", roughness, 1],
             ["metalness", metalness, 1], ["cutoff", cutoff, 1], ["emissionIntensity", emissionIntensity, 8]] as const) {
@@ -3357,6 +3361,7 @@ export function App() {
             ...(cutoff !== undefined ? { cutoff } : {}),
             ...(tilingX !== undefined ? { tilingX } : {}),
             ...(tilingY !== undefined ? { tilingY } : {}),
+            ...(texture !== undefined ? { textureId: texture } : {}),
             ...(customShaderName ? { customShaderName } : {}),
             ...(customShaderCode !== undefined ? { customShaderCode } : {}),
           }, obj.kind);
@@ -3395,6 +3400,7 @@ export function App() {
               shaderId: material.shaderId, shader: spec.name, platform: spec.platform,
               opacity: material.opacity,
               emissionColor: material.emissionColor, emissionIntensity: material.emissionIntensity,
+              textureId: material.textureId, tilingX: material.tilingX, tilingY: material.tilingY,
               material: `${materialName(next)}.mat`,
               ...(material.shaderId === "custom"
                 ? { customShaderIssues: validateCustomShader(material) } : {}),
@@ -7097,6 +7103,26 @@ function InspectorBody(props: {
                 <span className="mono text-[11.5px]">{obj.color}</span>
               </span>
             ))}
+            {row("Texture", (
+              <select
+                aria-label="Texture du matériau"
+                className="field flex-1 min-w-0"
+                value={material.textureId}
+                onChange={(e) => setMaterial({ textureId: e.target.value })}
+              >
+                <option value="">Aucune (couleur unie)</option>
+                <option value={DEFAULT_GROUND_TEXTURE_ID}>{DEFAULT_GROUND_TEXTURE_LABEL}</option>
+              </select>
+            ))}
+            {material.textureId === DEFAULT_GROUND_TEXTURE_ID && (
+              <p className="text-[11.5px] leading-snug text-[var(--dim)] py-1">
+                Damier gris carrelé, logos Udon et TypeScript en alternance
+                (texture du sol par défaut, générée procéduralement).
+                Color la teinte, Tiling règle la taille des carreaux ;
+                à l'export, elle part en Assets/Textures/ référencée
+                par le matériau.
+              </p>
+            )}
             {spec.props.includes("opacity") && slider("Opacity", "Opacité du matériau",
               material.opacity, 0, 1, 0.01, (v) => setMaterial({ opacity: v }, false))}
             {spec.props.includes("smoothness") && slider("Roughness", "Roughness",

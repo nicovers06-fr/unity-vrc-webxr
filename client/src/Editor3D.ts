@@ -9,6 +9,7 @@ import { TransformControls } from "three/addons/controls/TransformControls.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { isLightKind, isMeshKind, type GameObjectData, type SceneData, type Vec3 } from "./model";
 import { normalizeMaterial, shaderSpec } from "./shaders";
+import { DEFAULT_GROUND_TEXTURE_ID, renderDefaultGroundPixels } from "./groundTexture";
 import { ViewportResizeGate } from "./viewportResize";
 import type { InteractableInfo } from "./playSim";
 
@@ -59,6 +60,36 @@ function isPermissionsPolicyRefusal(err: unknown): boolean {
   const message = err instanceof Error ? err.message : String(err);
   return name === "SecurityError"
     || /permissions policy|disallowed|xr-spatial-tracking|feature "xr"/i.test(message);
+}
+
+
+// Texture procédurale du sol par défaut (damier Udon/TypeScript,
+// groundTexture.ts) : mêmes pixels que le PNG exporté vers Unity.
+// Clonée par matériau pour porter son tiling (repeat) sans partager
+// l'état entre objets.
+let groundTextureBase: THREE.DataTexture | null = null;
+function groundTexture(tilingX: number, tilingY: number, flipU = false): THREE.DataTexture {
+  if (!groundTextureBase) {
+    const size = 512;
+    groundTextureBase = new THREE.DataTexture(
+      renderDefaultGroundPixels(size), size, size, THREE.RGBAFormat,
+    );
+    groundTextureBase.colorSpace = THREE.SRGBColorSpace;
+    groundTextureBase.wrapS = THREE.RepeatWrapping;
+    groundTextureBase.wrapT = THREE.RepeatWrapping;
+    groundTextureBase.anisotropy = 8;
+    groundTextureBase.needsUpdate = true;
+  }
+  const tex = groundTextureBase.clone();
+  // Sol (plane/floor/ceiling tourné à plat) : dans le repère Three.js
+  // (caméra par défaut en -z regardant +z, comme le spawn face au
+  // miroir), l'axe U du plane part vers la gauche de l'écran : sans
+  // retournement, les logos Udon/TS se lisent en miroir. Le PNG
+  // exporté vers Unity (repère main gauche, +x à droite face à +z)
+  // n'est pas retourné : il y est lisible tel quel.
+  tex.repeat.set(flipU ? -tilingX : tilingX, tilingY);
+  tex.needsUpdate = true;
+  return tex;
 }
 
 interface Callbacks {
@@ -1003,8 +1034,10 @@ export class Editor3D {
       let group = this.objects.get(o.id);
       const panelText = panelTextOf(o);
       const previewFamily = shaderSpec(normalizeMaterial(o.material, o.kind).shaderId).preview;
+      const textureId = normalizeMaterial(o.material, o.kind).textureId;
       if (!group || group.userData.kind !== o.kind || group.userData.panelText !== panelText
-        || group.userData.previewFamily !== previewFamily) {
+        || group.userData.previewFamily !== previewFamily
+        || group.userData.textureId !== textureId) {
         if (group) { group.parent?.remove(group); }
         group = this.buildObject(o);
         this.objects.set(o.id, group);
@@ -1066,11 +1099,18 @@ export class Editor3D {
   // couleur plate. Approximation honnête : le vrai shader Unity/VRChat
   // ne tourne pas dans le navigateur, il s'applique à l'export .mat.
   private previewMaterial(o: GameObjectData): THREE.MeshStandardMaterial | THREE.MeshBasicMaterial {
-    const family = shaderSpec(normalizeMaterial(o.material, o.kind).shaderId).preview;
+    const material = normalizeMaterial(o.material, o.kind);
+    const family = shaderSpec(material.shaderId).preview;
+    // Texture procédurale (sol par défaut Udon/TypeScript) : multipliée
+    // par la couleur de l'objet, comme _Color × _MainTex dans Unity.
+    const map = material.textureId === DEFAULT_GROUND_TEXTURE_ID
+      ? groundTexture(material.tilingX, material.tilingY,
+        o.kind === "plane" || o.kind === "floor" || o.kind === "ceiling")
+      : undefined;
     if (family === "lit" || family === "custom") {
-      return new THREE.MeshStandardMaterial({ color: o.color, roughness: o.roughness, metalness: o.metalness, side: THREE.DoubleSide });
+      return new THREE.MeshStandardMaterial({ color: o.color, map, roughness: o.roughness, metalness: o.metalness, side: THREE.DoubleSide });
     }
-    return new THREE.MeshBasicMaterial({ color: o.color, side: THREE.DoubleSide });
+    return new THREE.MeshBasicMaterial({ color: o.color, map, side: THREE.DoubleSide });
   }
 
   private buildObject(o: GameObjectData): THREE.Group {
@@ -1079,6 +1119,7 @@ export class Editor3D {
     group.userData.kind = o.kind;
     group.userData.panelText = panelTextOf(o);
     group.userData.previewFamily = shaderSpec(normalizeMaterial(o.material, o.kind).shaderId).preview;
+    group.userData.textureId = normalizeMaterial(o.material, o.kind).textureId;
     const parts = COMPOSITE_PARTS[o.kind];
     if (parts) {
       for (const part of parts) {
@@ -1201,6 +1242,10 @@ export class Editor3D {
       if (!(child instanceof THREE.Mesh)) return;
       if (child.name !== "mesh" && child.name !== "mesh-part") return;
       const mat = child.material as THREE.MeshStandardMaterial | THREE.MeshBasicMaterial;
+      if (mat.map) {
+        const flipU = o.kind === "plane" || o.kind === "floor" || o.kind === "ceiling";
+        mat.map.repeat.set(flipU ? -material.tilingX : material.tilingX, material.tilingY);
+      }
       const shade = typeof child.userData.shade === "number" ? child.userData.shade : 1;
       mat.color.set(o.color).multiplyScalar(shade);
       // Transparence / cutout / additif selon la famille du shader.

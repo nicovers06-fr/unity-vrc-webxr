@@ -18,6 +18,14 @@ import {
   type CustomShaderAsset, type MaterialSettings,
 } from "./shaders";
 export type { CustomShaderAsset, MaterialSettings } from "./shaders";
+import {
+  DEFAULT_GROUND_COLOR, DEFAULT_GROUND_TEXTURE_FILE, DEFAULT_GROUND_TEXTURE_ID,
+  DEFAULT_GROUND_TILING, defaultGroundPngBytes,
+} from "./groundTexture";
+export {
+  DEFAULT_GROUND_COLOR, DEFAULT_GROUND_TEXTURE_FILE, DEFAULT_GROUND_TEXTURE_ID,
+  DEFAULT_GROUND_TEXTURE_LABEL, DEFAULT_GROUND_TILING,
+} from "./groundTexture";
 export type { ScriptAsset, ScriptLanguage } from "./udon";
 
 export type Kind =
@@ -1190,6 +1198,20 @@ export function defaultScene(name = "SampleScene"): SceneData {
   const cam = makeObject("camera", empty);
   const light = makeObject("dirLight", empty);
   const ground = makeObject("plane", empty); ground.name = "Ground";
+  // Sol par défaut : gris foncé carrelé façon scène par défaut VRChat,
+  // logos Udon et TypeScript en alternance (texture procédurale
+  // groundTexture.ts). Uniquement les NOUVEAUX projets/modèle : les
+  // projets existants (solo sauvegardé, rooms) gardent leur sol, la
+  // texture ne vit que dans le matériau de ce Ground-ci (réglable /
+  // retirable dans Inspector > Mesh Renderer > Texture).
+  ground.color = DEFAULT_GROUND_COLOR;
+  ground.roughness = 0.92;
+  ground.material = {
+    ...ground.material,
+    textureId: DEFAULT_GROUND_TEXTURE_ID,
+    tilingX: DEFAULT_GROUND_TILING,
+    tilingY: DEFAULT_GROUND_TILING,
+  };
   const cube = makeObject("cube", empty); cube.pos = [0, 0.5, 2];
   const vrcWorld = makeObject("spawn", empty); vrcWorld.pos = [0, 0, -2];
   const mirror = makeObject("mirror", empty);
@@ -1269,7 +1291,13 @@ const quat = (rot: Vec3): [number, number, number, number] => {
   ];
 };
 
-export interface ExportFile { path: string; content: string }
+export interface ExportFile {
+  path: string;
+  content: string;
+  // Fichier binaire généré (texture PNG du sol par défaut) : zipFiles
+  // écrit ces octets tels quels, content reste "".
+  binary?: Uint8Array;
+}
 
 export function materialName(o: GameObjectData): string {
   const m = normalizeMaterial(o.material, o.kind);
@@ -1279,6 +1307,7 @@ export function materialName(o: GameObjectData): string {
   if (m.emissionIntensity > 0) name += `_e${m.emissionColor.replace("#", "")}x${Math.round(m.emissionIntensity * 10)}`;
   if (shaderSpec(m.shaderId).preview === "cutout") name += `_cut${Math.round(m.cutoff * 100)}`;
   if (m.tilingX !== 1 || m.tilingY !== 1) name += `_t${m.tilingX}x${m.tilingY}`;
+  if (m.textureId === DEFAULT_GROUND_TEXTURE_ID) name += "_udon-ts";
   if (m.shaderId === "custom") name += `_${guidFrom(`shader:${m.customShaderName}:${m.customShaderCode}`).slice(0, 8)}`;
   return name;
 }
@@ -1649,6 +1678,24 @@ ${docs.join("\n")}
       content: `fileFormatVersion: 2\nguid: ${guidFrom(`shader:${m.name}`)}\nShaderImporter:\n  externalObjects: {}\n  defaultTextures: []\n  nonModifiableTextures: []\n  userData: \n  assetBundleName: \n  assetBundleVariant: \n`,
     });
   }
+  // Texture procédurale du sol par défaut (damier Udon/TypeScript,
+  // groundTexture.ts) : vrai PNG généré en code (aucun binaire source
+  // dans le repo) + .meta TextureImporter, référencé par GUID depuis
+  // le _MainTex des matériaux qui l'utilisent.
+  const groundTextureGuid = guidFrom(`texture:${DEFAULT_GROUND_TEXTURE_FILE}`);
+  const usesGroundTexture = [...mats.values()]
+    .some((o) => normalizeMaterial(o.material, o.kind).textureId === DEFAULT_GROUND_TEXTURE_ID);
+  if (usesGroundTexture) {
+    files.push({
+      path: `Assets/Textures/${DEFAULT_GROUND_TEXTURE_FILE}`,
+      content: "",
+      binary: defaultGroundPngBytes(),
+    });
+    files.push({
+      path: `Assets/Textures/${DEFAULT_GROUND_TEXTURE_FILE}.meta`,
+      content: `fileFormatVersion: 2\nguid: ${groundTextureGuid}\nTextureImporter:\n  internalIDToNameTable: []\n  externalObjects: {}\n  serializedVersion: 13\n  mipmaps:\n    mipMapMode: 0\n    enableMipMap: 1\n    sRGBTexture: 1\n    linearTexture: 0\n    fadeOut: 0\n    borderMipMap: 0\n    mipMapsPreserveCoverage: 0\n    alphaTestReferenceValue: 0.5\n    mipMapFadeDistanceStart: 1\n    mipMapFadeDistanceEnd: 3\n  bumpmap:\n    convertToNormalMap: 0\n    externalNormalMap: 0\n    heightScale: 0.25\n    normalMapFilter: 0\n  isReadable: 0\n  streamingMipmaps: 0\n  streamingMipmapsPriority: 0\n  vTOnly: 0\n  ignoreMasterTextureLimit: 0\n  grayScaleToAlpha: 0\n  generateCubemap: 6\n  cubemapConvolution: 0\n  seamlessCubemap: 0\n  textureFormat: 1\n  maxTextureSize: 2048\n  textureSettings:\n    serializedVersion: 2\n    filterMode: 1\n    aniso: 4\n    mipBias: 0\n    wrapU: 0\n    wrapV: 0\n    wrapW: 0\n  nPOTScale: 1\n  lightmap: 0\n  compressionQuality: 50\n  spriteMode: 0\n  spriteExtrude: 1\n  spriteMeshType: 1\n  alignment: 0\n  spritePivot: {x: 0.5, y: 0.5}\n  spritePixelsToUnits: 100\n  spriteBorder: {x: 0, y: 0, z: 0, w: 0}\n  spriteGenerateFallbackPhysicsShape: 1\n  alphaUsage: 1\n  alphaIsTransparency: 0\n  spriteTessellationDetail: -1\n  textureType: 0\n  textureShape: 1\n  singleChannelComponent: 0\n  flipbookRows: 1\n  flipbookColumns: 1\n  maxTextureSizeSet: 0\n  compressionQualitySet: 0\n  textureFormatSet: 0\n  ignorePngGamma: 0\n  applyGammaDecoding: 0\n  swizzle: 50462976\n  cookieLightType: 0\n  platformSettings: []\n  spriteSheet:\n    serializedVersion: 2\n    sprites: []\n    outline: []\n    physicsShape: []\n    bones: []\n    spriteID: \n    internalID: 0\n    vertices: []\n    indices: \n    edges: []\n    weights: []\n    secondaryTextures: []\n    nameFileIdTable: {}\n  spritePackingTag: \n  pSDRemoveMatte: 0\n  pSDShowRemoveMatteOption: 0\n  userData: \n  assetBundleName: \n  assetBundleVariant: \n`,
+    });
+  }
   for (const [name, o] of mats) {
     const [r, g, b] = hexToRgb(o.color);
     const m = normalizeMaterial(o.material, o.kind);
@@ -1681,9 +1728,15 @@ ${docs.join("\n")}
     if (spec.props.includes("emission") || m.emissionIntensity > 0) {
       colors.push(`    - _EmissionColor: {r: ${f(er * m.emissionIntensity)}, g: ${f(eg * m.emissionIntensity)}, b: ${f(eb * m.emissionIntensity)}, a: 1}`);
     }
-    const texEnvs = spec.props.includes("tiling") && (m.tilingX !== 1 || m.tilingY !== 1)
-      ? `    m_TexEnvs:\n    - _MainTex:\n        m_Texture: {fileID: 0}\n        m_Scale: {x: ${f(m.tilingX)}, y: ${f(m.tilingY)}}\n        m_Offset: {x: 0, y: 0}`
-      : "    m_TexEnvs: []";
+    const hasGroundTexture = m.textureId === DEFAULT_GROUND_TEXTURE_ID;
+    const texEnvs = hasGroundTexture
+      ? `    m_TexEnvs:\n    - _MainTex:\n        m_Texture: {fileID: 2800000, guid: ${groundTextureGuid}, type: 3}\n        m_Scale: {x: ${f(m.tilingX)}, y: ${f(m.tilingY)}}\n        m_Offset: {x: 0, y: 0}`
+      : spec.props.includes("tiling") && (m.tilingX !== 1 || m.tilingY !== 1)
+        ? `    m_TexEnvs:\n    - _MainTex:\n        m_Texture: {fileID: 0}\n        m_Scale: {x: ${f(m.tilingX)}, y: ${f(m.tilingY)}}\n        m_Offset: {x: 0, y: 0}`
+        : "    m_TexEnvs: []";
+    const textureComment = hasGroundTexture
+      ? `  # Texture : Assets/Textures/${DEFAULT_GROUND_TEXTURE_FILE} (sol par défaut : damier gris carrelé, logos Udon et TypeScript en alternance ; générée procéduralement par l'éditeur, incluse dans ce zip). _Color teinte la texture.\n`
+      : "";
     files.push({
       path: `Assets/Materials/${name}.mat`,
       content: `%YAML 1.1
@@ -1696,7 +1749,7 @@ Material:
   m_PrefabInstance: {fileID: 0}
   m_PrefabAsset: {fileID: 0}
   m_Name: ${name}
-${shaderComment}  m_Shader: ${shaderRef}
+${shaderComment}${textureComment}  m_Shader: ${shaderRef}
   m_Parent: {fileID: 0}
   m_ModifiedSerializedProperties: 0
   m_ValidKeywords: []
@@ -1805,7 +1858,7 @@ Creator Companion — pas Unity 6). Le fichier
 
 ## Étapes
 1. Installe **Unity ${UNITY_REFERENCE_VERSION}** et crée un projet **Worlds** via le VRChat Creator Companion, qui installe le **VRChat SDK Worlds ${VRC_SDK_WORLDS_VERSION}**. N'ouvre pas le projet avec Unity 6 : VRChat ne le supporte pas.
-2. Copie le dossier \`Assets/Scenes\` et \`Assets/Materials\` de ce zip dans le dossier \`Assets\` de ton projet Unity (garde les fichiers \`.meta\` à côté de chaque asset, ils portent les GUID).
+2. Copie le dossier \`Assets/Scenes\` et \`Assets/Materials\`${usesGroundTexture ? ` (et \`Assets/Textures\` : la texture du sol par défaut \`${DEFAULT_GROUND_TEXTURE_FILE}\`, damier Udon/TypeScript, référencée par le matériau du sol)` : ""} de ce zip dans le dossier \`Assets\` de ton projet Unity (garde les fichiers \`.meta\` à côté de chaque asset, ils portent les GUID).
 3. Ouvre \`Assets/Scenes/${scene.name}.unity\` dans Unity.
 4. ${vrcWorld
     ? `Glisse le prefab officiel **VRCWorld** depuis \`Packages/com.vrchat.worlds/Samples/UdonExampleScene/Prefabs/VRCWorld.prefab\` à la place de l'objet placeholder **${vrcWorld.name}** (Transform reporté : c'est lui le spawn). Il porte déjà le **VRC Scene Descriptor** : n'ajoute pas de descriptor à la main. Vérifie **Spawns** (le Transform du VRCWorld, ou son enfant Spawn Point s'il existe), **Capacity** et **Respawn Height** (valeurs de l'éditeur en commentaire dans le placeholder).`
@@ -1853,7 +1906,7 @@ au mieux depuis les fichiers Unity.
 
 ## Limites honnêtes
 - Les composants VRChat / Dynamics / Unity allowlistés (VRC_SceneDescriptor, VRC_Pickup, VRC Object Pool, PlayerObject, Placement Zone, Billboard, PhysBones, Contacts, Constraints, Canvas, TextMeshPro, Animator, Particle System…) ne sont **pas** générés : chaque composant actif est un placeholder documenté à l'emplacement exact de l'objet, avec les réglages de l'éditeur reportés en commentaires. Remplace chaque placeholder par le vrai composant dans Unity (SDK Worlds pour les VRC_*, Unity pour Canvas/TextMeshPro/Animator/Particle System).
-- Les objets prêts à poser composites (escalier, canapé, lit, table, porte…) s'exportent en primitive Unity simple aux dimensions de l'objet : remplace le mesh par ton modèle dans Unity si tu veux le détail. Aucun mesh externe ni texture n'est inclus, et les prefabs officiels du SDK ne sont pas copiés : ils sont référencés par leur chemin dans le package com.vrchat.worlds (voir « Prefabs SDK VRChat instanciés » ci-dessus). Les GUID des matériaux générés sont stables pour ce zip ; si tu déplaces les fichiers sans leurs \`.meta\`, Unity régénérera les GUID et les références casseront.
+- Les objets prêts à poser composites (escalier, canapé, lit, table, porte…) s'exportent en primitive Unity simple aux dimensions de l'objet : remplace le mesh par ton modèle dans Unity si tu veux le détail. Aucun mesh externe n'est inclus (seule texture : celle du sol par défaut quand il l'utilise, \`Assets/Textures/${DEFAULT_GROUND_TEXTURE_FILE}\` générée procéduralement), et les prefabs officiels du SDK ne sont pas copiés : ils sont référencés par leur chemin dans le package com.vrchat.worlds (voir « Prefabs SDK VRChat instanciés » ci-dessus). Les GUID des matériaux générés sont stables pour ce zip ; si tu déplaces les fichiers sans leurs \`.meta\`, Unity régénérera les GUID et les références casseront.
 - Les Layers utilisent les index par défaut d'Unity ; si ton projet définit d'autres layers, réassigne-les.
 - L'éclairage n'est pas baké : lance un bake Lightmapping dans Unity si tu veux des lightmaps.
 `,
@@ -2239,7 +2292,7 @@ export function zipFiles(files: ExportFile[]): Blob {
   let offset = 0;
   for (const file of files) {
     const name = encoder.encode(file.path);
-    const data = encoder.encode(file.content);
+    const data = file.binary ?? encoder.encode(file.content);
     const crc = crc32(data);
     const local = new DataView(new ArrayBuffer(30));
     local.setUint32(0, 0x04034b50, true);

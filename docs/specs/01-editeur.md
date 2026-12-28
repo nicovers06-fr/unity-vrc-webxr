@@ -37,7 +37,7 @@ Composants attachables à tout objet : **catalogue unique** `VRC_COMPONENT_CATAL
 
 Tags : Untagged, Respawn, Finish, EditorOnly, MainCamera, Player, GameController. Layers (14, ordre = index exporté) : Default, TransparentFX, Ignore Raycast, Water, UI, Player, PlayerLocal, Environment, Pickup, PickupNoEnvironment, MirrorReflection, Walkthrough, Reserved1, Reserved2.
 
-Modèles de scène : `defaultScene(name)` = VRCWorld (descriptor + spawn, en tête), Ground (plane), cube, miroir, lumière directionnelle, caméra + script `InteractExample` TypeScript — pas de Spawn Point séparé ; `emptyScene(name)` = caméra + lumière (validation « Aucun VRCWorld » jusqu'à l'ajout du prefab SDK). `cleanProjectName` : caractères interdits fichier → espaces, 64 caractères max, vide = refusé par l'UI.
+Modèles de scène : `defaultScene(name)` = VRCWorld (descriptor + spawn, en tête), Ground (plane 20×20 m, sol par défaut ADR-0031 : gris foncé `#4e4e52` carrelé façon scène par défaut VRChat, texture procédurale `groundTexture.ts` en damier logos **Udon / TypeScript alternés**, `material.textureId = "udon-typescript-checker"`, tiling 5×5 = carreau de 2 m ; uniquement les nouveaux projets, les projets existants gardent leur sol — `textureId` absent = aucune texture ; réglable/retirable Inspector > Mesh Renderer > Texture, parité WebMCP `set_material texture`), cube, miroir, lumière directionnelle, caméra + script `InteractExample` TypeScript — pas de Spawn Point séparé ; `emptyScene(name)` = caméra + lumière (validation « Aucun VRCWorld » jusqu'à l'ajout du prefab SDK). `cleanProjectName` : caractères interdits fichier → espaces, 64 caractères max, vide = refusé par l'UI.
 
 ## 3. Édition
 
