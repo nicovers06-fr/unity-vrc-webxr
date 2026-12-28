@@ -26,6 +26,21 @@ import {
   type ProjectedCompassAxis, type SceneAxisView, type SceneProjection, type Vec3Tuple,
 } from "./sceneCompassModel";
 import type { InteractableInfo } from "./playSim";
+import {
+  threeDirToUnity, threeEulerDegToUnity, threePosToUnity,
+  threeYawRadToUnity, unityEulerDegToThree,
+  unityGeometryToThree, unityPosToThree, unityYawRadToThree,
+} from "./unityTransform";
+
+// Repères (ADR-0041) : le modèle de scène, l'export, WebMCP et les
+// callbacks vers App.tsx sont en coordonnées Unity (gaucher, +Z
+// avant). Ce module rend en Three.js (droitier, -Z avant) : TOUT ce
+// qui entre ici (sync, spawn, présence des autres) est converti par
+// unityTransform.ts (Z nié, euler (-x,-y,z)), et tout ce qui en sort
+// (gizmo, saisie VR, présence locale, création VR, position joueur
+// pour les scripts) est reconverti en Unity. Dessiner les coordonnées
+// Unity telles quelles montrait la map en miroir. Caméra, rig VR,
+// playerPos/playerYaw et avatars internes vivent en Three.js.
 
 export type { SceneAxisView, SceneProjection } from "./sceneCompassModel";
 
@@ -40,6 +55,8 @@ export interface SceneCompassState {
 
 export type ToolMode = "hand" | "translate" | "rotate" | "scale";
 // label : étiquette locale générique (aucun pseudo reçu des autres).
+// pos/yaw en coordonnées Unity (cap depuis +Z vers +X), convertis au
+// rendu des avatars — le réseau ne transporte jamais de Three.js.
 export interface Presence { id: string; label: string; color: string; pos: Vec3; yaw: number; mic: boolean }
 
 export type EnterVRResult = "started" | "blocked" | "unsupported" | "refused";
@@ -93,7 +110,7 @@ function isPermissionsPolicyRefusal(err: unknown): boolean {
 // Clonée par matériau pour porter son tiling (repeat) sans partager
 // l'état entre objets.
 let groundTextureBase: THREE.DataTexture | null = null;
-function groundTexture(tilingX: number, tilingY: number, flipU = false): THREE.DataTexture {
+function groundTexture(tilingX: number, tilingY: number): THREE.DataTexture {
   if (!groundTextureBase) {
     const size = 512;
     groundTextureBase = new THREE.DataTexture(
@@ -106,13 +123,16 @@ function groundTexture(tilingX: number, tilingY: number, flipU = false): THREE.D
     groundTextureBase.needsUpdate = true;
   }
   const tex = groundTextureBase.clone();
-  // Sol (plane/floor/ceiling tourné à plat) : dans le repère Three.js
-  // (caméra par défaut en -z regardant +z, comme le spawn face au
-  // miroir), l'axe U du plane part vers la gauche de l'écran : sans
-  // retournement, les logos Udon/TS se lisent en miroir. Le PNG
-  // exporté vers Unity (repère main gauche, +x à droite face à +z)
-  // n'est pas retourné : il y est lisible tel quel.
-  tex.repeat.set(flipU ? -tilingX : tilingX, tilingY);
+  // Sol (plane/floor/ceiling tourné à plat, rotation.x = -90°) :
+  // DataTexture sans flipY (rangée 0 = haut du raster, v=0) là où
+  // Unity lit le PNG exporté v=1 en haut : l'aperçu doit retourner V
+  // (repeat.y négatif) pour que les logos Udon/TS se lisent à
+  // l'endroit depuis le spawn, comme dans Unity — vérifié en
+  // capture (sans : miroir horizontal « nobu » ; U seul nié :
+  // tourné de 180°). Aperçu seul, PNG exporté inchangé, parité du
+  // damier préservée. updateObjectVisual réapplique le signe.
+  tex.userData.groundChecker = true;
+  tex.repeat.set(tilingX, -tilingY);
   tex.needsUpdate = true;
   return tex;
 }
@@ -436,7 +456,8 @@ function textSprite(text: string): THREE.Sprite {
   tex.colorSpace = THREE.SRGBColorSpace;
   const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false }));
   sprite.scale.set(0.92, 0.23, 1);
-  sprite.position.z = -0.06;
+  // Devant le panneau, côté spectateur : -Z Unity = +Z Three.js.
+  sprite.position.z = 0.06;
   sprite.renderOrder = 5;
   return sprite;
 }
@@ -479,6 +500,7 @@ function makeAvatar(p: Presence): THREE.Group {
   const white = new THREE.MeshStandardMaterial({ color: "#ffffff", roughness: 0.25 });
   const pupilGeo = new THREE.SphereGeometry(0.038, 16, 12);
   const black = new THREE.MeshStandardMaterial({ color: "#111318", roughness: 0.3 });
+  // Yeux sur la face avant Three.js (-Z = avant Unity +Z converti).
   for (const side of [-1, 1]) {
     const eye = new THREE.Mesh(eyeGeo, white);
     eye.position.set(side * 0.12, 0.08, -0.27);
@@ -538,7 +560,8 @@ export class Editor3D {
   spectator = false;
   // Joystick tactile Play (mobile) : strafe/avance dans [-1, 1].
   private touchMove = { x: 0, z: 0 };
-  playerPos = new THREE.Vector3(0, 1.6, -2);
+  // Position joueur en Three.js (spawn Unity (0,·,-2) converti).
+  playerPos = new THREE.Vector3(0, 1.6, 2);
   playerYaw = 0;
   playerPitch = 0;
   private velY = 0;
@@ -617,7 +640,9 @@ export class Editor3D {
     this.scene.fog = new THREE.Fog("#54687e", 90, 600);
 
     this.perspCamera = new THREE.PerspectiveCamera(60, 1, 0.1, 3000);
-    this.perspCamera.position.set(6, 5, -8);
+    // Derrière le spawn, regard vers l'avant Unity : caméra Unity
+    // (6,5,-8) convertie en Three.js (6,5,8) (ADR-0041).
+    this.perspCamera.position.set(6, 5, 8);
     // near négatif : en ortho, rien ne doit être clippé entre la caméra
     // et le point focal quand on zoome fort (la distance ne sert qu'au
     // cadrage, pas à la profondeur).
@@ -931,8 +956,11 @@ export class Editor3D {
       let node: THREE.Object3D | null = hit.object;
       let hidden = false;
       let found: THREE.Object3D | null = null;
+      // Placeholder de modèle manquant : toujours visible et
+      // sélectionnable, même sous un parent inactif (ADR-0041).
+      const isPlaceholder = hit.object.name.startsWith("mesh-placeholder");
       while (node && node !== this.root) {
-        if (!node.visible) hidden = true;
+        if (!node.visible && !isPlaceholder) hidden = true;
         if (!found && node.userData.goId) found = node;
         node = node.parent;
       }
@@ -1165,21 +1193,31 @@ export class Editor3D {
     this.dollyBy(factor);
   };
 
+  /**
+   * Transform d'un groupe Three.js relu en coordonnées Unity pour
+   * App.tsx (gizmo, saisie VR) : position Z niée, euler YXZ
+   * (-x,-y,z), échelle inchangée (ADR-0041). Sans cette reconversion,
+   * déplacer un objet dans la vue écrirait sa position en miroir
+   * dans la scène Unity exportée.
+   */
+  private readUnityTransform(group: THREE.Group): { pos: Vec3; rot: Vec3; scale: Vec3 } {
+    group.rotation.reorder("YXZ");
+    const e = group.rotation;
+    return {
+      pos: threePosToUnity([group.position.x, group.position.y, group.position.z]),
+      rot: threeEulerDegToUnity([
+        (e.x * 180) / Math.PI, (e.y * 180) / Math.PI, (e.z * 180) / Math.PI,
+      ]),
+      scale: [group.scale.x, group.scale.y, group.scale.z],
+    };
+  }
+
   private emitTransform(commit: boolean) {
     if (this.spectator) return;
     const obj = this.gizmo.object;
     if (!obj?.userData.goId) return;
-    // Euler Unity : ordre YXZ (Z puis X puis Y). Reorder ne change pas
-    // le quaternion, seulement sa représentation lue ici.
-    obj.rotation.reorder("YXZ");
-    const e = obj.rotation;
-    this.cb.onTransform(
-      obj.userData.goId as string,
-      [obj.position.x, obj.position.y, obj.position.z],
-      [(e.x * 180) / Math.PI, (e.y * 180) / Math.PI, (e.z * 180) / Math.PI],
-      [obj.scale.x, obj.scale.y, obj.scale.z],
-      commit,
-    );
+    const t = this.readUnityTransform(obj as THREE.Group);
+    this.cb.onTransform(obj.userData.goId as string, t.pos, t.rot, t.scale, commit);
     this.refreshSelectionBox();
   }
 
@@ -1230,6 +1268,24 @@ export class Editor3D {
     this.lastScene = sceneData;
     this.lastSelectedId = selectedId;
     const seen = new Set<string>();
+    // Placeholders de modèles manquants (mesh non résolu ou géométrie
+    // pas encore livrée par IndexedDB) : toujours visibles et
+    // sélectionnables, même objet/parent inactif ou renderer désactivé
+    // — sinon un modèle absent du zip reste introuvable (ADR-0041).
+    // Les ancêtres d'un placeholder sont forcés visibles (leur propre
+    // mesh reste masqué si inactif, voir updateObjectVisual).
+    const byId = new Map(sceneData.objects.map((o) => [o.id, o]));
+    const placeholderVisibleIds = new Set<string>();
+    for (const o of sceneData.objects) {
+      const placeholderShown = !!o.meshAsset
+        && (!o.meshAsset.assetId || !cachedImportedMesh(o.meshAsset.assetId));
+      if (!placeholderShown) continue;
+      let current: GameObjectData | undefined = o;
+      while (current && !placeholderVisibleIds.has(current.id)) {
+        placeholderVisibleIds.add(current.id);
+        current = current.parentId ? byId.get(current.parentId) : undefined;
+      }
+    }
     for (const o of sceneData.objects) {
       seen.add(o.id);
       let group = this.objects.get(o.id);
@@ -1253,19 +1309,21 @@ export class Editor3D {
       if (group.parent !== desiredParent) desiredParent.add(group);
       const draggingThis = (this.gizmo as unknown as { dragging: boolean }).dragging && this.gizmo.object === group;
       if (!draggingThis) {
-        group.position.set(...o.pos);
-        // Rotation Unity (Quaternion.Euler = Z, puis X, puis Y) :
-        // ordre YXZ de Three.js, pas le XYZ par défaut qui plaçait
-        // les objets à rotation combinée très loin de leur place.
+        // Unity (gaucher) -> Three.js (droitier), ADR-0041 : position
+        // Z niée, euler YXZ (-x,-y,z), échelle inchangée. L'ordre YXZ
+        // reste celui d'Unity (Z, puis X, puis Y), pas le XYZ par
+        // défaut qui plaçait les rotations combinées très loin.
+        group.position.set(...unityPosToThree(o.pos));
+        const rotThree = unityEulerDegToThree(o.rot);
         group.rotation.set(
-          THREE.MathUtils.degToRad(o.rot[0]),
-          THREE.MathUtils.degToRad(o.rot[1]),
-          THREE.MathUtils.degToRad(o.rot[2]),
+          THREE.MathUtils.degToRad(rotThree[0]),
+          THREE.MathUtils.degToRad(rotThree[1]),
+          THREE.MathUtils.degToRad(rotThree[2]),
           "YXZ",
         );
         group.scale.set(...o.scale);
       }
-      group.visible = o.active;
+      group.visible = o.active || placeholderVisibleIds.has(o.id);
       this.updateObjectVisual(group, o);
     }
     for (const [id, group] of this.objects) {
@@ -1312,12 +1370,18 @@ export class Editor3D {
     if (cached) return cached;
     const data = cachedImportedMesh(assetId);
     if (!data) return null;
+    // Géométrie stockée en repère Unity (FBX/OBJ/glTF convertis à
+    // l'import, terrain/mesh .asset natifs) -> Three.js : Z nié,
+    // normales Z niées, enroulement inversé, UV inchangées
+    // (ADR-0041). Une seule conversion, ici au rendu : nier Z aussi
+    // à l'import réintroduirait le miroir.
+    const converted = unityGeometryToThree(data.positions, data.normals, data.index);
     const geometry = new THREE.BufferGeometry();
-    geometry.setAttribute("position", new THREE.BufferAttribute(data.positions, 3));
-    if (data.normals) geometry.setAttribute("normal", new THREE.BufferAttribute(data.normals, 3));
+    geometry.setAttribute("position", new THREE.BufferAttribute(converted.positions, 3));
+    if (converted.normals) geometry.setAttribute("normal", new THREE.BufferAttribute(converted.normals, 3));
     else geometry.computeVertexNormals();
     if (data.uvs) geometry.setAttribute("uv", new THREE.BufferAttribute(data.uvs, 2));
-    geometry.setIndex(new THREE.BufferAttribute(data.index, 1));
+    geometry.setIndex(new THREE.BufferAttribute(converted.index, 1));
     // Sous-meshes multi-matériaux (FBX LayerElementMaterial, OBJ
     // usemtl, primitives glTF) : groupes Three.js par slot.
     geometry.clearGroups();
@@ -1419,8 +1483,7 @@ export class Editor3D {
     // Texture procédurale (sol par défaut Udon/TypeScript) : multipliée
     // par la couleur de l'objet, comme _Color × _MainTex dans Unity.
     const map = material.textureId === DEFAULT_GROUND_TEXTURE_ID
-      ? groundTexture(material.tilingX, material.tilingY,
-        o.kind === "plane" || o.kind === "floor" || o.kind === "ceiling")
+      ? groundTexture(material.tilingX, material.tilingY)
       : this.slotTexture(
         material.textureId, material.tilingX, material.tilingY,
         material.offsetX, material.offsetY,
@@ -1572,11 +1635,18 @@ export class Editor3D {
         const box = new THREE.Mesh(
           new THREE.BoxGeometry(...size),
           new THREE.MeshBasicMaterial({
-            color: "#ff7a1a", wireframe: true, transparent: true, opacity: 0.75,
+            color: "#ff7a1a", wireframe: true, transparent: true, opacity: 0.9,
+            // Toujours visible (ADR-0041) : le filaire traverse les
+            // autres meshes comme un gizmo d'éditeur, pour retrouver
+            // un modèle manquant même noyé dans la map.
+            depthTest: false,
           }),
         );
-        box.position.set((minX + maxX) / 2, (minY + maxY) / 2, (minZ + maxZ) / 2);
+        // Centre des bounds Unity converti (Z nié) ; taille inchangée.
+        box.position.set((minX + maxX) / 2, (minY + maxY) / 2, -(minZ + maxZ) / 2);
         box.name = "mesh-placeholder";
+        box.renderOrder = 15;
+        box.userData.placeholderSize = size;
         group.add(box);
         const fill = new THREE.Mesh(
           new THREE.BoxGeometry(...size),
@@ -1586,6 +1656,7 @@ export class Editor3D {
         );
         fill.position.copy(box.position);
         fill.name = "mesh-placeholder-fill";
+        fill.userData.placeholderSize = size;
         group.add(fill);
       }
       return group;
@@ -1594,7 +1665,9 @@ export class Editor3D {
     if (parts) {
       for (const part of parts) {
         const piece = new THREE.Mesh(new THREE.BoxGeometry(...part.size), this.previewMaterial(o));
-        piece.position.set(...part.at);
+        // Pièces définies en local Unity (dossier canapé +Z, bouton
+        // -Z…) converties en Three.js (Z nié, ADR-0041).
+        piece.position.set(part.at[0], part.at[1], -part.at[2]);
         piece.castShadow = true; piece.receiveShadow = true;
         piece.name = "mesh-part";
         piece.userData.shade = part.shade;
@@ -1616,7 +1689,7 @@ export class Editor3D {
           new THREE.BoxGeometry(0.14, 0.5, 0.05),
           new THREE.MeshBasicMaterial({ color: o.vrc?.uiToggle?.isOn ? "#4ade80" : "#64748b" }),
         );
-        box.position.set(-0.4, 0, -0.04);
+        box.position.set(-0.4, 0, 0.04);
         group.add(box);
       }
       if (o.kind === "uiSlider") {
@@ -1627,12 +1700,12 @@ export class Editor3D {
           new THREE.BoxGeometry(0.9, 0.12, 0.03),
           new THREE.MeshBasicMaterial({ color: "#94a3b8" }),
         );
-        track.position.set(0, 0, -0.03);
+        track.position.set(0, 0, 0.03);
         const handle = new THREE.Mesh(
           new THREE.SphereGeometry(0.09, 16, 12),
           new THREE.MeshBasicMaterial({ color: "#facc15" }),
         );
-        handle.position.set(-0.45 + ratio * 0.9, 0, -0.06);
+        handle.position.set(-0.45 + ratio * 0.9, 0, 0.06);
         group.add(track, handle);
       }
       mesh.name = "mesh";
@@ -1644,6 +1717,13 @@ export class Editor3D {
           ? new THREE.PointLight(o.light.color, o.light.intensity, o.light.range)
           : new THREE.SpotLight(o.light.color, o.light.intensity, o.light.range, THREE.MathUtils.degToRad(o.light.angle));
       light.name = "light";
+      if (o.kind === "dirLight" || o.kind === "spotLight") {
+        // Direction de la lumière = avant Unity +Z = -Z Three.js local.
+        const target = new THREE.Object3D();
+        target.position.set(0, 0, -1);
+        group.add(target);
+        (light as THREE.DirectionalLight | THREE.SpotLight).target = target;
+      }
       if (o.kind === "dirLight") {
         light.castShadow = true;
         (light as THREE.DirectionalLight).shadow.camera.left = -20;
@@ -1651,10 +1731,6 @@ export class Editor3D {
         (light as THREE.DirectionalLight).shadow.camera.top = 20;
         (light as THREE.DirectionalLight).shadow.camera.bottom = -20;
         light.position.set(0, 0, 0);
-        const target = new THREE.Object3D();
-        target.position.set(0, 0, -1);
-        group.add(target);
-        (light as THREE.DirectionalLight).target = target;
       }
       group.add(light);
       const bulb = new THREE.Mesh(
@@ -1668,6 +1744,7 @@ export class Editor3D {
         new THREE.ConeGeometry(0.28, 0.6, 4),
         new THREE.MeshStandardMaterial({ color: "#e8eaed", roughness: 0.4, wireframe: true }),
       );
+      // Pointe du cône vers -Z Three.js = avant Unity +Z (caméra).
       cone.rotation.x = -Math.PI / 2;
       cone.name = "gizmo-icon";
       group.add(cone);
@@ -1709,11 +1786,27 @@ export class Editor3D {
     const slots = objectMaterialSlots(o);
     // MeshRenderer/Image désactivé (m_Enabled: 0, ADR-0040) : seul le
     // mesh direct de l'objet est masqué, enfants et gizmo restent —
-    // comme Unity. La sélection reste possible via la Hierarchy.
+    // comme Unity. Exceptions ADR-0041 : le placeholder d'un modèle
+    // manquant reste toujours visible/sélectionnable (même renderer
+    // désactivé ou objet inactif), et les LOD au-delà du plus fin
+    // sont masqués dans l'aperçu seulement (lodPreviewHidden).
     for (const child of group.children) {
-      if (["mesh", "mesh-part", "mesh-placeholder", "mesh-placeholder-fill"]
-        .includes(child.name)) {
-        child.visible = o.rendererEnabled !== false;
+      if (child.name === "mesh-placeholder" || child.name === "mesh-placeholder-fill") {
+        child.visible = true;
+        // Taille minimale lisible : bounds minuscules ou échelle
+        // quasi nulle ne doivent pas rendre le placeholder invisible
+        // ni insélectionnable (compensation locale, scène intacte).
+        const size = child.userData.placeholderSize as Vec3 | undefined;
+        if (size) {
+          child.scale.set(
+            Math.min(200, Math.max(1, 0.3 / Math.max(size[0] * Math.abs(o.scale[0]), 1e-6))),
+            Math.min(200, Math.max(1, 0.3 / Math.max(size[1] * Math.abs(o.scale[1]), 1e-6))),
+            Math.min(200, Math.max(1, 0.3 / Math.max(size[2] * Math.abs(o.scale[2]), 1e-6))),
+          );
+        }
+      } else if (child.name === "mesh" || child.name === "mesh-part") {
+        child.visible = o.active && o.rendererEnabled !== false
+          && o.lodPreviewHidden !== true;
       }
     }
     group.traverse((child) => {
@@ -1728,16 +1821,16 @@ export class Editor3D {
         const slot = slots[Math.min(slotIndex, slots.length - 1)];
         const material = normalizeMaterial(slot?.settings ?? o.material, o.kind);
         const spec = shaderSpec(material.shaderId);
-        const flipU = o.kind === "plane" || o.kind === "floor" || o.kind === "ceiling";
         for (const tex of [
           mat.map,
           mat instanceof THREE.MeshStandardMaterial ? mat.normalMap : null,
           mat instanceof THREE.MeshStandardMaterial ? mat.emissiveMap : null,
         ]) {
           if (!tex) continue;
-          tex.repeat.set(
-            flipU ? -material.tilingX : material.tilingX, material.tilingY,
-          );
+          // Damier du sol par défaut : V retourné dans l'aperçu
+          // (voir groundTexture) — repeat.y négatif.
+          const signY = tex.userData.groundChecker === true ? -1 : 1;
+          tex.repeat.set(material.tilingX, signY * material.tilingY);
           tex.offset.set(material.offsetX, material.offsetY);
         }
         const shade = typeof child.userData.shade === "number" ? child.userData.shade : 1;
@@ -1796,12 +1889,17 @@ export class Editor3D {
         if (avatar) this.avatarRoot.remove(avatar);
         avatar = makeAvatar(p);
         avatar.userData.label = p.label;
-        avatar.position.set(p.pos[0], p.pos[1] - 0.35, p.pos[2]);
+        const posThree = unityPosToThree(p.pos);
+        avatar.position.set(posThree[0], posThree[1] - 0.35, posThree[2]);
         this.avatars.set(p.id, avatar);
         this.avatarRoot.add(avatar);
       }
-      avatar.userData.target = new THREE.Vector3(p.pos[0], p.pos[1] - 0.35, p.pos[2]);
-      avatar.userData.targetYaw = p.yaw;
+      const targetThree = unityPosToThree(p.pos);
+      avatar.userData.target = new THREE.Vector3(
+        targetThree[0], targetThree[1] - 0.35, targetThree[2],
+      );
+      // Cap Unity -> yaw Three.js de l'avatar (yeux en -Z local).
+      avatar.userData.targetYaw = unityYawRadToThree(p.yaw);
     }
     for (const [id, avatar] of this.avatars) {
       if (!seen.has(id)) { this.avatarRoot.remove(avatar); this.avatars.delete(id); }
@@ -1817,7 +1915,7 @@ export class Editor3D {
     const radius = Math.max(size.length() / 2, 0.5);
     const dist = THREE.MathUtils.clamp(radius / Math.tan(THREE.MathUtils.degToRad(this.perspCamera.fov / 2)) * 1.15, 2, 40);
     const dir = this.camera.position.clone().sub(this.camTarget);
-    if (dir.lengthSq() < 0.001) dir.set(1, 0.7, -1);
+    if (dir.lengthSq() < 0.001) dir.set(1, 0.7, 1);
     dir.normalize().multiplyScalar(dist);
     this.camTarget.copy(center);
     this.camera.position.copy(center).add(dir);
@@ -1832,7 +1930,7 @@ export class Editor3D {
     }
     if (box.isEmpty()) {
       this.camTarget.set(0, 0.6, 0);
-      this.camera.position.set(6, 5, -8);
+      this.camera.position.set(6, 5, 8);
       this.lookAtTarget();
       return;
     }
@@ -1933,7 +2031,9 @@ export class Editor3D {
       floorPos = new THREE.Vector3(this.playerPos.x, this.playerPos.y - 1.6, this.playerPos.z);
       yaw = this.playerYaw;
     } else if (this.pendingVrSpawn) {
-      floorPos = new THREE.Vector3(this.pendingVrSpawn[0], this.pendingVrSpawn[1], this.pendingVrSpawn[2]);
+      // Spawn en coordonnées Unity -> rig Three.js (ADR-0041).
+      const spawnThree = unityPosToThree(this.pendingVrSpawn);
+      floorPos = new THREE.Vector3(spawnThree[0], spawnThree[1], spawnThree[2]);
       const toTarget = this.camTarget.clone().sub(floorPos);
       toTarget.y = 0;
       yaw = toTarget.lengthSq() > 0.25 ? Math.atan2(-toTarget.x, -toTarget.z) : 0;
@@ -2025,8 +2125,11 @@ export class Editor3D {
       let node: THREE.Object3D | null = hit.object;
       let hidden = false;
       let found: THREE.Object3D | null = null;
+      // Placeholder de modèle manquant : toujours visible et
+      // sélectionnable, même sous un parent inactif (ADR-0041).
+      const isPlaceholder = hit.object.name.startsWith("mesh-placeholder");
       while (node && node !== this.root) {
-        if (!node.visible) hidden = true;
+        if (!node.visible && !isPlaceholder) hidden = true;
         if (!found && node.userData.goId) found = node;
         node = node.parent;
       }
@@ -2125,14 +2228,8 @@ export class Editor3D {
 
   // ---- Saisie VR (grip) ----
   private emitGroupTransform(group: THREE.Group, commit: boolean) {
-    const e = group.rotation;
-    this.cb.onTransform(
-      group.userData.goId as string,
-      [group.position.x, group.position.y, group.position.z],
-      [(e.x * 180) / Math.PI, (e.y * 180) / Math.PI, (e.z * 180) / Math.PI],
-      [group.scale.x, group.scale.y, group.scale.z],
-      commit,
-    );
+    const t = this.readUnityTransform(group);
+    this.cb.onTransform(group.userData.goId as string, t.pos, t.rot, t.scale, commit);
     this.refreshSelectionBox(group);
   }
 
@@ -2302,7 +2399,10 @@ export class Editor3D {
           forward.normalize();
           const pos = head.pos.clone().add(forward.multiplyScalar(1.5));
           pos.y = Math.max(0.5, head.pos.y - 0.25);
-          this.cb.onVrPrimary(this.lastSelectedId, [pos.x, pos.y, pos.z]);
+          // Position de création reconvertie en Unity pour App.tsx.
+          this.cb.onVrPrimary(
+            this.lastSelectedId, threePosToUnity([pos.x, pos.y, pos.z]),
+          );
           this.showVrToast(this.lastSelectedId ? "Sélection dupliquée" : "Cube créé devant toi");
         }
       }
@@ -2373,12 +2473,18 @@ export class Editor3D {
     this.gizmo.detach();
     this.drag = null;
     this.rightHeld = false;
-    this.playerPos.set(spawn[0], Math.max(spawn[1], 0) + 1.6, spawn[2]);
-    this.playerYaw = Math.PI; // regarde vers +Z depuis le spawn
+    // Spawn Unity -> joueur Three.js ; yaw 0 = face -Z Three.js =
+    // avant Unity +Z depuis le spawn (ADR-0041).
+    const spawnThree = unityPosToThree(spawn);
+    this.playerPos.set(spawnThree[0], Math.max(spawn[1], 0) + 1.6, spawnThree[2]);
+    this.playerYaw = 0;
     this.playerPitch = 0;
     this.velY = 0;
     if (this.vrSessionActive) {
-      this.placeVrRig(new THREE.Vector3(spawn[0], Math.max(spawn[1], 0), spawn[2]), this.playerYaw);
+      this.placeVrRig(
+        new THREE.Vector3(spawnThree[0], Math.max(spawn[1], 0), spawnThree[2]),
+        this.playerYaw,
+      );
     }
   }
   stopPlay() {
@@ -2391,7 +2497,7 @@ export class Editor3D {
       this.cb.onInteractHover(null);
     }
     if (this.vrSessionActive) return; // la caméra bureau sera restaurée à la sortie VR
-    this.camera.position.set(6, 5, -8);
+    this.camera.position.set(6, 5, 8);
     this.camTarget.set(0, 0.6, 0);
     this.camUpHint.set(0, 1, 0);
     this.lookAtTarget();
@@ -2490,20 +2596,46 @@ export class Editor3D {
     this.playerPitch = Math.max(-1.4, Math.min(1.4, this.playerPitch - dy * 0.0035));
   }
 
+  /** Position joueur en coordonnées Unity (scripts Play, ADR-0041). */
+  playerPositionUnity(): Vec3 {
+    return threePosToUnity([this.playerPos.x, this.playerPos.y, this.playerPos.z]);
+  }
+
+  /** Téléportation joueur depuis des coordonnées Unity (scripts Play). */
+  teleportPlayerUnity(pos: Vec3) {
+    const posThree = unityPosToThree(pos);
+    this.playerPos.set(posThree[0], posThree[1], posThree[2]);
+  }
+
+  /**
+   * Présence locale en coordonnées Unity (pos + cap depuis +Z vers
+   * +X) pour le réseau : les autres clients la reconvertissent au
+   * rendu de l'avatar (syncAvatars), jamais de Three.js sur le fil.
+   */
   editorPresence(): { pos: Vec3; yaw: number } {
     if (this.vrSessionActive) {
       const head = this.vrHeadPose();
       this.playerPos.copy(head.pos);
       this.playerYaw = Math.atan2(-head.forward.x, -head.forward.z);
-      return { pos: [head.pos.x, head.pos.y, head.pos.z], yaw: this.playerYaw + Math.PI };
+      return {
+        pos: threePosToUnity([head.pos.x, head.pos.y, head.pos.z]),
+        yaw: threeYawRadToUnity(this.playerYaw),
+      };
     }
     if (this.playMode) {
-      return { pos: [this.playerPos.x, this.playerPos.y, this.playerPos.z], yaw: this.playerYaw + Math.PI };
+      return {
+        pos: this.playerPositionUnity(),
+        yaw: threeYawRadToUnity(this.playerYaw),
+      };
     }
     const t = this.camTarget;
     const dir = new THREE.Vector3();
     this.camera.getWorldDirection(dir);
-    return { pos: [t.x, Math.max(t.y, 0.4) + 1.2, t.z], yaw: Math.atan2(dir.x, dir.z) + Math.PI };
+    const dirUnity = threeDirToUnity([dir.x, dir.y, dir.z]);
+    return {
+      pos: threePosToUnity([t.x, Math.max(t.y, 0.4) + 1.2, t.z]),
+      yaw: Math.atan2(dirUnity[0], dirUnity[2]),
+    };
   }
 
   /**

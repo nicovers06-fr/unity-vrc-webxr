@@ -2172,11 +2172,10 @@ export function App() {
         },
         log,
         playerName: pseudo.trim() || "Joueur",
-        playerPosition: () => {
-          const pos = editorRef.current?.playerPos;
-          return pos ? [pos.x, pos.y, pos.z] : [0, 1.6, 0];
-        },
-        teleportPlayer: (pos) => editorRef.current?.playerPos.set(pos[0], pos[1], pos[2]),
+        // Scripts Play : coordonnées Unity (transform.position),
+        // converties à la frontière du rendu Three.js (ADR-0041).
+        playerPosition: () => editorRef.current?.playerPositionUnity() ?? [0, 1.6, 0],
+        teleportPlayer: (pos) => editorRef.current?.teleportPlayerUnity(pos),
       });
       simRef.current = sim;
       editor.startPlay(spawn?.pos ?? [0, 0, -2]);
@@ -3635,6 +3634,7 @@ export function App() {
       id: o.id, name: o.name, kind: o.kind, kindLabel: kindLabel(o.kind),
       parentId: o.parentId, siblingIndex: siblingIndex(sceneOverride ?? A().scene, o.id),
       active: o.active, rendererEnabled: o.rendererEnabled !== false,
+      lodLevel: o.lodLevel ?? null, lodPreviewHidden: o.lodPreviewHidden === true,
       scriptFields: o.scriptFields ?? {},
       pos: o.pos, rot: o.rot, scale: o.scale,
       shader: isMeshKind(o.kind) ? shaderSpec(normalizeMaterial(o.material, o.kind).shaderId).name : null,
@@ -3662,6 +3662,7 @@ export function App() {
             triangleCount: o.meshAsset.triangleCount,
             boundsMin: o.meshAsset.boundsMin, boundsMax: o.meshAsset.boundsMax,
             unresolved: o.meshAsset.unresolved ?? null,
+            skinned: o.meshAsset.skinned === true,
           }
         : null,
     });
@@ -8904,17 +8905,32 @@ function InspectorBody(props: {
         </>
       ), [{ label: "Remove Component", action: () => { props.attachScript(null); update({ vrc: { ...vrc, udonBehaviour: false } }); } }])}
 
-      {obj.meshAsset && (
+      {(obj.meshAsset || obj.lodLevel !== undefined) && (
         <div className="px-3 py-2 text-[12px] border-t border-[var(--border)]">
-          <div className="font-semibold">Mesh importé</div>
-          <div className="text-[var(--dim)] break-all">
-            {obj.meshAsset.name}
-            {obj.meshAsset.sourcePath ? ` — ${obj.meshAsset.sourcePath}` : ""}
-            {obj.meshAsset.triangleCount ? ` · ${obj.meshAsset.triangleCount} triangles` : ""}
-          </div>
-          {obj.meshAsset.unresolved && (
+          <div className="font-semibold">{obj.meshAsset ? "Mesh importé" : "LODGroup"}</div>
+          {obj.meshAsset && (
+            <div className="text-[var(--dim)] break-all">
+              {obj.meshAsset.name}
+              {obj.meshAsset.sourcePath ? ` — ${obj.meshAsset.sourcePath}` : ""}
+              {obj.meshAsset.triangleCount ? ` · ${obj.meshAsset.triangleCount} triangles` : ""}
+            </div>
+          )}
+          {obj.meshAsset?.unresolved && (
             <div className="text-amber-300 mt-1">
-              Placeholder à l'échelle des bounds : {obj.meshAsset.unresolved}
+              Placeholder orange toujours visible à l'échelle des bounds : {obj.meshAsset.unresolved}
+            </div>
+          )}
+          {obj.meshAsset?.skinned && (
+            <div className="text-[var(--dim)] mt-1">
+              SkinnedMeshRenderer : pose de repos affichée, skinning et animations non rejoués dans l'aperçu.
+            </div>
+          )}
+          {obj.lodLevel !== undefined && (
+            <div className="text-[var(--dim)] mt-1">
+              LODGroup : niveau LOD{obj.lodLevel}
+              {obj.lodPreviewHidden
+                ? " — masqué dans l'aperçu (seul le niveau le plus fin s'affiche, comme Unity de près ; l'objet reste dans la Hierarchy et à l'export)."
+                : " — niveau affiché dans l'aperçu."}
             </div>
           )}
         </div>

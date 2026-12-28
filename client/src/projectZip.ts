@@ -1495,7 +1495,10 @@ async function importProjectZipInner(
           }
           model = parseGltf(bytes, baseName(path), (uri) => external.get(uri) ?? null);
         } else {
-          modelErrorByGuid.set(guid, `format .${ext} non pris en charge`);
+          modelErrorByGuid.set(
+            guid,
+            `modèle .${ext} « ${baseName(path)} » non décodé dans le navigateur (formats chargés : FBX/OBJ/glTF/GLB ; .blend/.dae/.3ds passent par l'outil 3D d'origine dans Unity) — placeholder visible, exporte-le en FBX/glTF pour le voir ici`,
+          );
           return null;
         }
         // Réglages ModelImporter du .meta, comme Unity : globalScale
@@ -1594,7 +1597,11 @@ async function importProjectZipInner(
   ): Promise<void> => {
     const path = pathByGuid.get(ref.guid);
     const entry = path ? byPath.get(path) : undefined;
-    const unresolved = (reason: string): void => {
+    const wasSkinned = o.meshAsset?.skinned === true;
+    const unresolved = (
+      reason: string,
+      bounds?: { min: [number, number, number]; max: [number, number, number] },
+    ): void => {
       importStats.meshesUnresolved++;
       noteReason(
         unresolvedMeshReasons, reason,
@@ -1606,9 +1613,10 @@ async function importProjectZipInner(
         assetId: "", name: pickName ?? o.name,
         sourcePath: path ? relProjectPath(path) : "",
         sourceGuid: ref.guid, sourceFileId: ref.fileId,
-        boundsMin: o.meshAsset?.boundsMin ?? [-0.5, -0.5, -0.5],
-        boundsMax: o.meshAsset?.boundsMax ?? [0.5, 0.5, 0.5],
+        boundsMin: bounds?.min ?? o.meshAsset?.boundsMin ?? [-0.5, -0.5, -0.5],
+        boundsMax: bounds?.max ?? o.meshAsset?.boundsMax ?? [0.5, 0.5, 0.5],
         triangleCount: 0, unresolved: reason,
+        ...(wasSkinned ? { skinned: true } : {}),
       };
     };
     if (!path || !entry) {
@@ -1623,7 +1631,10 @@ async function importProjectZipInner(
         const terrain = parseTerrainDataYaml(text, baseName(path));
         for (const warning of terrain.model.warnings) warnings.push(warning);
         const geometry = terrain.model.geometries[0]?.geometry;
-        if (!geometry) { unresolved("terrain sans géométrie"); return; }
+        if (!geometry || geometry.triangleCount === 0) {
+          unresolved(`terrain « ${baseName(path)} » sans géométrie exploitable (0 triangle) — placeholder aux bounds, asset d'origine conservé pour Unity`);
+          return;
+        }
         const assetId = `mesh:${ref.guid}:terrain`;
         importedAssets.set(assetId, meshRecord(
           assetId, baseName(path), relProjectPath(path), ref.guid, geometry,
@@ -1633,6 +1644,7 @@ async function importProjectZipInner(
           sourceGuid: ref.guid, sourceFileId: ref.fileId,
           boundsMin: geometry.boundsMin, boundsMax: geometry.boundsMax,
           triangleCount: geometry.triangleCount,
+          ...(wasSkinned ? { skinned: true } : {}),
         };
         importStats.terrains++;
         importStats.meshesResolved++;
@@ -1699,7 +1711,13 @@ async function importProjectZipInner(
       try {
         const model = parseUnityMeshAssetYaml(text, baseName(path));
         const geometry = model.geometries[0]?.geometry;
-        if (!geometry) { unresolved("mesh .asset sans géométrie"); return; }
+        if (!geometry || geometry.triangleCount === 0) {
+          unresolved(
+            `mesh .asset « ${baseName(path)} » sans géométrie exploitable (0 triangle) — placeholder aux bounds de l'asset`,
+            unityMeshAssetBounds(text) ?? undefined,
+          );
+          return;
+        }
         const assetId = `mesh:${ref.guid}:${model.geometries[0]?.name ?? o.name}`;
         importedAssets.set(assetId, meshRecord(
           assetId, model.geometries[0]?.name ?? o.name,
@@ -1711,15 +1729,16 @@ async function importProjectZipInner(
           sourceFileId: ref.fileId,
           boundsMin: geometry.boundsMin, boundsMax: geometry.boundsMax,
           triangleCount: geometry.triangleCount,
+          ...(wasSkinned ? { skinned: true } : {}),
         };
         importStats.meshesResolved++;
       } catch (err) {
-        const bounds = unityMeshAssetBounds(text);
-        if (bounds && o.meshAsset) {
-          o.meshAsset.boundsMin = bounds.min;
-          o.meshAsset.boundsMax = bounds.max;
-        }
-        unresolved(err instanceof Error ? err.message : String(err));
+        // Bounds m_LocalAABB transmis au placeholder même si l'objet
+        // n'avait pas encore de meshAsset (ils étaient perdus).
+        unresolved(
+          err instanceof Error ? err.message : String(err),
+          unityMeshAssetBounds(text) ?? undefined,
+        );
       }
       return;
     }
@@ -1735,6 +1754,15 @@ async function importProjectZipInner(
     const pick = pickGeometry(model, pickName ?? o.name);
     const picked = model.geometries[pick.index];
     if (!picked) { unresolved("modèle sans géométrie"); return; }
+    if (picked.geometry.triangleCount === 0) {
+      // Géométrie présente mais vide (0 triangle) : comptée résolue
+      // avant, elle rendait le modèle invisible sans placeholder.
+      unresolved(
+        `géométrie « ${picked.name} » de « ${baseName(path)} » vide (0 triangle exploitable) — placeholder aux bounds, fichier d'origine conservé pour Unity`,
+        { min: picked.geometry.boundsMin, max: picked.geometry.boundsMax },
+      );
+      return;
+    }
     if (!pick.matchedByName && model.geometries.length > 1) {
       noteReason(
         unresolvedMeshReasons,
@@ -1754,6 +1782,7 @@ async function importProjectZipInner(
       boundsMin: picked.geometry.boundsMin,
       boundsMax: picked.geometry.boundsMax,
       triangleCount: picked.geometry.triangleCount,
+      ...(wasSkinned ? { skinned: true } : {}),
     };
     importStats.meshesResolved++;
     // Matériaux embarqués du modèle (nœud portant cette géométrie) :
@@ -2357,7 +2386,18 @@ async function importProjectZipInner(
           o.scale = [...node.scale];
           const picked = node.geometryIndex >= 0
             ? model.geometries[node.geometryIndex] : undefined;
-          if (picked) {
+          if (picked && picked.geometry.triangleCount === 0) {
+            const reason = `géométrie « ${picked.name} » de « ${baseName(path)} » vide (0 triangle exploitable) — placeholder aux bounds, fichier d'origine conservé pour Unity`;
+            importStats.meshesUnresolved++;
+            noteReason(unresolvedMeshReasons, reason, `« ${node.name} » (${baseName(path)})`);
+            o.meshAsset = {
+              assetId: "", name: picked.name, sourcePath: relProjectPath(path),
+              sourceGuid: guid, sourceFileId: 0,
+              boundsMin: picked.geometry.boundsMin,
+              boundsMax: picked.geometry.boundsMax,
+              triangleCount: 0, unresolved: reason,
+            };
+          } else if (picked) {
             const assetId = `mesh:${guid}:${picked.name}`;
             if (!importedAssets.has(assetId)) {
               importedAssets.set(assetId, meshRecord(
@@ -2400,7 +2440,10 @@ async function importProjectZipInner(
         };
       }
       templateErrorByGuid.set(
-        guid, `source de prefab au format .${ext} non pris en charge (« ${baseName(path)} »)`,
+        guid,
+        ext === "blend"
+          ? `modèle .blend « ${baseName(path)} » : Unity l'importe via Blender, le navigateur ne le décode pas — placeholder visible au nom/transform de l'instance, exporte-le en FBX/glTF depuis Blender pour le voir ici`
+          : `source de prefab au format .${ext} non décodée dans le navigateur (« ${baseName(path)} », formats chargés : .prefab/FBX/OBJ/glTF/GLB) — placeholder visible au nom/transform de l'instance, exporte le modèle en FBX/glTF pour le voir ici`,
       );
       return null;
     })();

@@ -14,7 +14,7 @@ L'éditeur reprend la disposition par défaut d'Unity. De haut en bas, de gauche
 
 ## La boussole d'orientation (vue Scene)
 
-En **haut à droite de la vue Scene**, comme dans Unity, la **boussole d'orientation** montre les axes de la map : **X en rouge, Y en vert, Z en bleu**, avec les extrémités négatives en petits cercles. Elle tourne en temps réel avec ta caméra : les axes de derrière sont atténués.
+En **haut à droite de la vue Scene**, comme dans Unity, la **boussole d'orientation** montre les axes de la map : **X en rouge, Y en vert, Z en bleu**, avec les extrémités négatives en petits cercles. Elle tourne en temps réel avec ta caméra : les axes de derrière sont atténués. Ce sont les vrais axes Unity de ta map : en vue de face, X est à droite et Z part devant ; en vue de dessus, Z est en haut et X à droite, comme dans Unity.
 
 - **Clique un axe** (ou son extrémité négative) pour **aligner la vue** : face, dos, droite, gauche, dessus ou dessous. Le point que tu regardes et la distance ne bougent pas, seule l'orientation s'aligne ; l'axe actif est entouré de blanc.
 - **Clique le cube au centre** pour basculer entre **Perspective** et **Orthographique** (le libellé sous la boussole indique le mode courant). En orthographique, les parallèles restent parallèles, pratique pour aligner des objets ; le cadrage au centre, le zoom (boutons +/−, touches +/−), le pan et le gizmo fonctionnent comme en perspective. Play et la VR restent toujours en perspective ; ton choix est retrouvé en revenant en édition.

@@ -693,6 +693,15 @@ export interface GameObjectData {
   // enfants visibles, seul son rendu propre est masqué. Absent = rendu
   // activé (défaut historique, aucun champ matérialisé).
   rendererEnabled?: boolean;
+  // LODGroup Unity (classe 205, ADR-0041) : niveau LOD du renderer de
+  // cet objet (0 = plus détaillé) et, pour les niveaux au-delà du plus
+  // détaillé présent dans le groupe, masquage d'aperçu seulement —
+  // comme Unity de près, seul le LOD le plus fin s'affiche, les autres
+  // ne se superposent pas et ne « manquent » pas. rendererEnabled
+  // n'est pas touché (l'export garde le m_Enabled d'origine).
+  // Absents hors LODGroup.
+  lodLevel?: number;
+  lodPreviewHidden?: boolean;
   // Valeurs de champs publics du script attaché, relues d'un projet
   // Unity (modifications d'instance de prefab ou champs du
   // MonoBehaviour) : nom du champ -> valeur sérialisée Unity (texte).
@@ -718,6 +727,12 @@ export interface ImportedMeshRef {
   triangleCount: number;
   /** Raison honnête si la géométrie n'a pas pu être résolue/décodée. */
   unresolved?: string;
+  /**
+   * SkinnedMeshRenderer Unity (classe 137) : géométrie affichée en
+   * pose de repos (bind pose) au transform de l'objet, skinning et
+   * animations non rejoués — dit dans l'Inspector et le rapport.
+   */
+  skinned?: boolean;
 }
 
 export interface SceneData {
@@ -2211,6 +2226,9 @@ export function parseSceneJson(text: string): SceneData {
       // Renderer désactivé / champs de script (ADR-0040) : relus
       // défensivement, absents quand ils valent le défaut.
       rendererEnabled: o.rendererEnabled === false ? false : undefined,
+      lodLevel: typeof o.lodLevel === "number" && Number.isFinite(o.lodLevel)
+        && o.lodLevel >= 0 ? Math.floor(o.lodLevel) : undefined,
+      lodPreviewHidden: o.lodPreviewHidden === true ? true : undefined,
       scriptFields: o.scriptFields && typeof o.scriptFields === "object"
         && !Array.isArray(o.scriptFields)
         && Object.keys(o.scriptFields).length
@@ -2480,6 +2498,12 @@ export function parseUnityYamlDetailed(
   const componentToGo = new Map<number, number>();
   const componentInfoByFileId: UnityYamlDetailed["componentInfoByFileId"] = new Map();
   const rendererEnabledByGo = new Map<number, boolean>();
+  // LODGroup (classe 205) : groupes bruts (niveaux -> fileID des
+  // renderers), résolus après la boucle quand componentToGo est
+  // complet — un LODGroup peut précéder ses renderers dans le fichier.
+  const lodGroupsRaw: number[][][] = [];
+  // SkinnedMeshRenderer (classe 137) par GameObject.
+  const skinnedByGo = new Set<number>();
   // Nom de classe lisible d'un MonoBehaviour : m_EditorClassIdentifier
   // (« Assembly::Namespace.Classe », souvent VIDE dans les vrais
   // projets), sinon signature des champs sérialisés (UdonBehaviour =
@@ -2580,6 +2604,17 @@ export function parseUnityYamlDetailed(
         materialGuidsByGo.set(goRef, guids);
       }
     }
+    if (d.cls === 137) skinnedByGo.add(goRef); // SkinnedMeshRenderer
+    if (d.cls === 205) { // LODGroup : m_LODs[].renderers[].renderer
+      const levels: number[][] = [];
+      const lodsBlock = /m_LODs:\s*\n([\s\S]*?)(?=\n  m_FadeMode:|\n  m_AnimateCrossFading:|\n  m_LastLODIsBillboard:|\n  m_LocalReferencePoint:|$)/.exec(d.body)?.[1] ?? "";
+      for (const levelBlock of lodsBlock.split(/^  - screenRelativeHeight:/m).slice(1)) {
+        const renderers = [...levelBlock.matchAll(/renderer: \{fileID: (-?\d+)\}/g)]
+          .map((m) => Number(m[1] ?? 0)).filter((id) => id !== 0);
+        levels.push(renderers);
+      }
+      if (levels.length) lodGroupsRaw.push(levels);
+    }
     if (d.cls === 65 || d.cls === 135 || d.cls === 136) {
       colliderByGo.set(goRef, {
         type: d.cls === 65 ? "box" : d.cls === 135 ? "sphere" : "capsule",
@@ -2622,6 +2657,29 @@ export function parseUnityYamlDetailed(
       unityCompByGo.set(goRef, list);
     }
   }
+  // Résolution LOD : niveau le plus fin présent dans chaque groupe =
+  // affiché (même si Unity avait sérialisé son renderer désactivé,
+  // état courant du LODGroup dans l'éditeur), niveaux suivants masqués
+  // dans l'aperçu seulement. Sans ça, tous les LOD se superposent —
+  // ou, si seul le LOD courant était activé dans le YAML, le modèle
+  // semble absent dès qu'on s'éloigne.
+  const lodByGo = new Map<number, { level: number; previewHidden: boolean }>();
+  for (const levels of lodGroupsRaw) {
+    const present = levels
+      .map((renderers, level) => ({ level, renderers }))
+      .filter(({ renderers }) => renderers.some((id) => componentToGo.has(id)));
+    const shownLevel = present[0]?.level;
+    for (const { level, renderers } of present) {
+      for (const rendererId of renderers) {
+        const go = componentToGo.get(rendererId);
+        if (!go) continue;
+        const prev = lodByGo.get(go);
+        if (!prev || level < prev.level) {
+          lodByGo.set(go, { level, previewHidden: level !== shownLevel });
+        }
+      }
+    }
+  }
   if (!gameObjects.size && !prefabDocs.length) throw new Error("Aucun GameObject trouvé dans ce .unity YAML.");
   const idByGo = new Map<number, string>();
   for (const fileId of gameObjects.keys()) idByGo.set(fileId, newId());
@@ -2662,6 +2720,14 @@ export function parseUnityYamlDetailed(
     const fov = cameraByGo.get(fileId);
     if (fov !== undefined) o.cameraFov = fov;
     if (rendererEnabledByGo.get(fileId) === false) o.rendererEnabled = false;
+    const lod = lodByGo.get(fileId);
+    if (lod) {
+      o.lodLevel = lod.level;
+      if (lod.previewHidden) o.lodPreviewHidden = true;
+      // LOD affiché : renderer forcé visible dans l'aperçu même si le
+      // YAML le sérialisait désactivé (état LOD courant d'Unity).
+      else delete o.rendererEnabled;
+    }
     // Matériaux du renderer, dans l'ordre Unity (multi-matériaux =
     // sous-meshes) : le premier pilote color/material de l'objet, la
     // liste complète vit dans o.materials. Un GUID sans .mat dans le
@@ -2823,6 +2889,7 @@ export function parseUnityYamlDetailed(
           unresolved: terrainRef
             ? "terrain non résolu (asset TerrainData absent ou import sans zip)"
             : "mesh non résolu (asset absent du zip ou import sans zip)",
+          ...(skinnedByGo.has(fileId) ? { skinned: true } : {}),
         };
       }
     }
@@ -2839,6 +2906,19 @@ export function parseUnityYamlDetailed(
       o.parentId = parentGo ? (idByGo.get(parentGo) ?? null) : null;
     }
     scene.objects.push(o);
+  }
+  if (lodGroupsRaw.length) {
+    const hidden = scene.objects.filter((o) => o.lodPreviewHidden).length;
+    opts.onWarning?.(
+      `[LOD] ${lodGroupsRaw.length} LODGroup(s) : aperçu sur le niveau le plus fin de chaque groupe${hidden ? `, ${hidden} renderer(s) LOD supérieur(s) masqué(s) dans l'aperçu seulement (ils restent dans la Hierarchy et à l'export)` : ""} — Unity bascule de niveau selon la distance, l'éditeur ne rejoue pas cette bascule.`,
+    );
+  }
+  if (skinnedByGo.size) {
+    const names = scene.objects
+      .filter((o) => o.meshAsset?.skinned).map((o) => o.name).slice(0, 8);
+    opts.onWarning?.(
+      `[Meshes] ${skinnedByGo.size} SkinnedMeshRenderer(s)${names.length ? ` (${names.join(", ")}${skinnedByGo.size > names.length ? ", …" : ""})` : ""} : géométrie affichée en pose de repos au transform de l'objet, skinning/animations non rejoués dans l'aperçu ; le fichier d'origine est conservé pour Unity.`,
+    );
   }
   // Instances de prefab : placeholder visible au bon endroit (nom et
   // transform issus des modifications) en attendant le dépliage complet
