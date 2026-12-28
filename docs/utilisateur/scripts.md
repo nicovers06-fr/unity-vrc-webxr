@@ -38,8 +38,9 @@ Ouvert depuis l'application installée avec la frame système cachée
 (chevron ▾ > « Masquer la barre de titre »), le clone affiche sa **barre
 de titre maison** au-dessus des menus, comme l'app principale : **clique
 et maintiens sur la topbar pour déplacer la fenêtre**, les boutons
-système — □ ✕ restent ceux de ton OS, et il n'y a **pas de logo en haut
-à gauche** : le logo VS Code est l'**icône de la fenêtre**, dont le
+système — □ ✕ restent ceux de ton OS, et le **logo VS Code est à
+gauche de la topbar** (pas dans la barre de menus en dessous) ; c'est
+aussi l'**icône de la fenêtre**, dont le
 titre est **« VSCode »**. Dès que tu réactives la frame système, la
 custom topbar **disparaît** (les menus restent) et les boutons simulés
 à droite aussi. En onglet navigateur, pas de custom topbar ;

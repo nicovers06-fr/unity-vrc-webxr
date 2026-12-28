@@ -4,8 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="dark light">
-<!-- Icône de la fenêtre : le logo VS Code (pas de logo en haut à
-     gauche quand la custom topbar est active, voir plus bas). -->
+<!-- Icône de la fenêtre : le logo VS Code. Quand la custom topbar est
+     active, le logo s'affiche aussi à gauche DE LA TOPBAR (pas dans
+     la barre de menus en dessous, voir plus bas). -->
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path fill='%2323a9f2' d='M17.2 2.1 8.6 9.4 5.9 6.9c-.5-.4-1.2-.4-1.7 0L2.6 8.3c-.4.3-.5.9-.2 1.3L5.5 12l-3.1 2.4c-.3.4-.2 1 .2 1.3l1.6 1.4c.5.4 1.2.4 1.7 0l2.7-2.5 8.6 7.3c.5.4 1.2.5 1.8.2l2.2-1.1c.5-.3.8-.8.8-1.4V4.4c0-.6-.3-1.1-.8-1.4L19 1.9c-.6-.3-1.3-.2-1.8.2Z'/><path fill='%23007acc' opacity='.55' d='M17.2 2.1 8.6 9.4v5.2l8.6 7.3c.5.4 1.2.5 1.8.2l2.2-1.1c.5-.3.8-.8.8-1.4V4.4c0-.6-.3-1.1-.8-1.4L19 1.9c-.6-.3-1.3-.2-1.8.2Z'/></svg>">
 <link rel="apple-touch-icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path fill='%2323a9f2' d='M17.2 2.1 8.6 9.4 5.9 6.9c-.5-.4-1.2-.4-1.7 0L2.6 8.3c-.4.3-.5.9-.2 1.3L5.5 12l-3.1 2.4c-.3.4-.2 1 .2 1.3l1.6 1.4c.5.4 1.2.4 1.7 0l2.7-2.5 8.6 7.3c.5.4 1.2.5 1.8.2l2.2-1.1c.5-.3.8-.8.8-1.4V4.4c0-.6-.3-1.1-.8-1.4L19 1.9c-.6-.3-1.3-.2-1.8.2Z'/><path fill='%23007acc' opacity='.55' d='M17.2 2.1 8.6 9.4v5.2l8.6 7.3c.5.4 1.2.5 1.8.2l2.2-1.1c.5-.3.8-.8.8-1.4V4.4c0-.6-.3-1.1-.8-1.4L19 1.9c-.6-.3-1.3-.2-1.8.2Z'/></svg>">
 <meta name="application-name" content="VSCode">
@@ -58,9 +59,10 @@ svg.ic{width:16px;height:16px;flex:none;display:block}
    sans fausse bordure, marge, coin arrondi ni ombre de fenêtre autour.
    Règles de Nicolas : custom topbar inactive = pas de boutons à
    droite (les — □ ✕ simulés ne s'affichent qu'en frame custom, et en
-   overlay réel ce sont ceux de l'OS) ; custom topbar active = pas de
-   logo en haut à gauche, le logo est l'icône de la fenêtre (favicon
-   ci-dessus) et le titre de fenêtre est « VSCode ». */
+   overlay réel ce sont ceux de l'OS) ; custom topbar active = logo
+   VS Code à gauche de la topbar (pas dans la barre de menus), logo
+   aussi en icône de la fenêtre (favicon ci-dessus) et titre de
+   fenêtre « VSCode ». */
 html,body{margin:0;border:0}
 #app{
   display:flex;flex-direction:column;height:100%;width:100%;
@@ -171,6 +173,7 @@ body.frame-custom-overlay #custom-topbar{
 }
 #custom-topbar-spacer{display:none;flex:none;height:max(env(titlebar-area-height,33px),40px)}
 body.frame-custom-overlay #custom-topbar-spacer{display:block}
+#custom-topbar .logo{width:18px;height:18px;flex:none}
 #custom-topbar-title{font-size:12.5px;font-weight:600;color:var(--fg-bright);white-space:nowrap}
 #custom-topbar-project{
   font-size:12px;color:var(--fg-dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;
@@ -184,8 +187,8 @@ body.frame-custom-overlay #titlebar :is(button,nav,#menu-dropdown){
   -webkit-app-region:no-drag;app-region:no-drag;
 }
 body.frame-custom-overlay .win-controls{display:none}
-/* Custom topbar active : aucun logo en haut à gauche (il est en
-   icône de fenêtre) — ni dans la topbar, ni dans la barre de menus. */
+/* Custom topbar active : logo VS Code à gauche de la topbar, donc
+   masqué dans la barre de menus en dessous (pas de doublon). */
 body.frame-custom #titlebar .logo{display:none}
 #frame-custom-hint{
   display:none;flex:none;align-items:center;gap:10px;padding:7px 12px;
@@ -646,6 +649,7 @@ button.sb-item:hover{background:rgba(255,255,255,.16)}
        enfoncé ; disparaît dès que la frame est réactivée. -->
   <div id="custom-topbar-spacer" aria-hidden="true"></div>
   <header id="custom-topbar" aria-label="Barre de titre (frame custom)">
+    <svg class="logo" viewBox="0 0 24 24" aria-hidden="true"><path fill="#23a9f2" d="M17.2 2.1 8.6 9.4 5.9 6.9c-.5-.4-1.2-.4-1.7 0L2.6 8.3c-.4.3-.5.9-.2 1.3L5.5 12l-3.1 2.4c-.3.4-.2 1 .2 1.3l1.6 1.4c.5.4 1.2.4 1.7 0l2.7-2.5 8.6 7.3c.5.4 1.2.5 1.8.2l2.2-1.1c.5-.3.8-.8.8-1.4V4.4c0-.6-.3-1.1-.8-1.4L19 1.9c-.6-.3-1.3-.2-1.8.2Z"/><path fill="#007acc" opacity=".55" d="M17.2 2.1 8.6 9.4v5.2l8.6 7.3c.5.4 1.2.5 1.8.2l2.2-1.1c.5-.3.8-.8.8-1.4V4.4c0-.6-.3-1.1-.8-1.4L19 1.9c-.6-.3-1.3-.2-1.8.2Z"/></svg>
     <span id="custom-topbar-title">VSCode</span>
     <span id="custom-topbar-project"></span>
     <span class="spacer"></span>

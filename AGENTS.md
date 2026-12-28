@@ -174,8 +174,9 @@ ci-dessus font foi.
     no-drag, boutons système réservés), visible uniquement frame
     système cachée, disparue frame réactivée (aperçu explicite
     excepté) ; custom topbar inactive = **pas de boutons — □ ✕
-    simulés à droite**, active = **pas de logo en haut à gauche**
-    (logo en icône de fenêtre/favicon, titre de fenêtre « VSCode »,
+    simulés à droite**, active = **logo VS Code à gauche de la
+    topbar** (pas dans la barre de menus en dessous ; logo aussi en
+    icône de fenêtre/favicon, titre de fenêtre « VSCode »,
     boutons OS en overlay réel).
 
 ## Workflow de changement

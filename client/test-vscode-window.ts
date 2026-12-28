@@ -5,8 +5,8 @@
 // Fenêtre sans frame (pleine surface de l'onglet, aucune fausse bordure),
 // titre de fenêtre « VSCode », logo en icône de fenêtre (favicon), et
 // règles de Nicolas : custom topbar inactive = pas de boutons à droite
-// (— □ ✕ simulés masqués), custom topbar active = pas de logo en haut
-// à gauche. Les 3 boutons (aperçu frame custom) gardent leur
+// (— □ ✕ simulés masqués), custom topbar active = logo VS Code à
+// gauche de la topbar (pas dans la barre de menus en dessous). Les 3 boutons (aperçu frame custom) gardent leur
 // comportement : — réduit dans la barre des tâches de la page,
 // □ bascule quasi plein écran / restauré, ✕ ferme la fenêtre (repli
 // honnête si le navigateur refuse). Vérification statique du fichier
@@ -140,9 +140,11 @@ check("titre de fenêtre VSCode (statique + dynamique)",
   && has('<span id="custom-topbar-title">VSCode</span>'));
 check("logo en icône de fenêtre (favicon SVG du logo)",
   /<link rel="icon" type="image\/svg\+xml" href="data:image\/svg\+xml,<svg[^"]*%2323a9f2/.test(html));
-check("custom topbar active = pas de logo en haut à gauche",
+check("custom topbar active = logo VS Code à gauche de la topbar, pas dans les menus",
   has("body.frame-custom #titlebar .logo{display:none}")
-  && !/<header id="custom-topbar"[\s\S]{0,400}class="logo"/.test(html));
+  && /<header id="custom-topbar"[^>]*>\s*<svg class="logo"/.test(html)
+  && html.indexOf('<header id="custom-topbar"') < html.indexOf('id="custom-topbar-title"')
+  && has("#custom-topbar .logo{width:18px;height:18px;flex:none}"));
 check("bandeau chevron + aperçu frame custom",
   has('id="frame-custom-hint"') && has("toggleFrameCustomPreview"));
 

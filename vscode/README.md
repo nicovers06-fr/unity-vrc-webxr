@@ -28,8 +28,13 @@ par l'URL. La session vit dans le `localStorage` de la même origine
 ## Fenêtre sans frame et boutons — □ ✕
 
 Le clone s'affiche **sans frame** : pleine surface de l'onglet, sans
-fausse bordure ni cadre de fenêtre autour ; sa seule chrome est sa barre
-de titre, dont les 3 boutons ont le comportement normal, dans les
+fausse bordure ni cadre de fenêtre autour. Titre de fenêtre
+**« VSCode »**, logo VS Code en **icône de fenêtre** (favicon SVG).
+Custom topbar inactive = **pas de boutons à droite** ; custom topbar
+active = **logo VS Code à gauche de la topbar** (pas dans la barre de
+menus en dessous), et en
+overlay réel les boutons — □ ✕ sont ceux de l'OS. En aperçu de frame
+custom, les 3 boutons simulés ont le comportement normal, dans les
 limites d'une page web :
 
 - **✕** ferme la fenêtre (`window.close()`) — possible quand l'onglet a

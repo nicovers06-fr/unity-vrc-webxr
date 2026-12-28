@@ -105,3 +105,12 @@ l'app principale »).
 - Cacher toute la barre de menus du clone hors overlay : rejeté,
   l'app principale garde ses menus sous la custom topbar ; même
   règle ici.
+
+## Amendement 2026-12-28 — logo dans la topbar
+
+Demande de Nicolas : « quand la custom top bar est activée, met le
+logo vscode à gauche de la top bar ». Le logo VS Code s'affiche donc
+à gauche de la custom topbar (pas dans la barre de menus en dessous,
+où il reste masqué en frame custom) ; icône de fenêtre et titre
+« VSCode » inchangés. Remplace le point « aucun logo en haut à
+gauche » de la décision ci-dessus.
