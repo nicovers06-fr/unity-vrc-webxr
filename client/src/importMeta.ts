@@ -25,10 +25,15 @@
 // livraisons visibles de l'éditeur.
 
 /** Version visible de l'éditeur (Help / À propos, statut, Console). */
-export const APP_VERSION = "2026.12.28.7";
+export const APP_VERSION = "2026.12.29.1";
 
 /**
- * Version de l'importeur de projet zip. 50 = ADR-0051 (invisibles
+ * Version de l'importeur de projet zip. 51 = ADR-0052 (supports
+ * FBX sans matériau connecté invisibles — collision pont/escalier
+ * de la vallée rendues blanches opaques en v50 —, blend
+ * _SrcBlend/_DstBlend et Tags/Blend du shader custom relus,
+ * _Surface URP distingué de _Mode, mots-clés valides seulement) ;
+ * 50 = ADR-0051 (invisibles
  * et texture bois : MeshFilter sans renderer / None / slot
  * matériau vide, alpha Image/Sprite/texte/CanvasGroup, mots-clés
  * m_ShaderKeywords ancien format + file de rendu + _Alpha,
@@ -58,7 +63,7 @@ export const APP_VERSION = "2026.12.28.7";
  * importés anciens via leurs meshes/matériaux importés (voir
  * sceneImportStatus).
  */
-export const IMPORTER_VERSION = 50;
+export const IMPORTER_VERSION = 51;
 
 export const APP_VERSION_LABEL = `Éditeur v${APP_VERSION} · importeur zip v${IMPORTER_VERSION}`;
 

@@ -71,6 +71,14 @@ Doc utilisateur : `docs/utilisateur/shaders.md` (`/docs/shaders`).
   albédo ShaderGraph/noms élargis, texture albédo non résolue =
   placeholder orange nommé (couleur franche conservée), nœud
   modèle caché inactif, texture FBX `baseColor` rattachée.
+  Supports transparents (ADR-0052) : géométrie FBX sans aucun
+  matériau connecté = support de collision invisible
+  (`rendererEnabled: false`, mesh/collider conservés, rapport
+  « [Meshes] Supports invisibles » nommé ; OBJ/glTF gardent leur
+  matériau par défaut), blend `_SrcBlend/_DstBlend` relu sans
+  `_Mode`, transparence du shader custom relue dans le ShaderLab
+  (Tags RenderType/Queue, Blend, Cull Off), `_Surface` URP
+  distingué de `_Mode`, seuls `m_ValidKeywords` comptent.
 - Validations (`validateVRChat`) : Quest → un avertissement agrégé
   « Shaders non Quest » avec remplacement conseillé ; Skybox sur mesh
   signalé ; erreurs de structure ShaderLab par objet.
