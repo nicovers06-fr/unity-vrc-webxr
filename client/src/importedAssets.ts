@@ -57,6 +57,7 @@ import {
   translationMat4, transformPoint,
   type Mat4, type QuatTuple, type Vec3Tuple,
 } from "./unityTransform";
+import { decodeUnityMeshYaml, unityMeshBounds } from "./unityMesh";
 
 export type { Vec3Tuple } from "./unityTransform";
 
@@ -2479,18 +2480,32 @@ export function parseTerrainDataYaml(text: string, fileName = "Terrain.asset"): 
 }
 
 /**
- * Mesh .asset YAML : seuls les anciens formats exposent m_Vertices /
- * m_Triangles en clair. Le format moderne (m_VertexData _typelessdata)
- * n'est pas décodé : erreur honnête, placeholder à l'échelle des bounds
- * m_LocalAABB quand ils sont présents.
+ * Mesh .asset YAML : format moderne m_VertexData (_typelessdata
+ * hexadécimal, décodé par unityMesh.ts, ADR-0054 — même décodeur
+ * que les meshes embarqués dans une scène/prefab), ou ancien
+ * format m_Vertices / m_Triangles en clair. Illisible (mesh
+ * compressé…) : erreur honnête, placeholder aux bounds m_LocalAABB.
  */
 export function parseUnityMeshAssetYaml(text: string, fileName = "Mesh.asset"): ImportedModel {
-  const name = /m_Name: (.+)/.exec(text)?.[1]?.trim() || fileName.replace(/\.asset$/i, "");
+  const name = /m_Name: (.+)/.exec(text)?.[1]?.trim().replace(/^"|"$/g, "")
+    || fileName.replace(/\.asset$/i, "");
+  const decoded = decodeUnityMeshYaml(text, name);
+  if (decoded) {
+    return {
+      format: "mesh-asset",
+      geometries: [{ name: decoded.name || name, geometry: decoded.geometry }],
+      nodes: [{
+        name: decoded.name || name, parentIndex: -1, pos: [0, 0, 0],
+        rotDeg: [0, 0, 0], scale: [1, 1, 1], geometryIndex: 0,
+      }],
+      warnings: [],
+    };
+  }
   const verticesBlock = /m_Vertices:\s*\n((?:\s*- \{x: [^}]+\}\s*\n?)+)/.exec(text)?.[1];
   const trianglesBlock = /m_Triangles:\s*\n((?:\s*- \d+\s*\n?)+)/.exec(text)?.[1];
   if (!verticesBlock || !trianglesBlock) {
     fail(
-      `Mesh « ${name} » (${fileName}) au format interne Unity (m_VertexData binaire) : géométrie non décodée dans le navigateur, placeholder aux bounds de l'asset. Réexporte le modèle en FBX/OBJ/glTF pour le voir ici ; l'asset d'origine reste réinclus à l'export.`,
+      `Mesh « ${name} » (${fileName}) au format interne Unity non décodable ici (m_VertexData illisible ou mesh compressé) : placeholder aux bounds de l'asset. Réexporte le modèle en FBX/OBJ/glTF pour le voir ici ; l'asset d'origine reste réinclus à l'export.`,
     );
   }
   const positions: number[] = [];
@@ -2517,14 +2532,7 @@ export function parseUnityMeshAssetYaml(text: string, fileName = "Mesh.asset"): 
 
 /** Bounds m_LocalAABB d'un Mesh .asset (placeholder à la bonne échelle). */
 export function unityMeshAssetBounds(text: string): { min: Vec3Tuple; max: Vec3Tuple } | null {
-  const center = /m_LocalAABB:\s*\n\s*m_Center: \{x: ([-\d.eE]+), y: ([-\d.eE]+), z: ([-\d.eE]+)\}\s*\n\s*m_Extent: \{x: ([-\d.eE]+), y: ([-\d.eE]+), z: ([-\d.eE]+)\}/.exec(text);
-  if (!center) return null;
-  const c = [Number(center[1]), Number(center[2]), Number(center[3])];
-  const e = [Number(center[4]), Number(center[5]), Number(center[6])];
-  return {
-    min: [(c[0] ?? 0) - (e[0] ?? 0), (c[1] ?? 0) - (e[1] ?? 0), (c[2] ?? 0) - (e[2] ?? 0)],
-    max: [(c[0] ?? 0) + (e[0] ?? 0), (c[1] ?? 0) + (e[1] ?? 0), (c[2] ?? 0) + (e[2] ?? 0)],
-  };
+  return unityMeshBounds(text);
 }
 
 // ------------------------------------------------- Texture .asset Unity

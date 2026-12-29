@@ -41,7 +41,8 @@
 // détail brut) AVANT toute modification du projet courant.
 import {
   UNITY_CLASS_TO_COMPONENT, UNITY_FIELD_ALIASES, VRC_COMPONENT_CATALOG,
-  applyFloorSkinIfLegacyDefault, cleanProjectName, makeObject, newId, normalizeVrc,
+  applyFloorSkinIfLegacyDefault, cleanProjectName, guidFrom, makeObject,
+  newId, normalizeVrc,
   collectImportedSourceGuids, layoutRectTransforms, normalizeVrcWorldObjects,
   parseSceneJson, parseUnityYaml, parseUnityYamlDetailed,
   prefabRootModificationTargets, setVrcComponentEnabled,
@@ -57,6 +58,8 @@ import {
   type ImportedModel,
 } from "./importedAssets";
 import { eulerDegFromQuatUnity, quatFromEulerDegUnity } from "./unityTransform";
+import { decodeUnityMeshYaml } from "./unityMesh";
+import { linearRgbToSrgbHex } from "./colorSpace";
 import { decodeUnityYamlScalar } from "./unityYaml";
 import { formatWorldPositionsDiagnostic } from "./hierarchy";
 import {
@@ -635,10 +638,13 @@ function parseMaterial(
   for (const m of text.matchAll(/- (_[A-Za-z0-9_]+): ([-\d.eE]+)\s*$/gm)) {
     floats.set(m[1] ?? "", Number(m[2]));
   }
-  const chan = (v: number) => Math.max(0, Math.min(255, Math.round(v * 255)))
-    .toString(16).padStart(2, "0");
+  // Couleurs .mat en espace linéaire (projet Unity Linear,
+  // ADR-0054) : converties en hex sRGB de l'éditeur, sinon le
+  // vert BoutonPancarte {0.22, 0.33, 0.27} rendait quasi noir
+  // (lu #385445 puis re-linéarisé par Three.js). L'export d'un
+  // .mat régénéré fait la conversion inverse (model.ts).
   const rgb = (c: [number, number, number, number]) =>
-    `#${chan(c[0])}${chan(c[1])}${chan(c[2])}`;
+    linearRgbToSrgbHex(c[0], c[1], c[2]);
   const baseColor = colors.get("_Color") ?? colors.get("_BaseColor")
     ?? colors.get("_TintColor") ?? colors.get("_MainColor")
     ?? colors.get("_Tint") ?? colors.get("_AlbedoColor")
@@ -652,8 +658,10 @@ function parseMaterial(
     const intensity = Math.max(emission[0], emission[1], emission[2], 0);
     if (intensity > 0) {
       material.emissionIntensity = Math.min(8, intensity);
-      material.emissionColor = `#${[emission[0], emission[1], emission[2]]
-        .map((v) => chan(v / intensity)).join("")}`;
+      material.emissionColor = linearRgbToSrgbHex(
+        emission[0] / intensity, emission[1] / intensity,
+        emission[2] / intensity,
+      );
     }
   }
   const cutoff = floats.get("_Cutoff") ?? floats.get("_AlphaClipThreshold");
@@ -1044,9 +1052,11 @@ async function importProjectZipInner(
   const importStats = {
     meshesResolved: 0, meshesUnresolved: 0,
     prefabsExpanded: 0, prefabsUnresolved: 0,
-    terrains: 0, textures: 0,
+    terrains: 0, textures: 0, embeddedMeshes: 0,
   };
   const unresolvedMeshReasons = new Map<string, number>();
+  // Meshes embarqués décodés (ADR-0054) : information, pas un échec.
+  const embeddedMeshReasons = new Map<string, number>();
   // Supports FBX sans matériau rendus invisibles (ADR-0052) :
   // information, pas un échec — ligne dédiée du rapport.
   const invisibleSupportReasons = new Map<string, number>();
@@ -2167,6 +2177,76 @@ async function importProjectZipInner(
     }
   };
 
+  /**
+   * Mesh embarqué dans la scène/prefab (!u!43 référencé par fileID
+   * sans GUID, ADR-0054) : géométrie m_VertexData décodée
+   * (unityMesh.ts), persistée en IndexedDB comme les modèles, et
+   * document d'origine réémis en Assets/Meshes/<nom>.asset à
+   * l'export (GUID déterministe par contenu) pour que Unity
+   * retrouve le mesh sculpté — chemins/anneaux de la vallée,
+   * overrides m_Mesh « dégagement cascade ». Illisible :
+   * placeholder aux bounds m_LocalAABB + raison, jamais un cube
+   * unité à l'origine.
+   */
+  const resolveEmbeddedMesh = (
+    o: GameObjectData,
+    doc: { name: string; body: string },
+  ): void => {
+    const wasSkinned = o.meshAsset?.skinned === true;
+    const decoded = decodeUnityMeshYaml(doc.body, doc.name);
+    if (!decoded || decoded.geometry.triangleCount === 0) {
+      importStats.meshesUnresolved++;
+      const reason = `mesh embarqué « ${doc.name} » non décodable ici (m_VertexData illisible ou 0 triangle) — placeholder aux bounds m_LocalAABB, document d'origine conservé dans la scène Unity`;
+      noteReason(unresolvedMeshReasons, reason, `« ${o.name} »`);
+      o.meshAsset = {
+        assetId: "", name: doc.name, sourcePath: "", sourceGuid: "",
+        sourceFileId: o.meshAsset?.sourceFileId ?? 0,
+        boundsMin: o.meshAsset?.boundsMin ?? [-0.5, -0.5, -0.5],
+        boundsMax: o.meshAsset?.boundsMax ?? [0.5, 0.5, 0.5],
+        triangleCount: 0, unresolved: reason,
+        ...(wasSkinned ? { skinned: true } : {}),
+      };
+      return;
+    }
+    const guid = guidFrom(`embedded-mesh:${doc.name}:${doc.body}`);
+    const fileStem = cleanProjectName(doc.name) || "Mesh";
+    const sourcePath = `Assets/Meshes/${fileStem}.asset`;
+    const assetId = `mesh:${guid}:${doc.name}`;
+    if (!importedAssets.has(assetId)) {
+      importedAssets.set(assetId, meshRecord(
+        assetId, doc.name, sourcePath, guid, decoded.geometry,
+      ));
+      importStats.embeddedMeshes++;
+      noteReason(
+        embeddedMeshReasons,
+        "mesh embarqué dans la scène/prefab décodé (m_VertexData) et réémis en Assets/Meshes/*.asset à l'export",
+        `« ${doc.name} »`,
+      );
+    }
+    if (!importedAssets.has(`src:${guid}`)) {
+      const bytes = new TextEncoder().encode(
+        `%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!43 &4300000\n${doc.body.endsWith("\n") ? doc.body : `${doc.body}\n`}`,
+      );
+      importedAssets.set(`src:${guid}`, {
+        id: `src:${guid}`, kind: "source",
+        name: `${fileStem}.asset`, sourcePath, sourceGuid: guid,
+        bytes: bytes.buffer.slice(
+          bytes.byteOffset, bytes.byteOffset + bytes.byteLength,
+        ) as ArrayBuffer,
+        metaText: `fileFormatVersion: 2\nguid: ${guid}\nNativeFormatImporter:\n  externalObjects: {}\n  mainObjectFileID: 4300000\n  userData: \n  assetBundleName: \n  assetBundleVariant: \n`,
+      });
+    }
+    o.meshAsset = {
+      assetId, name: doc.name, sourcePath, sourceGuid: guid,
+      sourceFileId: 4300000,
+      boundsMin: decoded.geometry.boundsMin,
+      boundsMax: decoded.geometry.boundsMax,
+      triangleCount: decoded.geometry.triangleCount,
+      ...(wasSkinned ? { skinned: true } : {}),
+    };
+    importStats.meshesResolved++;
+  };
+
   // --- Dépliage des instances de prefab ---
   interface PrefabTemplate {
     objects: GameObjectData[];
@@ -2209,7 +2289,12 @@ async function importProjectZipInner(
     componentInfoByKey: Map<string, { cls: number; className: string }>,
     rootObjectId: string,
     instance: UnityPrefabInstanceInfo,
-    templateFlags: { isModel?: boolean; ambiguousGuidFileIds?: Set<string> } = {},
+    templateFlags: {
+      isModel?: boolean; ambiguousGuidFileIds?: Set<string>;
+      // Meshes embarqués du fichier qui porte l'instance (override
+      // m_Mesh sans GUID, ADR-0054).
+      embeddedMeshDocs?: Map<number, { name: string; body: string }>;
+    } = {},
   ): Promise<void> => {
     const byId = new Map(clones.map((o) => [o.id, o]));
     const quatByObject = new Map<string, [number, number, number, number]>();
@@ -2310,7 +2395,26 @@ async function importProjectZipInner(
           || mod.propertyPath === "m_Mesh" || mod.propertyPath === "m_Enabled")
           && meshClones.length === 1
           ? meshClones[0]?.id : undefined);
-      const target = targetId ? byId.get(targetId) : undefined;
+      let target = targetId ? byId.get(targetId) : undefined;
+      if (!target && mod.propertyPath === "m_Mesh"
+        && mod.objectReference && !mod.objectReference.guid
+        && templateFlags.embeddedMeshDocs?.has(mod.objectReference.fileId)) {
+        // Cible introuvable (fileID hash du ModelImporter, table
+        // internalIDToNameTable vide) mais override vers un Mesh
+        // embarqué nommé d'après le nœud (« Forêt alpine sculptée
+        // (dégagement cascade) » -> nœud « Forêt alpine sculptée »,
+        // bounds quasi identiques vérifiées sur la vallée) : repli
+        // par nom UNIQUE seulement, jamais au hasard (ADR-0054).
+        const doc = templateFlags.embeddedMeshDocs.get(
+          mod.objectReference.fileId,
+        )!;
+        const candidates = clones.filter((o) =>
+          doc.name === o.name
+          || doc.name.startsWith(`${o.name} (`)
+          || (o.meshAsset?.name
+            && doc.name.startsWith(`${o.meshAsset.name} (`)));
+        if (candidates.length === 1) target = candidates[0];
+      }
       if (!target) {
         ignore(
           ambiguous
@@ -2428,6 +2532,15 @@ async function importProjectZipInner(
         await resolveMeshObject(target, {
           fileId: ref.fileId, guid: ref.guid,
         }, false);
+        apply();
+      } else if (mod.propertyPath === "m_Mesh" && ref
+        && templateFlags.embeddedMeshDocs?.has(ref.fileId)) {
+        // Override vers un Mesh embarqué dans la scène (sculpté,
+        // « dégagement cascade » de la vallée) : il remplace la
+        // géométrie du prefab/modèle, comme dans Unity (ADR-0054).
+        resolveEmbeddedMesh(
+          target, templateFlags.embeddedMeshDocs.get(ref.fileId)!,
+        );
         apply();
       } else if (mod.propertyPath === "m_Enabled") {
         const enabled = mod.value !== "0";
@@ -2778,6 +2891,7 @@ async function importProjectZipInner(
         {
           isModel: template.isModel,
           ambiguousGuidFileIds: template.ambiguousGuidFileIds,
+          embeddedMeshDocs: detailed.embeddedMeshDocs,
         },
       );
       // Objets retirés dans l'instance (m_RemovedGameObjects) : le
@@ -2913,6 +3027,14 @@ async function importProjectZipInner(
             fileId: Number(meshRef[1] ?? 0),
             guid: meshRef[2].toLowerCase(),
           }, false);
+        } else if (meshRef
+          && detailed.embeddedMeshDocs.has(Number(meshRef[1] ?? 0))) {
+          // MeshFilter ajouté référençant un Mesh embarqué (ADR-0054).
+          target.kind = "cube";
+          resolveEmbeddedMesh(
+            target,
+            detailed.embeddedMeshDocs.get(Number(meshRef[1] ?? 0))!,
+          );
         }
       } else if (doc.cls === 23 || doc.cls === 137) {
         const refs = [...body.matchAll(/- \{fileID: (-?\d+), guid: ([0-9a-fA-F]{32})/g)];
@@ -3022,11 +3144,16 @@ async function importProjectZipInner(
         }
       }
     }
-    // Meshes / terrains référencés par GUID.
+    // Meshes / terrains référencés par GUID, et meshes embarqués
+    // dans ce fichier (référence fileID sans GUID, ADR-0054).
     for (const [objectId, ref] of detailed.meshRefByObjectId) {
       const o = objects.find((candidate) => candidate.id === objectId);
-      if (o && o.meshAsset && !o.meshAsset.assetId) {
+      if (!o || !o.meshAsset || o.meshAsset.assetId) continue;
+      if (ref.guid) {
         await resolveMeshObject(o, ref, false);
+      } else {
+        const doc = detailed.embeddedMeshDocs.get(ref.fileId);
+        if (doc) resolveEmbeddedMesh(o, doc);
       }
     }
     for (const [objectId, ref] of detailed.terrainRefByObjectId) {
@@ -3524,6 +3651,11 @@ async function importProjectZipInner(
   if (invisibleSupportReasons.size > 0) {
     warnings.push(
       `[Meshes] Supports invisibles : ${grouped(invisibleSupportReasons)}.`,
+    );
+  }
+  if (embeddedMeshReasons.size > 0) {
+    warnings.push(
+      `[Meshes] Embarqués décodés : ${grouped(embeddedMeshReasons)}.`,
     );
   }
   if (importStats.meshesUnresolved > 0) {

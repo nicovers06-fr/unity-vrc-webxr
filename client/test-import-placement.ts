@@ -1633,6 +1633,237 @@ MonoBehaviour:
     }));
 }
 
+// ---- ADR-0054 : couleur matériau linéaire + mesh embarqué ----
+// Valeurs réelles vallée (2026-12-29) : BoutonPancarte.mat sans
+// texture, _Color linéaire {0.22, 0.33, 0.27} (lu #385445 avant,
+// vert quasi noir) ; « Zone Marvel · chemin d'approche » =
+// Mesh !u!43 embarqué 62 sommets/60 triangles, bounds
+// [22.997,-0.206,-14.720]..[26.510,0.360,-7.635], matériau
+// CheminApproche _Color linéaire {0.55, 0.4, 0.26} (tan sableux).
+{
+  const G = {
+    bouton: "a28ad8fa0eddfab22ab2185b478c35fb",
+    chemin: "fa5fe4a8108f9a20a90093ce3d051d3b",
+  };
+  const mat = (name: string, color: string) => `%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!21 &2100000
+Material:
+  m_Name: ${name}
+  m_Shader: {fileID: 46, guid: 0000000000000000f000000000000000, type: 0}
+  m_SavedProperties:
+    m_TexEnvs:
+    - _MainTex:
+        m_Texture: {fileID: 0}
+        m_Scale: {x: 1, y: 1}
+        m_Offset: {x: 0, y: 0}
+    m_Colors:
+    - _Color: ${color}
+`;
+  // 62 sommets (31 paires) couvrant les bounds réels du chemin.
+  const min: [number, number, number] = [22.9971466, -0.206165, -14.7204533];
+  const max: [number, number, number] = [26.5099163, 0.36, -7.6346407];
+  const verts: number[] = [];
+  for (let i = 0; i < 31; i++) {
+    const t = i / 30;
+    const z = min[2] + (max[2] - min[2]) * t;
+    const y = min[1] + (max[1] - min[1]) * t;
+    verts.push(min[0], y, z, 0, 1, 0, max[0], y, z, 0, 1, 0);
+  }
+  const indices: number[] = [];
+  for (let i = 0; i < 30; i++) {
+    const a = i * 2;
+    indices.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
+  }
+  const hex = (bytes: Uint8Array) =>
+    [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+  const vertexHex = hex(new Uint8Array(new Float32Array(verts).buffer));
+  const indexHex = hex(new Uint8Array(new Uint16Array(indices).buffer));
+  const scene = `%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!1 &100
+GameObject:
+  m_Name: Bouton GitHub
+  m_Component:
+  - component: {fileID: 101}
+  - component: {fileID: 102}
+  - component: {fileID: 103}
+  m_IsActive: 1
+--- !u!4 &101
+Transform:
+  m_GameObject: {fileID: 100}
+  m_LocalPosition: {x: 2.845953, y: 0.9330019, z: -7.847691}
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalScale: {x: 0.52, y: 0.2, z: 0.06}
+  m_Children: []
+  m_Father: {fileID: 0}
+--- !u!33 &102
+MeshFilter:
+  m_GameObject: {fileID: 100}
+  m_Mesh: {fileID: 10202, guid: 0000000000000000e000000000000000, type: 0}
+--- !u!23 &103
+MeshRenderer:
+  m_GameObject: {fileID: 100}
+  m_Enabled: 1
+  m_Materials:
+  - {fileID: 2100000, guid: ${G.bouton}, type: 2}
+--- !u!1 &200
+GameObject:
+  m_Name: Zone Marvel · chemin d'approche
+  m_Component:
+  - component: {fileID: 201}
+  - component: {fileID: 202}
+  - component: {fileID: 203}
+  m_IsActive: 1
+--- !u!4 &201
+Transform:
+  m_GameObject: {fileID: 200}
+  m_LocalPosition: {x: 0, y: 0, z: 0}
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_Children: []
+  m_Father: {fileID: 0}
+--- !u!33 &202
+MeshFilter:
+  m_GameObject: {fileID: 200}
+  m_Mesh: {fileID: 899042251}
+--- !u!23 &203
+MeshRenderer:
+  m_GameObject: {fileID: 200}
+  m_Enabled: 1
+  m_Materials:
+  - {fileID: 2100000, guid: ${G.chemin}, type: 2}
+--- !u!43 &899042251
+Mesh:
+  m_Name: Zone Marvel · chemin d'approche
+  m_SubMeshes:
+  - serializedVersion: 2
+    firstByte: 0
+    indexCount: 180
+    topology: 0
+    baseVertex: 0
+    firstVertex: 0
+    vertexCount: 62
+    localAABB:
+      m_Center: {x: 24.753532, y: 0.07691746, z: -11.177547}
+      m_Extent: {x: 1.7563848, y: 0.2830825, z: 3.5429063}
+  m_IndexFormat: 0
+  m_IndexBuffer: ${indexHex}
+  m_VertexData:
+    serializedVersion: 3
+    m_VertexCount: 62
+    m_Channels:
+    - stream: 0
+      offset: 0
+      format: 0
+      dimension: 3
+    - stream: 0
+      offset: 12
+      format: 0
+      dimension: 3
+    - stream: 0
+      offset: 0
+      format: 0
+      dimension: 0
+    - stream: 0
+      offset: 0
+      format: 0
+      dimension: 0
+    - stream: 0
+      offset: 0
+      format: 0
+      dimension: 4
+    m_DataSize: ${62 * 24}
+    _typelessdata: ${vertexHex}
+  m_LocalAABB:
+    m_Center: {x: 24.753532, y: 0.07691746, z: -11.177547}
+    m_Extent: {x: 1.7563848, y: 0.2830825, z: 3.5429063}
+`;
+  const imported = await importProjectZip(await zipOf([
+    { path: "Assets/Scenes/Test.unity", content: scene },
+    {
+      path: "Assets/Materials/BoutonPancarte.mat",
+      content: mat("BoutonPancarte", "{r: 0.22, g: 0.33, b: 0.27, a: 1}"),
+    },
+    {
+      path: "Assets/Materials/BoutonPancarte.mat.meta",
+      content: meta(G.bouton),
+    },
+    {
+      path: "Assets/Materials/CheminApproche.mat",
+      content: mat("CheminApproche", "{r: 0.55, g: 0.4, b: 0.26, a: 1}"),
+    },
+    {
+      path: "Assets/Materials/CheminApproche.mat.meta",
+      content: meta(G.chemin),
+    },
+  ]));
+  const bouton = imported.scene.objects.find((o) => o.name === "Bouton GitHub");
+  check("ADR-0054 bouton : _Color linéaire {0.22,0.33,0.27} -> vert sRGB #819b8e (pas #385445 quasi noir)",
+    bouton?.color === "#819b8e" && !bouton?.material.unresolved,
+    JSON.stringify({ color: bouton?.color, material: bouton?.material }));
+  const chemin = imported.scene.objects.find(
+    (o) => o.name === "Zone Marvel · chemin d'approche",
+  );
+  check("ADR-0054 chemin Marvel : mesh embarqué décodé (60 triangles, bounds réels, transform identité)",
+    chemin?.meshAsset?.triangleCount === 60
+    && near(chemin?.meshAsset?.boundsMin[0] ?? 0, min[0], 1e-3)
+    && near(chemin?.meshAsset?.boundsMax[2] ?? 0, max[2], 1e-3)
+    && chemin?.pos[0] === 0 && chemin?.scale[0] === 1
+    && !chemin?.meshAsset?.unresolved,
+    JSON.stringify(chemin?.meshAsset));
+  check("ADR-0054 chemin Marvel : couleur CheminApproche linéaire {0.55,0.4,0.26} -> tan sRGB #c4aa8b",
+    chemin?.color === "#c4aa8b", chemin?.color);
+  check("ADR-0054 rapport : mesh embarqué décodé nommé",
+    imported.warnings.some((w) => w.includes("Embarqués décodés")
+      && w.includes("chemin d'approche")),
+    JSON.stringify(imported.warnings));
+  const sourceFiles = imported.assets
+    .filter((a) => a.kind === "source" && a.bytes)
+    .map((a) => ({
+      path: a.sourcePath, bytes: new Uint8Array(a.bytes as ArrayBuffer),
+      metaText: a.metaText, guid: a.sourceGuid,
+    }));
+  const files = buildUnityExport(imported.scene, {
+    blueprintId: imported.blueprintId,
+    prefabs: imported.prefabs,
+    importedSourceFiles: sourceFiles,
+  });
+  const meshAssetFile = files.find(
+    (f) => f.path === "Assets/Meshes/Zone Marvel · chemin d'approche.asset",
+  );
+  const meshMeta = files.find(
+    (f) => f.path === "Assets/Meshes/Zone Marvel · chemin d'approche.asset.meta",
+  );
+  const sceneFile = files.find((f) => f.path.endsWith(".unity"));
+  check("ADR-0054 export : mesh embarqué réémis en .asset + .meta GUID, référencé par la scène",
+    Boolean(meshAssetFile) && Boolean(meshMeta)
+    && Boolean(chemin?.meshAsset?.sourceGuid)
+    && Boolean(sceneFile?.content.includes(
+      `guid: ${chemin?.meshAsset?.sourceGuid}`,
+    )),
+    JSON.stringify(files.map((f) => f.path)));
+  // .mat régénéré (matériau édité, provenance effacée) : couleur
+  // réécrite en linéaire Unity, pas hex/255.
+  const edited = structuredClone(imported.scene);
+  const editedBouton = edited.objects.find((o) => o.name === "Bouton GitHub");
+  if (editedBouton) {
+    editedBouton.material = {
+      ...editedBouton.material, sourceMaterialGuid: "",
+    };
+  }
+  const editedFiles = buildUnityExport(edited, {});
+  const regenerated = editedFiles.find(
+    (f) => f.path.endsWith(".mat") && /Bouton/.test(f.path),
+  ) ?? editedFiles.find((f) => f.path.endsWith(".mat"));
+  const regeneratedText = regenerated?.content
+    ?? (regenerated?.binary
+      ? new TextDecoder().decode(regenerated.binary) : "");
+  check("ADR-0054 export .mat régénéré : _Color linéaire ~{0.22, 0.33, 0.27}",
+    /_Color: \{r: 0\.2[12]\d*, g: 0\.3[23]\d*, b: 0\.2[67]\d*, a: 1/.test(regeneratedText),
+    `${regenerated?.path} :: ${regeneratedText.slice(0, 1200)}`);
+}
+
 if (failed) {
   console.error("test-import-placement : ÉCHECS");
   process.exit(1);

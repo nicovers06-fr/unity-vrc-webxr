@@ -27,6 +27,8 @@ import {
 import {
   decodeUnityYamlScalar, encodeUnityYamlScalar,
 } from "./unityYaml";
+import { unityMeshBounds } from "./unityMesh";
+import { srgbHexToLinearRgb } from "./colorSpace";
 import {
   normalizeSceneImportMeta, type SceneImportMeta,
 } from "./importMeta";
@@ -1538,7 +1540,7 @@ const BUILTIN_MESH: Partial<Record<Kind, number>> = {
 };
 const BUILTIN_GUID = "0000000000000000e000000000000000";
 
-function guidFrom(seed: string): string {
+export function guidFrom(seed: string): string {
   let h1 = 0x811c9dc5, h2 = 0x01000193, h3 = 0xdeadbeef, h4 = 0x41c64e6d;
   for (let i = 0; i < seed.length; i++) {
     const c = seed.charCodeAt(i);
@@ -2109,10 +2111,14 @@ ${docs.join("\n")}
     });
   }
   for (const [name, { slot, kind }] of mats) {
-    const [r, g, b] = hexToRgb(slot.color);
+    // Couleurs matériau Unity en espace linéaire (projet Linear,
+    // ADR-0054) : le hex sRGB de l'éditeur est converti, sinon
+    // Unity réaffiche le matériau bien plus clair que l'aperçu —
+    // et l'import d'un .mat tiers fait la conversion inverse.
+    const [r, g, b] = srgbHexToLinearRgb(slot.color);
     const m = normalizeMaterial(slot.settings, kind);
     const spec = shaderSpec(m.shaderId);
-    const [er, eg, eb] = hexToRgb(m.emissionColor);
+    const [er, eg, eb] = srgbHexToLinearRgb(m.emissionColor);
     // Référence shader : fileID built-in vérifié, GUID du .shader custom,
     // sinon placeholder documenté (Standard en attendant + marche à
     // suivre) — jamais de GUID inventé. Voir shaders.ts.
@@ -2662,6 +2668,12 @@ export interface UnityYamlDetailed {
   // Niveaux LOD dont le renderer est un document stripped (enfant de
   // prefab imbriqué) : résolus après dépliage par projectZip.
   lodByStrippedFileId: Map<number, { level: number; previewHidden: boolean }>;
+  // Meshes embarqués dans ce fichier (documents !u!43, référencés
+  // par fileID sans GUID : chemins/anneaux sculptés de la vallée,
+  // overrides m_Mesh d'instance) : projectZip décode leur
+  // m_VertexData (unityMesh.ts) et les persiste comme les autres
+  // géométries importées (ADR-0054).
+  embeddedMeshDocs: Map<number, { name: string; body: string }>;
 }
 
 // Classes réelles du SDK/Unity (m_EditorClassIdentifier) -> composants de
@@ -2916,6 +2928,18 @@ export function parseUnityYamlDetailed(
   };
   const prefabDocs: Doc[] = [];
   const strippedFileIdToPrefab: UnityYamlDetailed["strippedFileIdToPrefab"] = new Map();
+  // Meshes embarqués (!u!43) collectés avant la boucle : un
+  // MeshFilter peut précéder le document Mesh qu'il référence par
+  // fileID sans GUID (ADR-0054).
+  const embeddedMeshDocs: UnityYamlDetailed["embeddedMeshDocs"] = new Map();
+  for (const d of parsed) {
+    if (d.cls === 43 && !d.stripped) {
+      embeddedMeshDocs.set(d.fileId, {
+        name: fieldString(d.body, "m_Name") ?? "Mesh embarqué",
+        body: d.body,
+      });
+    }
+  }
   for (const d of parsed) {
     if (d.stripped) {
       // Document « stripped » : enfant d'une instance de prefab présent
@@ -3018,6 +3042,14 @@ export function parseUnityYamlDetailed(
         // Mesh d'asset (FBX/OBJ/glTF/.asset) : résolu par GUID côté
         // projectZip ; en attendant, placeholder bounds 1 m signalé.
         meshRefByGo.set(goRef, { fileId: meshId, guid: meshGuid });
+        meshByGo.set(goRef, "cube");
+      } else if (!meshGuid && meshId !== 0 && embeddedMeshDocs.has(meshId)) {
+        // Mesh embarqué dans ce fichier (!u!43 référencé par
+        // fileID sans GUID : chemin sculpté de la vallée, transform
+        // identité, géométrie en coordonnées monde locale) :
+        // décodé par projectZip, placeholder aux bounds m_LocalAABB
+        // en attendant — jamais le cube unité à l'origine (ADR-0054).
+        meshRefByGo.set(goRef, { fileId: meshId, guid: "" });
         meshByGo.set(goRef, "cube");
       } else if (meshId !== 0) {
         meshByGo.set(goRef, MESH_KIND[meshId] ?? "cube");
@@ -3512,14 +3544,25 @@ export function parseUnityYamlDetailed(
     if (meshRef || terrainRef) {
       const ref = meshRef ?? terrainRef;
       if (ref) {
+        // Mesh embarqué (!u!43 sans GUID, ADR-0054) : nom et bounds
+        // m_LocalAABB du document, placeholder à la vraie échelle
+        // tant que projectZip n'a pas décodé la géométrie.
+        const embedded = !ref.guid
+          ? embeddedMeshDocs.get(ref.fileId) : undefined;
+        const embeddedBounds = embedded
+          ? unityMeshBounds(embedded.body) : null;
         o.meshAsset = {
-          assetId: "", name: o.name, sourcePath: "", sourceGuid: ref.guid,
+          assetId: "", name: embedded?.name ?? o.name, sourcePath: "",
+          sourceGuid: ref.guid,
           sourceFileId: ref.fileId,
-          boundsMin: [-0.5, -0.5, -0.5], boundsMax: [0.5, 0.5, 0.5],
+          boundsMin: embeddedBounds?.min ?? [-0.5, -0.5, -0.5],
+          boundsMax: embeddedBounds?.max ?? [0.5, 0.5, 0.5],
           triangleCount: 0,
           unresolved: terrainRef
             ? "terrain non résolu (asset TerrainData absent ou import sans zip)"
-            : "mesh non résolu (asset absent du zip ou import sans zip)",
+            : embedded
+              ? "mesh embarqué dans la scène/prefab : géométrie décodée à l'import du zip du projet (placeholder aux bounds en import .unity seul)"
+              : "mesh non résolu (asset absent du zip ou import sans zip)",
           ...(skinnedByGo.has(fileId) ? { skinned: true } : {}),
         };
       }
@@ -3613,8 +3656,15 @@ export function parseUnityYamlDetailed(
         targetGuid: (m[2] ?? "").toLowerCase(),
         propertyPath: (m[3] ?? "").trim(),
         value: decodeUnityYamlScalar((m[4] ?? "").trim()),
-        objectReference: m[6]
-          ? { fileId: Number(m[5] ?? 0), guid: m[6].toLowerCase() }
+        // Référence sans GUID mais fileID non nul : asset embarqué
+        // dans ce fichier (ex. override m_Mesh vers un Mesh !u!43
+        // sculpté, ADR-0054) — la jeter gardait la géométrie du
+        // prefab source à la place de celle de l'instance.
+        objectReference: m[6] || Number(m[5] ?? 0) !== 0
+          ? {
+            fileId: Number(m[5] ?? 0),
+            guid: (m[6] ?? "").toLowerCase(),
+          }
           : undefined,
       });
     }
@@ -3820,6 +3870,7 @@ export function parseUnityYamlDetailed(
     spriteRefByObjectId,
     addedComponentDocs,
     lodByStrippedFileId,
+    embeddedMeshDocs,
   };
 }
 
