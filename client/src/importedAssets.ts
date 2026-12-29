@@ -73,6 +73,12 @@ export interface ImportedGeometry {
   positions: Float32Array;
   normals: Float32Array | null;
   uvs: Float32Array | null;
+  /**
+   * Couleurs de sommets RGB linéaires (FBX LayerElementColor, glTF
+   * COLOR_0, canal couleur d'un Mesh Unity), alignées sur positions.
+   * Absent = le modèle n'en porte pas (ADR-0055).
+   */
+  colors?: Float32Array | null;
   index: Uint32Array;
   boundsMin: Vec3Tuple;
   boundsMax: Vec3Tuple;
@@ -164,10 +170,12 @@ function finishGeometry(
   normals: Float32Array | null,
   uvs: Float32Array | null,
   index: Uint32Array,
+  colors?: Float32Array | null,
 ): ImportedGeometry {
   const { min, max } = computeBounds(positions);
   return {
     positions, normals, uvs, index,
+    ...(colors?.length ? { colors } : {}),
     boundsMin: min, boundsMax: max,
     triangleCount: Math.floor(index.length / 3),
   };
@@ -968,6 +976,7 @@ export function parseGltf(
     const positions: number[] = [];
     const normals: number[] = [];
     const uvs: number[] = [];
+    const colors: number[] = [];
     const index: number[] = [];
     const triMaterial: number[] = [];
     const meshMaterials: number[] = [];
@@ -979,6 +988,7 @@ export function parseGltf(
     };
     let hasUv = false;
     let hasNormal = false;
+    let hasColor = false;
     for (const primitive of mesh.primitives) {
       if (primitive.mode !== undefined && primitive.mode !== 4) {
         warnings.push(`glTF « ${mesh.name ?? meshIndex} » : primitive mode ${primitive.mode} ignorée (triangles seulement).`);
@@ -1012,6 +1022,22 @@ export function parseGltf(
       } else {
         for (let i = 0; i < posAcc.count; i++) uvs.push(0, 0);
       }
+      // Couleurs de sommets COLOR_0 (linéaires, VEC3 ou VEC4).
+      const colorAcc = primitive.attributes.COLOR_0 !== undefined
+        ? accessors[primitive.attributes.COLOR_0] : undefined;
+      if (colorAcc) {
+        hasColor = true;
+        const col = readGltfAccessor(colorAcc, views, buffers);
+        const comps = GLTF_TYPE_COUNT[colorAcc.type] ?? 3;
+        for (let i = 0; i < posAcc.count; i++) {
+          colors.push(
+            col[i * comps] ?? 1, col[i * comps + 1] ?? 1,
+            col[i * comps + 2] ?? 1,
+          );
+        }
+      } else {
+        for (let i = 0; i < posAcc.count; i++) colors.push(1, 1, 1);
+      }
       const local = primitive.material !== undefined
         ? localMaterial(primitive.material) : 0;
       const triStart = index.length / 3;
@@ -1040,6 +1066,7 @@ export function parseGltf(
       hasNormal ? new Float32Array(normals) : computeFlatNormals(posArr, grouped.index),
       hasUv ? new Float32Array(uvs) : null,
       grouped.index,
+      hasColor ? new Float32Array(colors) : null,
     );
     if (grouped.groups) geometry.groups = grouped.groups;
     geometries.push({ name: mesh.name ?? `Mesh${meshIndex}`, geometry });
@@ -1740,6 +1767,11 @@ function fbxGeometry(
   };
   const normalLayer = layerValue("LayerElementNormal", "Normals", "NormalsIndex");
   const uvLayer = layerValue("LayerElementUV", "UV", "UVIndex");
+  // Couleurs de sommets (statue Iron Man de la vallée : le matériau
+  // Nicovers06/VertexColorLit les lit, le diffuse FBX est gris
+  // #cccccc — sans elles la statue et ses socles rendent gris uni,
+  // ADR-0055). FBX stocke RGBA linéaire (Blender).
+  const colorLayer = layerValue("LayerElementColor", "Colors", "ColorIndex");
   // Matériau par polygone (sous-meshes Unity) : ByPolygon ou AllSame,
   // index dans la liste des matériaux connectés au Model.
   const materialLayer = (() => {
@@ -1807,6 +1839,7 @@ function fbxGeometry(
   const positions: number[] = [];
   const normals: number[] = [];
   const uvs: number[] = [];
+  const colors: number[] = [];
   const index: number[] = [];
   const dedup = new Map<string, number>();
   const layerAt = (
@@ -1824,7 +1857,8 @@ function fbxGeometry(
     for (const corner of tri) {
       const n = layerAt(normalLayer, corner, 3);
       const uv = layerAt(uvLayer, corner, 2);
-      const key = `${corner.v}|${n ? n.join(",") : ""}|${uv ? uv.join(",") : ""}`;
+      const col = layerAt(colorLayer, corner, 4);
+      const key = `${corner.v}|${n ? n.join(",") : ""}|${uv ? uv.join(",") : ""}|${col ? col.join(",") : ""}`;
       let id = dedup.get(key);
       if (id === undefined) {
         id = positions.length / 3;
@@ -1836,6 +1870,7 @@ function fbxGeometry(
         );
         normals.push(n?.[0] ?? 0, n?.[1] ?? 1, n?.[2] ?? 0);
         uvs.push(uv?.[0] ?? 0, uv?.[1] ?? 0);
+        colors.push(col?.[0] ?? 1, col?.[1] ?? 1, col?.[2] ?? 1);
       }
       index.push(id);
     }
@@ -1847,6 +1882,7 @@ function fbxGeometry(
     normalLayer ? new Float32Array(normals) : computeFlatNormals(posArr, grouped.index),
     uvLayer ? new Float32Array(uvs) : null,
     grouped.index,
+    colorLayer ? new Float32Array(colors) : null,
   );
   if (grouped.groups) raw.groups = grouped.groups;
   // Conversion FBX -> Unity (axes + échelle d'unité) sur positions et
@@ -1888,8 +1924,19 @@ function fbxGeometry(
         return merged;
       })()
       : extra.uvs;
+    const colorsAll = geometry.colors
+      ? (() => {
+        const merged = new Float32Array(
+          geometry.colors.length + (extra.positions.length / 3) * 3,
+        );
+        merged.set(geometry.colors, 0);
+        if (extra.colors) merged.set(extra.colors, geometry.colors.length);
+        else merged.fill(1, geometry.colors.length);
+        return merged;
+      })()
+      : null;
     geometry = {
-      ...finishGeometry(positionsAll, normalsAll, uvsAll, indexAll),
+      ...finishGeometry(positionsAll, normalsAll, uvsAll, indexAll, colorsAll),
       ...(geometry.groups ? { groups: geometry.groups } : {}),
     };
   }

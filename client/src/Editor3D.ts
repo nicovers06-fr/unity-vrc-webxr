@@ -748,6 +748,12 @@ export class Editor3D {
   // -> vraie géométrie).
   private importedGeometries = new Map<string, THREE.BufferGeometry>();
   private importedTextures = new Map<string, THREE.Texture>();
+  // Clones de texture par clé de cache (ADR-0055) : un clone créé
+  // avant la fin du décodage de l'image garde image=undefined pour
+  // toujours (Texture.clone copie la référence du moment) — toutes
+  // les images importées rendues au premier build restaient noires/
+  // blanches. Au chargement, l'image est posée sur chaque clone.
+  private importedTextureClones = new Map<string, Set<THREE.Texture>>();
   private unsubscribeImportedAssets: (() => void) | null = null;
   // Simulation Play : interactifs effectifs (fournis par App/playSim).
   private interactables = new Map<string, InteractableInfo>();
@@ -1556,6 +1562,11 @@ export class Editor3D {
     if (converted.normals) geometry.setAttribute("normal", new THREE.BufferAttribute(converted.normals, 3));
     else geometry.computeVertexNormals();
     if (data.uvs) geometry.setAttribute("uv", new THREE.BufferAttribute(data.uvs, 2));
+    // Couleurs de sommets (ADR-0055) : alignées sur les positions,
+    // l'inversion d'enroulement ne touche que l'index.
+    if (data.colors?.length) {
+      geometry.setAttribute("color", new THREE.BufferAttribute(data.colors, 3));
+    }
     geometry.setIndex(new THREE.BufferAttribute(converted.index, 1));
     // Sous-meshes multi-matériaux (FBX LayerElementMaterial, OBJ
     // usemtl, primitives glTF) : groupes Three.js par slot.
@@ -1618,17 +1629,34 @@ export class Editor3D {
         return undefined;
       }
       const url = URL.createObjectURL(new Blob([data.bytes as BlobPart], { type: data.mime }));
-      base = new THREE.TextureLoader().load(url, () => URL.revokeObjectURL(url));
+      base = new THREE.TextureLoader().load(url, (loaded) => {
+        URL.revokeObjectURL(url);
+        // Clones créés pendant le décodage : image posée après coup
+        // + needsUpdate, sinon ils échantillonnent une texture vide
+        // pour toujours (images importées « non chargées », ADR-0055).
+        for (const clone of this.importedTextureClones.get(cacheKey) ?? []) {
+          clone.image = loaded.image;
+          clone.needsUpdate = true;
+        }
+      }, undefined, () => URL.revokeObjectURL(url));
       // Révisions précédentes disposées, comme les géométries (ADR-0048).
       for (const [key, old] of this.importedTextures) {
         if (key.startsWith(`${assetId}#`)) {
           old.dispose();
           this.importedTextures.delete(key);
+          this.importedTextureClones.delete(key);
         }
       }
       this.importedTextures.set(cacheKey, base);
     }
     const tex = base.clone();
+    // Clone avant décodage : enregistré pour recevoir l'image au
+    // chargement ; clone après : image déjà partagée par clone().
+    if (!tex.image) {
+      const clones = this.importedTextureClones.get(cacheKey) ?? new Set();
+      clones.add(tex);
+      this.importedTextureClones.set(cacheKey, clones);
+    }
     // Réglages TextureImporter du .meta, comme Unity : sRGB (jamais
     // pour une normal map), wrap Repeat/Clamp, filtre, anisotropie.
     tex.colorSpace = linear || data?.srgb === false
@@ -1668,6 +1696,7 @@ export class Editor3D {
   private previewMaterial(
     o: GameObjectData,
     slot?: MaterialSlotSettings,
+    geometryHasColors = false,
   ): THREE.MeshStandardMaterial | THREE.MeshBasicMaterial {
     const material = normalizeMaterial(
       slot?.settings ?? o.material, o.kind,
@@ -1705,6 +1734,10 @@ export class Editor3D {
       );
       return new THREE.MeshStandardMaterial({
         color, map,
+        // Shader source à couleurs de sommets (VertexColorLit) :
+        // seulement si la géométrie porte l'attribut, sinon Three.js
+        // échantillonnerait un attribut absent (noir).
+        vertexColors: material.vertexColors === true && geometryHasColors,
         normalMap,
         normalScale: new THREE.Vector2(
           material.normalScale, material.normalScale,
@@ -1722,6 +1755,7 @@ export class Editor3D {
     }
     return new THREE.MeshBasicMaterial({
       color, map,
+      vertexColors: material.vertexColors === true && geometryHasColors,
       side: material.doubleSided ? THREE.DoubleSide : THREE.FrontSide,
     });
   }
@@ -1729,8 +1763,11 @@ export class Editor3D {
   /** Matériaux d'aperçu de tous les slots (multi-matériaux Unity). */
   private previewMaterials(
     o: GameObjectData,
+    geometryHasColors = false,
   ): (THREE.MeshStandardMaterial | THREE.MeshBasicMaterial)[] {
-    return objectMaterialSlots(o).map((slot) => this.previewMaterial(o, slot));
+    return objectMaterialSlots(o).map(
+      (slot) => this.previewMaterial(o, slot, geometryHasColors),
+    );
   }
 
   /**
@@ -1823,7 +1860,9 @@ export class Editor3D {
       const assetId = o.meshAsset.assetId;
       const geometry = assetId ? this.importedGeometry(assetId) : null;
       if (geometry) {
-        const materials = this.previewMaterials(o);
+        const materials = this.previewMaterials(
+          o, geometry.hasAttribute("color"),
+        );
         const groupCount = geometry.groups.length;
         const meshMaterial = this.terrainMaterial(o)
           ?? (groupCount > 0 && materials.length > 1

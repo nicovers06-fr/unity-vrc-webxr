@@ -482,6 +482,25 @@ ci-dessus font foi.
     illisible = placeholder bounds `m_LocalAABB` + raison
     `[Meshes]`, jamais cube unité à l'origine. Même décodeur pour
     les meshes `.asset` modernes.
+37. **Images importées + overrides modèle + vertex colors**
+    (ADR-0055) : clone de texture créé avant décodage =
+    `image undefined` pour toujours — les clones par slot sont
+    enregistrés (`importedTextureClones`, clé `assetId#révision`)
+    et reçoivent l'image à la fin du chargement, sans rebuild
+    (logo Marvel Studios, écran ProTV, « images non chargées »).
+    Overrides `m_Materials.Array.data[n]` d'enfants de modèle
+    sans table fileID `.meta` (`internalIDToNameTable: []`) :
+    appariement sémantique prudent par jetons normalisés (nœud
+    poids 2, matériaux embarqués poids 1, contre nom du `.mat`),
+    glouton sans doublon, slot au meilleur recouvrement, règle
+    de reste un seul GUID = tous les nœuds mesh restants, sinon
+    signalé non appliqué — jamais deviné, fileID exact prioritaire.
+    Couleurs de sommets FBX `LayerElementColor`/glTF `COLOR_0`/
+    mesh Unity canal 3 persistées IndexedDB ;
+    `material.vertexColors` seulement si le shader source lit
+    `COLOR`, rendu seulement si l'attribut `color` existe.
+    Chemins/anneaux sans texture ni UV dans le zip source =
+    couleur unie fidèle, jamais de texture inventée.
 
 ## Workflow de changement
 

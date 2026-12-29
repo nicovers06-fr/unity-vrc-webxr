@@ -847,6 +847,14 @@ function parseMaterial(
   // support transparent custom (TunnelOverlay de la vallée :
   // RenderType=Transparent, Blend SrcAlpha OneMinusSrcAlpha,
   // ZWrite Off, _Color.a piloté) rendait blanc opaque (ADR-0052).
+  // Shader custom lisant les couleurs de sommets (entrée COLOR du
+  // ShaderLab, ex. Nicovers06/VertexColorLit de la statue Iron Man) :
+  // l'aperçu doit multiplier par l'attribut couleur de la géométrie,
+  // sinon statue/socles rendent le gris #cccccc du diffuse FBX
+  // (ADR-0055). Le .mat d'origine reste réinclus tel quel à l'export.
+  if (custom && /:\s*COLOR\b|COLOR0\b|vertex\s*:\s*color/i.test(custom.code)) {
+    material.vertexColors = true;
+  }
   if (custom && (!material.renderMode || material.renderMode === "opaque")) {
     const code = custom.code;
     if (/RenderType\s*=\s*"?TransparentCutout/i.test(code)
@@ -2309,6 +2317,14 @@ async function importProjectZipInner(
     // modèle à la position locale de l'enfant).
     const rootTargets = prefabRootModificationTargets(instance.modifications);
     const meshClones = clones.filter((o) => o.meshAsset?.assetId);
+    // Overrides matériau d'enfants de modèle sans table fileID
+    // (internalIDToNameTable vide dans les .fbx.meta Unity 2022 de la
+    // vallée) : différés puis appariés par nom après la boucle
+    // (ADR-0055) au lieu d'être jetés — logo Marvel Studios, statue
+    // vertex-color, eaux/fanions/plan du domaine.
+    const deferredMaterialMods: {
+      slotIndex: number; guid: string; fileId?: number;
+    }[] = [];
     const ignore = (category: string, example: string): void => {
       noteReason(ignoredModCategories, category, example);
     };
@@ -2416,6 +2432,17 @@ async function importProjectZipInner(
         if (candidates.length === 1) target = candidates[0];
       }
       if (!target) {
+        const materialSlotMatch = /^m_Materials\.Array\.data\[(\d+)\]$/
+          .exec(mod.propertyPath);
+        if (!ambiguous && isModelInstance && materialSlotMatch
+          && mod.objectReference?.guid) {
+          deferredMaterialMods.push({
+            slotIndex: Number(materialSlotMatch[1] ?? 0),
+            guid: mod.objectReference.guid,
+            fileId: mod.objectReference.fileId,
+          });
+          continue;
+        }
         ignore(
           ambiguous
             ? "cible ambiguë (même prefab imbriqué instancié plusieurs fois : override non appliqué plutôt que sur le mauvais objet)"
@@ -2784,6 +2811,98 @@ async function importProjectZipInner(
           noPreview(category, rootField);
         } else {
           ignore(category, rootField);
+        }
+      }
+    }
+    // Appariement des overrides matériau différés (ADR-0055) : le
+    // .meta du modèle ne relie pas les fileID ModelImporter aux
+    // nœuds (table vide), mais le nom du .mat désigne sa cible —
+    // « MarvelStudios » -> nœud « Logo Marvel Studios » (matériau
+    // embarqué « Marvel Studios · impression »), « FanionCarmin01 »
+    // -> « Drapeau · trou 01 » slot « Fanion carmin », « EauCascade »
+    // -> « Cascade · surface… », « PlanDuDomaine » -> « Plan du
+    // domaine · impression ». Score par jetons (nom du nœud ×2, noms
+    // des matériaux embarqués ×1), glouton décroissant, jamais deux
+    // overrides sur le même nœud. Reste : si les overrides restants
+    // partagent un seul .mat et égalent en nombre les nœuds mesh non
+    // appariés (statue/plaque/socles Iron Man -> IronManVertexColor),
+    // ils les couvrent tous. Sinon : signalé non appliqué, pas deviné.
+    if (deferredMaterialMods.length) {
+      const tokensOf = (name: string): Set<string> => new Set(
+        name.replace(/([a-zà-ÿ])([A-ZÀ-Þ])/g, "$1 $2")
+          .normalize("NFD").replace(/[̀-ͯ]/g, "")
+          .toLowerCase().split(/[^a-z0-9]+/)
+          .filter((t) => t && !["de", "du", "des", "la", "le", "les", "et"].includes(t))
+          .map((t) => (/^\d+$/.test(t) ? String(Number(t)) : t)),
+      );
+      const slotNamesOf = (o: GameObjectData): string[] =>
+        (o.materials ?? [{ settings: o.material }])
+          .map((s) => s.settings.sourceMaterialName ?? "");
+      const matNameOf = (guid: string): string =>
+        materialsByGuid.get(guid)?.name
+        ?? baseName(pathByGuid.get(guid) ?? "").replace(/\.[^.]+$/, "");
+      const scoreOf = (guid: string, o: GameObjectData): number => {
+        const matTokens = tokensOf(matNameOf(guid));
+        let score = 0;
+        for (const token of tokensOf(o.name)) {
+          if (matTokens.has(token)) score += 2;
+        }
+        for (const slotName of slotNamesOf(o)) {
+          for (const token of tokensOf(slotName)) {
+            if (matTokens.has(token)) score += 1;
+          }
+        }
+        return score;
+      };
+      const slotIndexFor = (
+        mod: { slotIndex: number; guid: string }, o: GameObjectData,
+      ): number => {
+        const matTokens = tokensOf(matNameOf(mod.guid));
+        let best = -1;
+        let bestScore = 0;
+        slotNamesOf(o).forEach((slotName, i) => {
+          let score = 0;
+          for (const token of tokensOf(slotName)) {
+            if (matTokens.has(token)) score += 1;
+          }
+          if (score > bestScore) { bestScore = score; best = i; }
+        });
+        return best >= 0 ? best : mod.slotIndex;
+      };
+      const pairs = deferredMaterialMods.flatMap((mod, modIndex) =>
+        meshClones.map((o) => ({ mod, modIndex, o, score: scoreOf(mod.guid, o) })),
+      ).filter((p) => p.score > 0)
+        .sort((a, b) => b.score - a.score);
+      const usedMods = new Set<number>();
+      const usedClones = new Set<string>();
+      for (const pair of pairs) {
+        if (usedMods.has(pair.modIndex) || usedClones.has(pair.o.id)) continue;
+        usedMods.add(pair.modIndex);
+        usedClones.add(pair.o.id);
+        await applyMaterialSlot(
+          pair.o, slotIndexFor(pair.mod, pair.o), pair.mod.guid, pair.mod.fileId,
+        );
+        appliedMods++;
+      }
+      const remaining = deferredMaterialMods
+        .map((mod, modIndex) => ({ mod, modIndex }))
+        .filter(({ modIndex }) => !usedMods.has(modIndex));
+      const unmatchedClones = meshClones.filter((o) => !usedClones.has(o.id));
+      const remainingGuids = new Set(remaining.map(({ mod }) => mod.guid));
+      if (remaining.length && remainingGuids.size === 1
+        && remaining.length === unmatchedClones.length) {
+        for (const [i, { mod }] of remaining.entries()) {
+          const o = unmatchedClones[i];
+          if (!o) continue;
+          await applyMaterialSlot(o, slotIndexFor(mod, o), mod.guid, mod.fileId);
+          appliedMods++;
+        }
+      } else {
+        for (const { mod } of remaining) {
+          ignore(
+            "override matériau d'enfant de modèle sans table fileID, cible non identifiable par nom (non appliqué plutôt qu'au hasard)",
+            `m_Materials -> ${matNameOf(mod.guid)}`,
+          );
         }
       }
     }

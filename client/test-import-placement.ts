@@ -1864,6 +1864,186 @@ Mesh:
     `${regenerated?.path} :: ${regeneratedText.slice(0, 1200)}`);
 }
 
+// ---- ADR-0055 : overrides matériau de modèle sans table fileID,
+// couleurs de sommets, logo texturé ----
+// Valeurs réelles vallée (2026-12-29) : IronMan.fbx.meta
+// internalIDToNameTable vide, 6 overrides m_Materials d'instance
+// (5× IronManVertexColor shader Nicovers06/VertexColorLit entrée
+// COLOR, 1× MarvelStudios _MainTex iron-man-0.png) tous jetés :
+// statue/socles gris #cccccc, logo sans image. Géométries FBX avec
+// LayerElementColor (granite ~0,56/0,55/0,52), diffuse gris.
+{
+  const G = {
+    model: "4319db320b25b90b4adc26984fcf0895",
+    vertexMat: "e203000de56b2ba49ac55dfc746df8d5",
+    logoMat: "ce54f95e48f3dad12a54dee9acf55599",
+    logoTex: "4f25fdd8a7b256e44b4cdb75089ad243",
+    shader: "bb29cb3842130f245af08b9d75c219ae",
+  };
+  const geo = (id: number, name: string, colors: string) => `  Geometry: ${id}, "Geometry::${name}", "Mesh" {
+    Vertices: *9 {
+      a: 0,0,0, 1,0,0, 0,1,0
+    }
+    PolygonVertexIndex: *3 {
+      a: 0,1,-3
+    }
+    LayerElementColor: 0 {
+      MappingInformationType: "ByPolygonVertex"
+      ReferenceInformationType: "Direct"
+      Colors: *12 {
+        a: ${colors}
+      }
+    }
+  }
+`;
+  const fbx = `FBXHeaderExtension:  {
+  FBXVersion: 7400
+}
+GlobalSettings:  {
+  Properties70:  {
+    P: "UnitScaleFactor", "double", "Number", "",100
+  }
+}
+Objects:  {
+${geo(1001, "Statue", "0.561,0.545,0.522,1, 0.612,0.592,0.569,1, 0.5,0.48,0.45,1")}${geo(1002, "Logo", "1,1,1,1, 1,1,1,1, 1,1,1,1")}${geo(1003, "Socle", "0.522,0.494,0.459,1, 0.549,0.522,0.486,1, 0.46,0.44,0.41,1")}  Material: 3001, "Material::Pierre · statue", "" {
+    Properties70:  {
+      P: "DiffuseColor", "Color", "", "A",0.8,0.8,0.8
+    }
+  }
+  Material: 3002, "Material::Marvel Studios · impression", "" {
+    Properties70:  {
+      P: "DiffuseColor", "Color", "", "A",0.8,0.8,0.8
+    }
+  }
+  Material: 3003, "Material::Pierre · socle", "" {
+    Properties70:  {
+      P: "DiffuseColor", "Color", "", "A",0.8,0.8,0.8
+    }
+  }
+  Model: 2001, "Model::Iron Man · statue en granit", "Mesh" {
+    Properties70:  {
+      P: "Lcl Translation", "Lcl Translation", "", "A",0,0,0
+    }
+  }
+  Model: 2002, "Model::Logo Marvel Studios", "Mesh" {
+    Properties70:  {
+      P: "Lcl Translation", "Lcl Translation", "", "A",0,-1,0
+    }
+  }
+  Model: 2003, "Model::Socle · assise 1", "Mesh" {
+    Properties70:  {
+      P: "Lcl Translation", "Lcl Translation", "", "A",0,-2,0
+    }
+  }
+}
+Connections:  {
+  C: "OO",1001,2001
+  C: "OO",3001,2001
+  C: "OO",1002,2002
+  C: "OO",3002,2002
+  C: "OO",1003,2003
+  C: "OO",3003,2003
+  C: "OO",2001,0
+  C: "OO",2002,0
+  C: "OO",2003,0
+}
+`;
+  const matMod = (fileId: number, matGuid: string) => `    - target: {fileID: ${fileId}, guid: ${G.model}, type: 3}
+      propertyPath: m_Materials.Array.data[0]
+      value: 
+      objectReference: {fileID: 2100000, guid: ${matGuid}, type: 2}
+`;
+  const scene = `%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+${instance(9001, G.model, 0,
+    rootMods(919132149155446097, 400000, G.model, "Iron Man", [20, 0, -10])
+    + matMod(-7118454092329239666, G.vertexMat)
+    + matMod(-5979441561932349678, G.logoMat)
+    + matMod(-4386388836263544877, G.vertexMat))}`;
+  const mat = (name: string, shaderGuid: string, mainTexGuid: string) => `%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!21 &2100000
+Material:
+  m_Name: ${name}
+  m_Shader: {fileID: 4800000, guid: ${shaderGuid}, type: 3}
+  m_SavedProperties:
+    m_TexEnvs:
+    - _MainTex:
+        m_Texture: {fileID: ${mainTexGuid ? 2800000 : 0}${mainTexGuid ? `, guid: ${mainTexGuid}, type: 3` : ""}}
+        m_Scale: {x: 1, y: 1}
+        m_Offset: {x: 0, y: 0}
+    m_Colors:
+    - _Color: {r: 1, g: 1, b: 1, a: 1}
+`;
+  const imported = await importProjectZip(await zipOf([
+    { path: "Assets/Scenes/Test.unity", content: scene },
+    { path: "Assets/Models/IronMan.fbx", content: fbx },
+    {
+      path: "Assets/Models/IronMan.fbx.meta",
+      content: meta(G.model, "ModelImporter:\n  internalIDToNameTable: []\n"),
+    },
+    {
+      path: "Assets/Materials/IronManVertexColor.mat",
+      content: mat("IronManVertexColor", G.shader, ""),
+    },
+    {
+      path: "Assets/Materials/IronManVertexColor.mat.meta",
+      content: meta(G.vertexMat),
+    },
+    {
+      path: "Assets/Materials/MarvelStudios.mat",
+      content: mat("MarvelStudios", "0000000000000000f000000000000000", G.logoTex),
+    },
+    {
+      path: "Assets/Materials/MarvelStudios.mat.meta",
+      content: meta(G.logoMat),
+    },
+    { path: "Assets/Textures/iron-man-0.png", content: "PNG" },
+    { path: "Assets/Textures/iron-man-0.png.meta", content: meta(G.logoTex) },
+    {
+      path: "Assets/Shaders/VertexColorLit.shader",
+      content: 'Shader "Nicovers06/VertexColorLit"\n{\n  SubShader {\n    CGPROGRAM\n    struct Input { float2 uv_MainTex; float4 color : COLOR; };\n    ENDCG\n  }\n}\n',
+    },
+    {
+      path: "Assets/Shaders/VertexColorLit.shader.meta",
+      content: meta(G.shader),
+    },
+  ]));
+  const statue = imported.scene.objects.find(
+    (o) => o.name === "Iron Man · statue en granit",
+  );
+  const logo = imported.scene.objects.find(
+    (o) => o.name === "Logo Marvel Studios",
+  );
+  const socle = imported.scene.objects.find(
+    (o) => o.name === "Socle · assise 1",
+  );
+  check("ADR-0055 logo : override MarvelStudios apparié par nom, texture iron-man-0.png",
+    logo?.material.sourceMaterialName === "MarvelStudios"
+    && logo?.material.textureName === "iron-man-0.png"
+    && logo?.material.textureId === `imported:tex:${G.logoTex}`,
+    JSON.stringify(logo?.material));
+  check("ADR-0055 statue/socle : override IronManVertexColor (reste), vertexColors actif",
+    statue?.material.sourceMaterialName === "IronManVertexColor"
+    && statue?.material.vertexColors === true
+    && socle?.material.sourceMaterialName === "IronManVertexColor"
+    && socle?.material.vertexColors === true,
+    JSON.stringify({
+      statue: statue?.material.sourceMaterialName,
+      socle: socle?.material.sourceMaterialName,
+    }));
+  const statueAsset = imported.assets.find(
+    (a) => a.kind === "mesh" && a.id === statue?.meshAsset?.assetId,
+  );
+  const statueColors = statueAsset?.colors
+    ? new Float32Array(statueAsset.colors) : null;
+  check("ADR-0055 couleurs de sommets FBX persistées (granite 0,561/0,545/0,522)",
+    Boolean(statueColors)
+    && [...(statueColors ?? [])].some((v) => near(v, 0.561, 1e-3))
+    && [...(statueColors ?? [])].some((v) => near(v, 0.612, 1e-3)),
+    JSON.stringify(statueColors && [...statueColors].slice(0, 9)));
+}
+
 if (failed) {
   console.error("test-import-placement : ÉCHECS");
   process.exit(1);

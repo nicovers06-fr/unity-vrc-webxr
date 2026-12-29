@@ -310,6 +310,14 @@ export interface MaterialSettings {
    * (ADR-0044). Absent = matériau résolu ou créé dans l'éditeur.
    */
   unresolved?: string;
+  /**
+   * Le shader source lit les couleurs de sommets (entrée COLOR du
+   * ShaderLab, ex. Nicovers06/VertexColorLit de la statue Iron Man) :
+   * l'aperçu multiplie la couleur du matériau par l'attribut couleur
+   * de la géométrie importée (ADR-0055). Absent = ignorées, comme
+   * Unity Standard.
+   */
+  vertexColors?: boolean;
   // Terrain Unity importé : couches + alphamap de mélange (aperçu).
   terrainLayers?: TerrainLayerSettings[];
   terrainAlphamapTextureId?: string;
@@ -507,6 +515,7 @@ export function normalizeMaterial(raw: unknown, kind?: string): MaterialSettings
     sourceShaderName: shortText(o.sourceShaderName),
     ...(typeof o.unresolved === "string" && o.unresolved.trim()
       ? { unresolved: o.unresolved.trim().slice(0, 240) } : {}),
+    ...(o.vertexColors === true ? { vertexColors: true } : {}),
     ...(terrainLayers.length ? { terrainLayers } : {}),
     ...(importedTexId(o.terrainAlphamapTextureId)
       ? { terrainAlphamapTextureId: importedTexId(o.terrainAlphamapTextureId) }
