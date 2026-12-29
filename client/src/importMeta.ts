@@ -25,10 +25,18 @@
 // livraisons visibles de l'éditeur.
 
 /** Version visible de l'éditeur (Help / À propos, statut, Console). */
-export const APP_VERSION = "2026.12.29.2";
+export const APP_VERSION = "2026.12.29.3";
 
 /**
- * Version de l'importeur de projet zip. 52 = ADR-0053 (échelle de
+ * Version de l'importeur de projet zip. 53 = ADR-0054 (couleurs
+ * matériau .mat relues en espace linéaire Unity -> sRGB éditeur :
+ * le vert BoutonPancarte {0.22, 0.33, 0.27} ne rend plus quasi
+ * noir, export .mat régénéré en linéaire ; meshes embarqués
+ * !u!43 dans la scène/prefab décodés — chemins/anneaux sculptés
+ * de la vallée au lieu d'un cube unité à l'origine, overrides
+ * m_Mesh d'instance vers un mesh embarqué appliqués, réémission
+ * Assets/Meshes/*.asset à l'export, mesh .asset moderne décodé) ;
+ * 52 = ADR-0053 (échelle de
  * police TextMeshPro 3D hors Canvas : m_isOrthographic relu,
  * fontSize × 0,1 comme TMP au lieu de 10× trop grand sur les
  * libellés de boutons, px/unité sans plancher sur petit rect,
@@ -67,7 +75,7 @@ export const APP_VERSION = "2026.12.29.2";
  * importés anciens via leurs meshes/matériaux importés (voir
  * sceneImportStatus).
  */
-export const IMPORTER_VERSION = 52;
+export const IMPORTER_VERSION = 53;
 
 export const APP_VERSION_LABEL = `Éditeur v${APP_VERSION} · importeur zip v${IMPORTER_VERSION}`;
 
