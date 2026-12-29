@@ -515,6 +515,18 @@ ci-dessus font foi.
     source : aspect VRChat = albédo sRGB exact + shading/
     ombres, aucune texture inventée. Couleurs de sommets
     rendues brutes comme Unity (shader `COLOR` tel quel).
+    Round-trip exact (ADR-0057) : réouvrir notre export
+    rafraîchit chaque slot matériau (scène + prefabs) depuis
+    les `.mat` du zip (GUID source, sinon GUID du `.mat`
+    régénéré = matériau édité préservé) — la scène JSON d'un
+    export ancien ne fige plus albédos délavés/blancs au
+    réimport, bandeau 1 clic compris quand le zip conservé est
+    cet export (« visuellement rien n'a changé » v55) ; slot
+    sans `.mat` dans le zip = valeurs JSON, jamais de couleur
+    inventée, slots rafraîchis dits en `[Matériaux]`. Clé de
+    reconstruction Editor3D = valeurs de slot + textures/
+    révisions (réimport même session/mêmes id sans ancien
+    matériau Three.js).
 
 ## Workflow de changement
 

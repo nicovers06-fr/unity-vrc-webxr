@@ -125,6 +125,108 @@ async function makeZip(files: { path: string; content: string | Uint8Array }[], 
   check("round-trip : script attaché compté", imported.attachedScriptCount === 1);
 }
 
+// 1b. ADR-0057 : round-trip exact d'un export ANCIEN (scène JSON aux
+// albédos figés délavés/blancs d'un importeur précédent) : les slots
+// sont rafraîchis depuis les .mat du zip — sinon réimporter notre
+// export (bandeau « 1 clic » quand le zip conservé est cet export)
+// ne changeait rien visuellement (vallée v55 : boutons rosés,
+// chemin/cercle blancs, alors que les .mat source sont corrects).
+{
+  const matText = (name: string, r: number, g: number, b: number, gloss: number) => `%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!21 &2100000
+Material:
+  serializedVersion: 8
+  m_Name: ${name}
+  m_Shader: {fileID: 46, guid: 0000000000000000f000000000000000, type: 0}
+  m_SavedProperties:
+    serializedVersion: 3
+    m_TexEnvs:
+    - _MainTex:
+        m_Texture: {fileID: 0}
+        m_Scale: {x: 1, y: 1}
+        m_Offset: {x: 0, y: 0}
+    m_Floats:
+    - _Glossiness: ${gloss}
+    - _Metallic: 0
+    m_Colors:
+    - _Color: {r: ${r}, g: ${g}, b: ${b}, a: 1}
+    - _EmissionColor: {r: 0, g: 0, b: 0, a: 1}
+`;
+  const metaText = (guid: string) =>
+    `fileFormatVersion: 2\nguid: ${guid}\nNativeFormatImporter:\n  externalObjects: {}\n`;
+  const boutonGuid = "a28ad8fa0eddfab22ab2185b478c35fb";
+  const cheminGuid = "fa5fe4a8108f9a20a90093ce3d051d3b";
+  const boisGuid = "a58a342f72b38a630ae0ff6b548bf306";
+  const scene = defaultScene("ValleeFigee");
+  const bouton = makeObject("cube", scene);
+  bouton.name = "Bouton GitHub";
+  bouton.color = "#819b8e"; // albédo délavé figé (ADR-0054)
+  bouton.material = {
+    ...bouton.material,
+    sourceMaterialGuid: boutonGuid, sourceMaterialName: "BoutonPancarte",
+  };
+  const chemin = makeObject("cylinder", scene);
+  chemin.name = "Zone Marvel · chemin d'approche";
+  chemin.color = "#ffffff"; // blanc figé (avant ADR-0051)
+  chemin.material = {
+    ...chemin.material,
+    sourceMaterialGuid: cheminGuid, sourceMaterialName: "CheminApproche",
+  };
+  // Matériau édité ici (provenance détachée) : sa couleur doit survivre.
+  const edite = makeObject("cube", scene);
+  edite.name = "Cube édité";
+  edite.color = "#123456";
+  scene.objects.push(bouton, chemin, edite);
+  const poteau = makeObject("cube", scene);
+  poteau.name = "Poteau pancarte";
+  poteau.color = "#aa8b76";
+  poteau.material = {
+    ...poteau.material,
+    sourceMaterialGuid: boisGuid, sourceMaterialName: "BoisPancarte",
+  };
+  const prefabs: ProjectPrefab[] = [{ name: "PoteauPref", data: poteau }];
+  const encoder = new TextEncoder();
+  const files = buildUnityExport(scene, {
+    prefabs,
+    importedSourceFiles: [
+      {
+        path: "Assets/Materials/BoutonPancarte.mat", guid: boutonGuid,
+        bytes: encoder.encode(matText("BoutonPancarte", 0.22, 0.33, 0.27, 0.5)),
+        metaText: metaText(boutonGuid),
+      },
+      {
+        path: "Assets/Materials/CheminApproche.mat", guid: cheminGuid,
+        bytes: encoder.encode(matText("CheminApproche", 0.55, 0.4, 0.26, 0.15)),
+        metaText: metaText(cheminGuid),
+      },
+      {
+        path: "Assets/Materials/BoisPancarte.mat", guid: boisGuid,
+        bytes: encoder.encode(matText("BoisPancarte", 0.4, 0.26, 0.18, 0.15)),
+        metaText: metaText(boisGuid),
+      },
+    ],
+  });
+  const bytes = new Uint8Array(await zipFiles(files).arrayBuffer());
+  const imported = await importProjectZip(bytes, { fileName: "ValleeFigee-VRChat.zip" });
+  const byName = (name: string) =>
+    imported.scene.objects.find((o) => o.name === name);
+  check("ADR-0057 round-trip ancien : exact + bouton rafraîchi #819b8e -> #385445 depuis BoutonPancarte.mat",
+    imported.exactRoundTrip && byName("Bouton GitHub")?.color === "#385445",
+    byName("Bouton GitHub")?.color);
+  check("ADR-0057 round-trip ancien : chemin blanc figé -> sable/brun #8c6642 depuis CheminApproche.mat",
+    byName("Zone Marvel · chemin d'approche")?.color === "#8c6642",
+    byName("Zone Marvel · chemin d'approche")?.color);
+  check("ADR-0057 round-trip ancien : prefab rafraîchi #aa8b76 -> brun bois #66422e",
+    imported.prefabs[0]?.data.color === "#66422e",
+    imported.prefabs[0]?.data.color);
+  check("ADR-0057 round-trip ancien : matériau édité ici préservé (#123456)",
+    byName("Cube édité")?.color === "#123456", byName("Cube édité")?.color);
+  check("ADR-0057 round-trip ancien : rafraîchissement dit dans les avertissements",
+    imported.warnings.some((w) => w.includes("[Matériaux]") && w.includes("rafraîchi")),
+    imported.warnings.filter((w) => w.includes("[Matériaux]")).join(" | "));
+}
+
 // 2. Import générique Unity (zip déflaté, dossier parent, multi-scènes).
 {
   const scriptGuid = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";

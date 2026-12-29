@@ -42,7 +42,7 @@
 import {
   UNITY_CLASS_TO_COMPONENT, UNITY_FIELD_ALIASES, VRC_COMPONENT_CATALOG,
   applyFloorSkinIfLegacyDefault, cleanProjectName, guidFrom, makeObject,
-  newId, normalizeVrc,
+  materialNameForSlot, newId, normalizeVrc, objectMaterialSlots,
   collectImportedSourceGuids, layoutRectTransforms, normalizeVrcWorldObjects,
   parseSceneJson, parseUnityYaml, parseUnityYamlDetailed,
   prefabRootModificationTargets, setVrcComponentEnabled,
@@ -1937,6 +1937,83 @@ async function importProjectZipInner(
   };
 
   /**
+   * Round-trip exact (notre export réouvert) : la scène JSON fige les
+   * couleurs/réglages au moment de l'export. Si cet export venait d'un
+   * importeur plus ancien (albédos délavés ADR-0054, voire blancs
+   * d'avant ADR-0051), réimporter le zip — y compris via le bandeau
+   * « réimport en un clic » quand le zip conservé est notre export —
+   * rendait ces anciennes valeurs pour toujours : « visuellement rien
+   * n'a changé » (retour Nicolas v55, chemin/cercle blancs à grille,
+   * boutons rosés, alors que l'import générique du zip Unity donne
+   * les bons albédos). Les .mat du zip, eux, portent la vérité Unity
+   * (source réincluse telle quelle si non éditée, régénérée depuis
+   * les réglages sinon) : chaque slot est donc rafraîchi depuis le
+   * .mat correspondant — par GUID source, sinon par le GUID
+   * déterministe du .mat régénéré (nom encodant couleur/réglages,
+   * donc même valeur pour un matériau édité ici). Un slot sans .mat
+   * dans le zip (matériau embarqué de modèle, source absente) garde
+   * ses valeurs JSON. Renvoie le nombre de slots réellement changés.
+   */
+  const refreshExactSceneMaterials = (objects: GameObjectData[]): number => {
+    let changed = 0;
+    for (const o of objects) {
+      const slots = objectMaterialSlots(o);
+      let objectChanged = false;
+      const nextSlots = slots.map((slot) => {
+        const settings = normalizeMaterial(slot.settings, o.kind);
+        const parsed = (settings.sourceMaterialGuid
+          ? materialsByGuid.get(settings.sourceMaterialGuid)
+          : undefined)
+          ?? materialsByGuid.get(guidFrom(materialNameForSlot(slot, o.kind)));
+        if (!parsed) return slot;
+        const next: MaterialSlotSettings = {
+          color: parsed.color,
+          roughness: parsed.roughness,
+          metalness: parsed.metalness,
+          settings: normalizeMaterial({
+            ...slot.settings,
+            ...parsed.material,
+            // Champs texture/provenance : le .mat fait foi, y compris
+            // quand il n'a plus d'albédo/normal/émission (un ancien
+            // textureId figé dans le JSON ne doit pas survivre).
+            textureId: parsed.material.textureId ?? "",
+            textureName: parsed.material.textureName ?? "",
+            normalTextureId: parsed.material.normalTextureId ?? "",
+            normalTextureName: parsed.material.normalTextureName ?? "",
+            emissionTextureId: parsed.material.emissionTextureId ?? "",
+            emissionTextureName: parsed.material.emissionTextureName ?? "",
+            extraTextureSlots: parsed.material.extraTextureSlots ?? [],
+            unresolved: parsed.material.unresolved,
+            vertexColors: parsed.material.vertexColors,
+            sourceMaterialGuid: parsed.guid ?? settings.sourceMaterialGuid,
+            sourceMaterialName: parsed.name,
+          }, o.kind),
+        };
+        if (next.color !== slot.color
+          || Math.abs(next.roughness - slot.roughness) > 1e-6
+          || Math.abs(next.metalness - slot.metalness) > 1e-6
+          || next.settings.textureId !== settings.textureId
+          || next.settings.unresolved !== settings.unresolved) {
+          changed++;
+          objectChanged = true;
+          return next;
+        }
+        return slot;
+      });
+      if (!objectChanged) continue;
+      const first = nextSlots[0];
+      if (first) {
+        o.color = first.color;
+        o.roughness = first.roughness;
+        o.metalness = first.metalness;
+        o.material = first.settings;
+      }
+      if (o.materials?.length || nextSlots.length > 1) o.materials = nextSlots;
+    }
+    return changed;
+  };
+
+  /**
    * Id IndexedDB d'une géométrie de modèle : nom seul quand il est
    * unique dans le modèle, suffixé par l'index sinon — les pièces
    * homonymes d'un banc FBX (« Cube », « Cube »…) partageaient la
@@ -3655,6 +3732,17 @@ async function importProjectZipInner(
     ];
     if (mergedShaders.length) scene.customShaders = mergedShaders;
     else delete scene.customShaders;
+    // Matériaux rafraîchis depuis les .mat du zip (ADR-0057) : la
+    // scène JSON d'un export ancien figeait albédos délavés/blancs,
+    // le réimport (bandeau compris, zip conservé = notre export) ne
+    // changeait rien visuellement. Scène + prefabs du projet.
+    const refreshedMaterials = refreshExactSceneMaterials(scene.objects)
+      + refreshExactSceneMaterials((metaPrefabs ?? []).map((pf) => pf.data));
+    if (refreshedMaterials > 0) {
+      warnings.push(
+        `[Matériaux] ${refreshedMaterials} slot(s) matériau rafraîchi(s) depuis les .mat du zip : les couleurs/réglages figés dans la scène JSON de l'export (ancien importeur) ne masquent plus les .mat source.`,
+      );
+    }
     // Meshes/textures importés : géométries relues depuis les fichiers
     // source réinclus dans le zip (autre navigateur, IndexedDB vide).
     for (const o of scene.objects) {

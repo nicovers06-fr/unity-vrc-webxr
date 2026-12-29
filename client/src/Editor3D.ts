@@ -1470,7 +1470,7 @@ export class Editor3D {
       const panelText = JSON.stringify(panelTextSpecOf(o));
       const previewFamily = shaderSpec(normalizeMaterial(o.material, o.kind).shaderId).preview;
       const meshAssetKey = this.meshAssetKeyOf(o);
-      const textureKey = this.textureKeyOf(o);
+      const textureKey = this.materialKeyOf(o);
       const rectSize = o.rect ? rectSizes.get(o.id) : undefined;
       const rectKey = rectSize ? `${rectSize[0]}x${rectSize[1]}` : "";
       if (!group || group.userData.kind !== o.kind || group.userData.panelText !== panelText
@@ -1607,10 +1607,28 @@ export class Editor3D {
   }
 
   /** Clé de reconstruction : toutes les textures de tous les slots. */
-  private textureKeyOf(o: GameObjectData): string {
+  /**
+   * Clé de reconstruction matériau : textures (révision d'asset,
+   * ADR-0048) ET valeurs de slot (couleur, roughness, shader,
+   * vertexColors, double face…). Un réimport dans la même session
+   * réutilise les mêmes id d'objets (round-trip exact) : sans les
+   * valeurs de slot dans la clé, l'ancien matériau Three.js survivait
+   * au nouvel import et l'aperçu gardait les anciennes couleurs
+   * (« visuellement rien n'a changé », ADR-0057). La couleur seule
+   * était déjà réappliquée par updateObjectVisual, mais pas les
+   * champs cuits à la création du matériau (vertexColors, side,
+   * famille, map) : la clé complète rend le rebuild systématique.
+   */
+  private materialKeyOf(o: GameObjectData): string {
     const parts: string[] = [];
     for (const slot of objectMaterialSlots(o)) {
       const m = slot.settings;
+      parts.push([
+        slot.color, slot.roughness, slot.metalness, m.shaderId,
+        m.opacity, m.renderMode, m.doubleSided ? "ds" : "",
+        m.vertexColors ? "vc" : "", m.emissionColor, m.emissionIntensity,
+        m.tilingX, m.tilingY, m.offsetX, m.offsetY,
+      ].join(":"));
       if (m.unresolved) parts.push(`unresolved:${m.unresolved}`);
       const ids = [
         m.textureId, m.normalTextureId, m.emissionTextureId,
@@ -1868,7 +1886,7 @@ export class Editor3D {
     group.userData.kind = o.kind;
     group.userData.panelText = JSON.stringify(panelTextSpecOf(o));
     group.userData.previewFamily = shaderSpec(normalizeMaterial(o.material, o.kind).shaderId).preview;
-    group.userData.textureId = this.textureKeyOf(o);
+    group.userData.textureId = this.materialKeyOf(o);
     group.userData.meshAssetKey = this.meshAssetKeyOf(o);
     // Mesh importé d'un projet Unity (ADR-0038) : vraie géométrie quand
     // elle est en cache/IndexedDB, sinon placeholder filaire aux bounds
