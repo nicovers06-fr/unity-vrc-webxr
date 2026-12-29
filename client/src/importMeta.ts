@@ -25,10 +25,17 @@
 // livraisons visibles de l'éditeur.
 
 /** Version visible de l'éditeur (Help / À propos, statut, Console). */
-export const APP_VERSION = "2026.12.29.5";
+export const APP_VERSION = "2026.12.29.6";
 
 /**
- * Version de l'importeur de projet zip. 55 = ADR-0056 (couleurs
+ * Version de l'importeur de projet zip. 56 = ADR-0057 (round-trip
+ * exact : les slots matériau sont rafraîchis depuis les .mat du zip
+ * au lieu des couleurs figées dans la scène JSON d'un export ancien
+ * — réimporter notre export, bandeau compris quand le zip conservé
+ * est cet export, rendait albédos délavés/blancs pour toujours,
+ * « visuellement rien n'a changé » v55 ; clé de reconstruction
+ * matériau Editor3D incluant les valeurs de slot, réimport même
+ * session/mêmes id sans ancien matériau Three.js) ; 55 = ADR-0056 (couleurs
  * matériau .mat relues en sRGB tel que Unity les fournit —
  * l'ADR-0054 les convertissait linéaire -> sRGB et délavait
  * boutons #819b8e/supports #aa8b76/chemin #c4aa8b/cercles
@@ -82,7 +89,7 @@ export const APP_VERSION = "2026.12.29.5";
  * importés anciens via leurs meshes/matériaux importés (voir
  * sceneImportStatus).
  */
-export const IMPORTER_VERSION = 55;
+export const IMPORTER_VERSION = 56;
 
 export const APP_VERSION_LABEL = `Éditeur v${APP_VERSION} · importeur zip v${IMPORTER_VERSION}`;
 

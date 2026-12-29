@@ -195,3 +195,22 @@ Doc utilisateur : `docs/utilisateur/shaders.md` (`/docs/shaders`).
   (quatre objets vallée aux valeurs/GUID réels, export
   aller-retour), `bun client/test-project-zip.ts`
   (`_BaseColor` sRGB).
+
+## Round-trip exact : matériaux relus depuis les .mat (ADR-0057)
+
+- Réouvrir notre export ne fige plus les albédos de l'importeur
+  qui l'a produit : chaque slot matériau (scène + prefabs du
+  projet) est rafraîchi depuis le `.mat` du zip (GUID source,
+  sinon GUID déterministe du `.mat` régénéré — matériau édité
+  ici préservé), relu par le parseur courant. Sans cela,
+  réimporter l'export (bandeau 1 clic quand le zip conservé est
+  cet export) rendait délavés/blancs pour toujours (« visuellement
+  rien n'a changé » v55, chemin/cercle blancs à grille, boutons
+  rosés). Slot sans `.mat` dans le zip = valeurs JSON conservées,
+  aucune couleur inventée ; nombre de slots rafraîchis dit dans
+  les avertissements `[Matériaux]`.
+- Clé de reconstruction Editor3D (`materialKeyOf`) : valeurs de
+  slot + textures/révisions — un réimport même session/mêmes id
+  ne garde aucun matériau Three.js ancien.
+- Test : `bun client/test-project-zip.ts` §1b (export ancien
+  figé délavé/blanc réimporté, albédos restaurés, édité préservé).

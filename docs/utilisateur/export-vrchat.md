@@ -45,7 +45,7 @@ Clique sur **Builder pour VRChat** (barre d'outils, menu File, ou boutons de l'o
 - `ProjectSettings/ProjectVersion.txt` : `m_EditorVersion: 2022.3.22f1`, et `ProjectSettings/ProjectSettings.asset` avec le nom du projet.
 - `README-VRChat.md` : les étapes d'import ci-dessous, personnalisées avec le nom de ta scène et de ton spawn.
 - `<NomDuProjet>.scene.json` : la scène complète réimportable dans cet éditeur.
-- `VRChatEditorProject.json` : métadonnées de l'éditeur (Blueprint ID, prefabs) pour **rouvrir ce zip ici même** via **File > Open Project…** en round-trip exact — même scène, scripts attachés, Blueprint ID et prefabs. Unity ignore ce fichier.
+- `VRChatEditorProject.json` : métadonnées de l'éditeur (Blueprint ID, prefabs) pour **rouvrir ce zip ici même** via **File > Open Project…** en round-trip exact — même scène, scripts attachés, Blueprint ID et prefabs, matériaux relus depuis les `.mat` du zip (un export ancien profite des corrections de couleurs récentes à la réouverture). Unity ignore ce fichier.
 
 ### Les placeholders VRChat, en toute honnêteté
 

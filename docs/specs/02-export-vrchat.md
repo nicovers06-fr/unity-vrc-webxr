@@ -69,7 +69,7 @@ Estimation locale, rang réel calculé par le SDK au build. Triangles par type a
 - **ProjectSettings** : `ProjectVersion.txt` (référence Unity) + `ProjectSettings.asset` (`productName` = nom du projet, relu à l'ouverture zip).
 - **Blueprint ID** : reporté dans le placeholder Scene Descriptor (`blueprintId:`) et les métadonnées ci-dessous.
 - **`README-VRChat.md`** : étapes d'import personnalisées (nom de scène, VRCWorld à glisser depuis le package SDK à la place du placeholder — aucun descriptor à ajouter à la main —, scripts, prefabs SDK et du projet, réouverture dans l'éditeur), limites honnêtes.
-- **`<nom>.scene.json` + `VRChatEditorProject.json`** : round-trip éditeur exact via File > Open Project… (scène complète + Blueprint ID + prefabs du projet ; métadonnées ignorées par Unity). Test : `client/test-project-zip.ts` §1 (export → import = même projet).
+- **`<nom>.scene.json` + `VRChatEditorProject.json`** : round-trip éditeur exact via File > Open Project… (scène complète + Blueprint ID + prefabs du projet ; métadonnées ignorées par Unity), **matériaux rafraîchis depuis les `.mat` du zip** (ADR-0057 : un export d'importeur ancien ne fige plus ses albédos délavés/blancs au réimport, bandeau 1 clic compris ; matériau édité ici préservé via le `.mat` régénéré). Test : `client/test-project-zip.ts` §1 (export → import = même projet) + §1b (export ancien figé réimporté, albédos restaurés).
 - **Zip** : format stored (sans compression), CRC32 implémenté localement, noms UTF-8 ; aucune dépendance.
 
 ## 5. Parcours Unity attendu
