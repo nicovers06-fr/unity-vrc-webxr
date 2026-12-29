@@ -34,6 +34,8 @@ export interface UnityMeshGeometry {
   positions: Float32Array;
   normals: Float32Array | null;
   uvs: Float32Array | null;
+  /** Couleurs de sommets RGB (canal 3), valeurs brutes du canal. */
+  colors?: Float32Array | null;
   index: Uint32Array;
   boundsMin: [number, number, number];
   boundsMax: [number, number, number];
@@ -184,6 +186,9 @@ export function decodeUnityMeshYaml(
   if (!positions) return null;
   const normals = readChannel(channels[1], 3);
   const uvs = readChannel(channels[4], 2);
+  // Canal 3 = couleurs de sommets (souvent UNorm8 RGBA) : relues
+  // telles quelles, comme l'entrée COLOR du shader Unity (ADR-0055).
+  const colors = readChannel(channels[3], 3);
 
   // Index : m_IndexBuffer hexadécimal, uint16 (format 0) ou
   // uint32 (format 1) ; sous-meshes triangles (topology 0)
@@ -250,6 +255,7 @@ export function decodeUnityMeshYaml(
     name,
     geometry: {
       positions, normals, uvs,
+      ...(colors ? { colors } : {}),
       index: new Uint32Array(index),
       boundsMin, boundsMax,
       triangleCount: Math.floor(index.length / 3),

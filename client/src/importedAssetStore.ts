@@ -25,6 +25,8 @@ export interface StoredImportedAsset {
   positions?: ArrayBuffer;
   normals?: ArrayBuffer | null;
   uvs?: ArrayBuffer | null;
+  /** Couleurs de sommets RGB (ADR-0055), absentes des anciens records. */
+  colors?: ArrayBuffer | null;
   index?: ArrayBuffer;
   boundsMin?: Vec3Tuple;
   boundsMax?: Vec3Tuple;
@@ -158,6 +160,7 @@ function recordToGeometry(record: StoredImportedAsset): ImportedGeometry | null 
     positions: new Float32Array(record.positions),
     normals: record.normals ? new Float32Array(record.normals) : null,
     uvs: record.uvs ? new Float32Array(record.uvs) : null,
+    ...(record.colors ? { colors: new Float32Array(record.colors) } : {}),
     index: new Uint32Array(record.index),
     boundsMin: record.boundsMin ?? [0, 0, 0],
     boundsMax: record.boundsMax ?? [0, 0, 0],
@@ -273,6 +276,7 @@ export function meshRecord(
     positions: copy(geometry.positions) ?? undefined,
     normals: copy(geometry.normals),
     uvs: copy(geometry.uvs),
+    colors: copy(geometry.colors ?? null),
     index: copy(geometry.index) ?? undefined,
     boundsMin: geometry.boundsMin, boundsMax: geometry.boundsMax,
     triangleCount: geometry.triangleCount,

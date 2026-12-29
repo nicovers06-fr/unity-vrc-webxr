@@ -143,3 +143,31 @@ Doc utilisateur : `docs/utilisateur/shaders.md` (`/docs/shaders`).
 - Tests : `bun client/test-unity-transform.ts`,
   `bun client/test-unity-to-three.ts`, `bun client/test-scene-compass.ts`,
   `bun client/test-preview-scale.ts`.
+
+## Images importées, overrides de modèle, couleurs de sommets (ADR-0055)
+
+- Texture importée : la base se décode en asynchrone, les clones
+  par slot (tiling/offset/wrap/sRGB) sont créés tout de suite ;
+  à la fin du décodage l'image est posée sur chaque clone créé
+  entre-temps (`importedTextureClones`, clé `assetId#révision`),
+  sinon ils échantillonnent une texture vide pour toujours
+  (« images non chargées », écran ProTV noir). URL blob révoquée
+  succès/erreur, registre purgé au dispose de l'ancienne révision.
+- Overrides `m_Materials.Array.data[n]` d'enfants de modèle
+  (FBX/OBJ/glTF) sans cible fileID (`.meta`
+  `internalIDToNameTable: []`) : appariement sémantique prudent
+  par jetons normalisés (nom du nœud poids 2, matériaux
+  embarqués poids 1, contre le nom du `.mat`), glouton sans
+  doublon, slot au meilleur recouvrement, règle de reste
+  (un seul GUID = tous les nœuds mesh restants), sinon signalé
+  non appliqué — jamais deviné. Le chemin fileID exact
+  (ADR-0043) reste prioritaire quand la table existe.
+- Couleurs de sommets : FBX `LayerElementColor`, glTF
+  `COLOR_0`, mesh Unity canal 3 ; persistées IndexedDB ;
+  `material.vertexColors` seulement si le shader source lit
+  `COLOR`, rendu seulement si la géométrie porte l'attribut
+  `color` (jamais d'attribut absent noir).
+- Chemins/anneaux sculptés sans texture ni UV dans le projet
+  source : couleur unie fidèle, aucune texture inventée.
+- Tests : `bun client/test-import-placement.ts` (fixture
+  IronMan/logo/socles, valeurs vallée).

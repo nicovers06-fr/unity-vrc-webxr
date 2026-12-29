@@ -25,7 +25,7 @@
 // livraisons visibles de l'éditeur.
 
 /** Version visible de l'éditeur (Help / À propos, statut, Console). */
-export const APP_VERSION = "2026.12.29.3";
+export const APP_VERSION = "2026.12.29.4";
 
 /**
  * Version de l'importeur de projet zip. 53 = ADR-0054 (couleurs
@@ -75,7 +75,7 @@ export const APP_VERSION = "2026.12.29.3";
  * importés anciens via leurs meshes/matériaux importés (voir
  * sceneImportStatus).
  */
-export const IMPORTER_VERSION = 53;
+export const IMPORTER_VERSION = 54;
 
 export const APP_VERSION_LABEL = `Éditeur v${APP_VERSION} · importeur zip v${IMPORTER_VERSION}`;
 
