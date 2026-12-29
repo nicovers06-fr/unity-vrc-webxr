@@ -25,10 +25,14 @@
 // livraisons visibles de l'éditeur.
 
 /** Version visible de l'éditeur (Help / À propos, statut, Console). */
-export const APP_VERSION = "2026.12.29.1";
+export const APP_VERSION = "2026.12.29.2";
 
 /**
- * Version de l'importeur de projet zip. 51 = ADR-0052 (supports
+ * Version de l'importeur de projet zip. 52 = ADR-0053 (échelle de
+ * police TextMeshPro 3D hors Canvas : m_isOrthographic relu,
+ * fontSize × 0,1 comme TMP au lieu de 10× trop grand sur les
+ * libellés de boutons, px/unité sans plancher sur petit rect,
+ * matériau de police TMP jamais unresolved) ; 51 = ADR-0052 (supports
  * FBX sans matériau connecté invisibles — collision pont/escalier
  * de la vallée rendues blanches opaques en v50 —, blend
  * _SrcBlend/_DstBlend et Tags/Blend du shader custom relus,
@@ -63,7 +67,7 @@ export const APP_VERSION = "2026.12.29.1";
  * importés anciens via leurs meshes/matériaux importés (voir
  * sceneImportStatus).
  */
-export const IMPORTER_VERSION = 51;
+export const IMPORTER_VERSION = 52;
 
 export const APP_VERSION_LABEL = `Éditeur v${APP_VERSION} · importeur zip v${IMPORTER_VERSION}`;
 

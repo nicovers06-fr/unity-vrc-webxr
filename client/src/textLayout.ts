@@ -42,6 +42,39 @@ export interface LaidOutText {
 /** Mesure la largeur d'une ligne à une taille de police donnée. */
 export type MeasureText = (line: string, fontSize: number) => number;
 
+/**
+ * Taille de police TMP en unités du rect (ADR-0053). TMP échelonne
+ * son maillage de texte par
+ * `fontSize / pointSize × (isOrthographic ? 1 : 0,1)` : en Canvas
+ * (TextMeshProUGUI, orthographique) l'em vaut fontSize unités du
+ * rect (44 dans un Canvas 900×260) ; hors Canvas (TextMeshPro 3D,
+ * libellés de boutons/pancartes) l'em vaut fontSize × 0,1 unité
+ * monde (0,32 → em de 0,032 m sur un bouton de 0,52×0,20 m).
+ * Rendre fontSize tel quel en unités du rect donnait un texte
+ * 10× trop grand, débordant de son bouton (capture vallée v51).
+ * Vaut aussi pour fontSizeMin/fontSizeMax (auto-size).
+ */
+export function tmpFontSizeInRectUnits(
+  fontSize: number,
+  orthographic: boolean,
+): number {
+  return orthographic ? fontSize : fontSize * 0.1;
+}
+
+/**
+ * Pixels du canvas de texte par unité du rect. Aucun plancher à 1
+ * sur la largeur du rect : un libellé de 0,13 m de large dessiné
+ * sur 1024 px vaut ~7877 px/unité — plafonner à 1024 px/unité
+ * rendait sa police ~8× trop petite une fois le facteur TMP 3D
+ * appliqué (ADR-0053).
+ */
+export function panelTextPxPerUnit(
+  canvasWidth: number,
+  rectWidth: number,
+): number {
+  return canvasWidth / Math.max(0.01, Math.abs(rectWidth));
+}
+
 const ELLIPSIS = "…";
 
 /** Découpe un paragraphe en lignes tenant dans maxWidth (mots entiers). */
