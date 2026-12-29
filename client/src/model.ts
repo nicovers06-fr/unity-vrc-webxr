@@ -114,6 +114,14 @@ export interface VrcComponents {
   canvas: boolean;
   textMeshPro: {
     enabled: boolean; text: string; fontSize: number;
+    // m_isOrthographic TMP (ADR-0053) : vrai = TextMeshProUGUI en
+    // Canvas (fontSize en unités du rect, ex. 44 dans un Canvas
+    // 900×260), faux = TextMeshPro 3D hors Canvas, dont le maillage
+    // de texte est échelonné par fontSize × 0,1 (facteur TMP
+    // « non orthographique ») : un libellé de bouton fontSize 0,32
+    // vaut un em de 0,032 m, pas 0,32 m — sans ce champ l'aperçu
+    // rendait le texte 10× trop grand sur son bouton.
+    orthographic: boolean;
     // Alignement/auto-size/débordement TMP (ADR-0044) : sans eux la
     // pancarte d'arche sortait décalée/tronquée dans l'aperçu.
     alignment: TextHorizontalAlignment;
@@ -185,7 +193,10 @@ export const defaultVrc = (): VrcComponents => ({
   constraint: { enabled: false, type: "Position", weight: 1 },
   canvas: false,
   textMeshPro: {
-    enabled: false, text: "Texte", fontSize: 1, alignment: "Center",
+    // Défaut orthographique : les panneaux créés dans l'éditeur sont
+    // des Canvas World Space ; l'import pose la vraie valeur Unity.
+    enabled: false, text: "Texte", fontSize: 1, orthographic: true,
+    alignment: "Center",
     verticalAlignment: "Middle", autoSizing: false, fontSizeMin: 0,
     fontSizeMax: 0, overflowMode: "Overflow", color: "#ffffff",
   },
@@ -427,10 +438,11 @@ export const VRC_COMPONENT_CATALOG: VrcComponentSpec[] = [
   { key: "textMeshPro", label: "TextMesh Pro", group: "UI (Unity + VRChat)",
     description: "Texte haute qualité (TextMeshPro, allowlisté en world) : panneaux, enseignes, compteurs.",
     exportName: "TextMeshPro (Unity)",
-    exportNote: "Texte, taille, alignement, auto-size et débordement reportés ; police à régler dans Unity.",
+    exportNote: "Texte, taille, orthographic (Canvas UI) ou 3D, alignement, auto-size et débordement reportés ; police à régler dans Unity. Hors Canvas (orthographic décoché), TMP échelonne le texte par fontSize × 0,1.",
     fields: [
       { key: "text", label: "Text", type: "text" },
       { key: "fontSize", label: "Font Size", type: "number", step: 0.1, min: 0 },
+      { key: "orthographic", label: "Orthographic (Canvas UI)", type: "boolean" },
       { key: "alignment", label: "Alignment", type: "select", options: ["Left", "Center", "Right", "Justified"] },
       { key: "verticalAlignment", label: "Vertical Alignment", type: "select", options: ["Top", "Middle", "Bottom"] },
       { key: "autoSizing", label: "Auto Size", type: "boolean" },
@@ -2716,6 +2728,7 @@ export const UNITY_CLASS_TO_COMPONENT: Record<string, VrcComponentKey> = {
 export const UNITY_FIELD_ALIASES: Record<string, string[]> = {
   text: ["m_text", "m_Text"],
   fontSize: ["m_fontSize", "m_FontSize"],
+  orthographic: ["m_isOrthographic"],
   autoSizing: ["m_enableAutoSizing"],
   fontSizeMin: ["m_fontSizeMin"],
   fontSizeMax: ["m_fontSizeMax"],
@@ -2877,7 +2890,13 @@ export function parseUnityYamlDetailed(
     if (has("m_MinValue") && has("m_MaxValue")) return "Slider";
     if (has("m_Options") && has("m_Template")) return "TMP_Dropdown";
     if (has("m_Placeholder") && has("m_TextComponent")) return "TMP_InputField";
-    if (has("m_text") || has("m_fontAsset")) return "TextMeshProUGUI";
+    // TMP : m_isOrthographic distingue TextMeshProUGUI (Canvas, 1)
+    // de TextMeshPro 3D hors Canvas (0, texte échelonné × 0,1 par
+    // TMP, ADR-0053) — les deux partagent la même signature.
+    if (has("m_text") || has("m_fontAsset")) {
+      return /^\s*m_isOrthographic:\s*1\s*$/m.test(body)
+        ? "TextMeshProUGUI" : "TextMeshPro";
+    }
     if (has("m_Sprite") || has("m_PreserveAspect")) return "Image";
     if (has("m_Texture") && has("m_UVRect")) return "RawImage";
     if (has("m_ScrollSensitivity") || has("m_Content")) return "ScrollRect";
@@ -3253,6 +3272,12 @@ export function parseUnityYamlDetailed(
     // MonoBehaviours : placeholders documentés de notre export, vraies
     // classes SDK/UI (m_EditorClassIdentifier ou signature des champs),
     // scripts du projet (GUID). Nom toujours lisible (monoClassName).
+    // GUID de l'asset de police TMP (m_fontAsset/m_sharedMaterial) :
+    // le MeshRenderer d'un TextMeshPro 3D porte ce matériau de
+    // police (sous-asset .asset, pas un .mat) — le traiter en
+    // « .mat absent du zip » peignait une étiquette placeholder
+    // « Libellé » sur chaque bouton (ADR-0053).
+    let tmpFontGuid = "";
     for (const mono of monoByGo.get(fileId) ?? []) {
       const scriptGuid = /m_Script: \{fileID: \d+, guid: ([0-9a-fA-F]{32})/.exec(mono.body)?.[1]?.toLowerCase();
       const placeholder = /# PLACEHOLDER VRChat : (.+?) —/.exec(mono.body)?.[1]?.trim();
@@ -3383,6 +3408,8 @@ export function parseUnityYamlDetailed(
               : overflow === 2 ? "Masking" : overflow === 3 ? "Truncate"
               : "Overflow";
           }
+          tmpFontGuid = (/m_(?:sharedMaterial|fontAsset): \{fileID: -?\d+, guid: ([0-9a-fA-F]{32})/
+            .exec(mono.body)?.[1] ?? "").toLowerCase();
           const fontColor = rgbToHex(mono.body, "m_fontColor");
           if (fontColor) target.color = fontColor;
           const fontAlpha = colorAlpha(mono.body, "m_fontColor");
@@ -3423,6 +3450,24 @@ export function parseUnityYamlDetailed(
       }
     }
     o.vrc = vrc;
+    // Matériau de police TMP : pas un .mat absent (voir tmpFontGuid)
+    // — unresolved effacé sur les slots qui le référencent, la
+    // provenance GUID reste pour l'export.
+    if (tmpFontGuid && vrc.textMeshPro.enabled) {
+      const clearFontSlot = (settings: MaterialSettings): MaterialSettings => {
+        if (settings.sourceMaterialGuid !== tmpFontGuid || !settings.unresolved) {
+          return settings;
+        }
+        const { unresolved: _cleared, ...rest } = settings;
+        return rest as MaterialSettings;
+      };
+      o.material = clearFontSlot(o.material);
+      if (o.materials) {
+        o.materials = o.materials.map((slot) => ({
+          ...slot, settings: clearFontSlot(slot.settings),
+        }));
+      }
+    }
     // Kind déduit prudemment des composants (import générique seulement :
     // le round-trip exact de notre export passe par le JSON de scène).
     if (!o.sdkPrefabId) {

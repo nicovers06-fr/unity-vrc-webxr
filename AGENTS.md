@@ -451,6 +451,18 @@ ci-dessus font foi.
     Blend, Cull Off), `_Surface` URP (1 = transparent) distingué
     de `_Mode` Built-in (1 = cutout), seuls `m_ValidKeywords`
     comptent (jamais `m_InvalidKeywords`).
+35. **Échelle de police TMP** (ADR-0053) : `m_isOrthographic`
+    relu et conservé (`textMeshPro.orthographic`, défaut vrai =
+    Canvas de l'éditeur) ; rendu en unités du rect via
+    `tmpFontSizeInRectUnits` (`textLayout.ts`) : TextMeshProUGUI
+    Canvas = fontSize tel quel, TextMeshPro 3D hors Canvas =
+    fontSize × 0,1 (facteur TMP non orthographique ; libellé de
+    bouton vallée 0,32 = em de 0,032 m, rendu 10× trop grand en
+    v51), min/max auto-size idem ; px/unité du canvas de texte
+    sans plancher sur petit rect. Matériau de police TMP
+    (sous-asset `.asset`, `m_sharedMaterial`/`m_fontAsset`) jamais
+    unresolved — pas d'étiquette placeholder « Libellé » sur les
+    boutons, provenance GUID conservée.
 
 ## Workflow de changement
 

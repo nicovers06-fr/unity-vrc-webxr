@@ -29,7 +29,10 @@ import { decodeZipEntryName, importProjectZip } from "./src/projectZip";
 import {
   decodeUnityYamlScalar, encodeUnityYamlScalar,
 } from "./src/unityYaml";
-import { alignedLineX, layoutPanelText } from "./src/textLayout";
+import {
+  alignedLineX, layoutPanelText, panelTextPxPerUnit,
+  tmpFontSizeInRectUnits,
+} from "./src/textLayout";
 import {
   eulerDegFromQuatUnity, localMatrixUnity, multiplyMat4,
   quatFromEulerDegUnity, transformPoint,
@@ -1454,6 +1457,181 @@ ${go(200, "PancarteTexte",
     JSON.stringify({ color: pancarte?.color, material: pancarte?.material }));
 }
 
+
+// ---- ADR-0053 : libellés de boutons TMP 3D 10× trop grands ----
+// Capture v51 : sous la pancarte, fond de bouton présent mais texte
+// démesuré. Valeurs réelles du zip vallée : bouton cube 0,52×0,20×
+// 0,06, enfant Libellé RectTransform 0,95×0,35 échelle compensée
+// (1,923077, 5, 1), TextMeshPro 3D fontSize 0,32 m_isOrthographic 0.
+// TMP échelonne le texte non orthographique par fontSize × 0,1 :
+// em de 0,032 m. Le Canvas voisin (Panneau lien copiable) est en
+// TextMeshProUGUI fontSize 44 m_isOrthographic 1 : em de 44 unités
+// du rect, inchangé.
+{
+  check("ADR-0053 TMP 3D : em = fontSize × 0,1 (0,32 -> 0,032)",
+    near(tmpFontSizeInRectUnits(0.32, false), 0.032, 1e-9)
+    && near(tmpFontSizeInRectUnits(18, false), 1.8, 1e-9));
+  check("ADR-0053 TMP UGUI Canvas : em = fontSize (44 -> 44)",
+    tmpFontSizeInRectUnits(44, true) === 44);
+  check("ADR-0053 px/unité petit rect sans plancher (0,13 m)",
+    near(panelTextPxPerUnit(1024, 0.13), 1024 / 0.13, 1e-6)
+    && near(panelTextPxPerUnit(1024, 900), 1024 / 900, 1e-9));
+  const measure = (line: string, fontSize: number) =>
+    line.length * fontSize * 0.5;
+  const laid = layoutPanelText({
+    text: "Copier GitHub", alignment: "Center",
+    verticalAlignment: "Middle",
+    fontSize: tmpFontSizeInRectUnits(0.32, false),
+    autoSizing: false, fontSizeMin: 0, fontSizeMax: 0,
+    overflowMode: "Overflow", color: "#ffffff", wrap: true,
+  }, 0.95, 0.35, measure);
+  check("ADR-0053 « Copier GitHub » tient en une ligne dans le rect 0,95×0,35",
+    laid.lines.length === 1
+    && measure(laid.lines[0] ?? "", laid.fontSize) <= 0.95,
+    JSON.stringify(laid));
+
+  const fontGuid = "8f586378b4e144a9851e7b34d9b748ee";
+  const scene = `%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!1 &100
+GameObject:
+  m_Name: Bouton GitHub
+  m_TagString: Untagged
+  m_Layer: 0
+  m_IsActive: 1
+--- !u!4 &101
+Transform:
+  m_GameObject: {fileID: 100}
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 2.845953, y: 0.9330019, z: -7.847691}
+  m_LocalScale: {x: 0.52, y: 0.2, z: 0.06}
+  m_Children:
+  - {fileID: 201}
+  m_Father: {fileID: 0}
+--- !u!33 &102
+MeshFilter:
+  m_GameObject: {fileID: 100}
+  m_Mesh: {fileID: 10202, guid: 0000000000000000e000000000000000, type: 0}
+--- !u!23 &103
+MeshRenderer:
+  m_GameObject: {fileID: 100}
+  m_Enabled: 1
+  m_Materials:
+  - {fileID: 10303, guid: 0000000000000000f000000000000000, type: 0}
+--- !u!1 &200
+GameObject:
+  m_Name: "Libell\\xE9"
+  m_TagString: Untagged
+  m_Layer: 0
+  m_IsActive: 1
+--- !u!224 &201
+RectTransform:
+  m_GameObject: {fileID: 200}
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 0, y: 0, z: -0.6}
+  m_LocalScale: {x: 1.923077, y: 5, z: 1}
+  m_Children: []
+  m_Father: {fileID: 101}
+  m_AnchorMin: {x: 0.5, y: 0.5}
+  m_AnchorMax: {x: 0.5, y: 0.5}
+  m_AnchoredPosition: {x: 0, y: 0}
+  m_SizeDelta: {x: 0.95, y: 0.35}
+  m_Pivot: {x: 0.5, y: 0.5}
+--- !u!23 &202
+MeshRenderer:
+  m_GameObject: {fileID: 200}
+  m_Enabled: 1
+  m_Materials:
+  - {fileID: 2180264, guid: ${fontGuid}, type: 2}
+--- !u!114 &203
+MonoBehaviour:
+  m_GameObject: {fileID: 200}
+  m_Enabled: 1
+  m_Script: {fileID: 11500000, guid: 9541d86e2fd84c1d9990edf0852d74ab, type: 3}
+  m_text: Copier GitHub
+  m_fontAsset: {fileID: 11400000, guid: ${fontGuid}, type: 2}
+  m_sharedMaterial: {fileID: 2180264, guid: ${fontGuid}, type: 2}
+  m_fontColor: {r: 0.96, g: 0.93, b: 0.86, a: 1}
+  m_fontSize: 0.32
+  m_enableAutoSizing: 0
+  m_fontSizeMin: 18
+  m_fontSizeMax: 72
+  m_HorizontalAlignment: 2
+  m_VerticalAlignment: 512
+  m_overflowMode: 0
+  m_isOrthographic: 0
+--- !u!1 &300
+GameObject:
+  m_Name: Titre
+  m_TagString: Untagged
+  m_Layer: 0
+  m_IsActive: 1
+--- !u!224 &301
+RectTransform:
+  m_GameObject: {fileID: 300}
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 0, y: 0, z: 0}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_Children: []
+  m_Father: {fileID: 0}
+  m_AnchorMin: {x: 0, y: 0.68}
+  m_AnchorMax: {x: 1, y: 1}
+  m_AnchoredPosition: {x: 0, y: 0}
+  m_SizeDelta: {x: -40, y: 0}
+  m_Pivot: {x: 0.5, y: 0.5}
+--- !u!114 &302
+MonoBehaviour:
+  m_GameObject: {fileID: 300}
+  m_Enabled: 1
+  m_Script: {fileID: 11500000, guid: f4688fdb7df04437aeb418b961361dc5, type: 3}
+  m_text: Cliquez le champ
+  m_fontSize: 44
+  m_isOrthographic: 1
+`;
+  const imported = await importProjectZip(await zipOf([
+    { path: "Assets/Scenes/Test.unity", content: scene },
+    {
+      path: "Assets/TextMesh Pro/Resources/Fonts & Materials/LiberationSans SDF.asset",
+      content: "%YAML 1.1\n",
+    },
+    {
+      path: "Assets/TextMesh Pro/Resources/Fonts & Materials/LiberationSans SDF.asset.meta",
+      content: meta(fontGuid),
+    },
+  ]));
+  const label = imported.scene.objects.find((o) => o.name === "Libellé");
+  const tmp = label?.vrc.textMeshPro;
+  check("ADR-0053 import Libellé : TMP 3D orthographic=false, fontSize 0,32 conservé",
+    Boolean(label) && tmp?.enabled === true
+    && tmp?.orthographic === false && near(tmp?.fontSize ?? 0, 0.32, 1e-9)
+    && tmp?.text === "Copier GitHub",
+    JSON.stringify(tmp));
+  check("ADR-0053 import Libellé : matériau de police TMP pas unresolved (pas de pastille)",
+    Boolean(label) && !label?.material.unresolved
+    && label?.material.sourceMaterialGuid === fontGuid,
+    JSON.stringify(label?.material));
+  const button = imported.scene.objects.find((o) => o.name === "Bouton GitHub");
+  check("ADR-0053 fond de bouton inchangé (cube 0,52×0,20×0,06)",
+    Boolean(button) && button?.kind === "cube"
+    && near(button?.scale[0] ?? 0, 0.52) && near(button?.scale[1] ?? 0, 0.2),
+    JSON.stringify(button?.scale));
+  const title = imported.scene.objects.find((o) => o.name === "Titre");
+  check("ADR-0053 import Titre Canvas : UGUI orthographic=true, fontSize 44",
+    title?.vrc.textMeshPro.orthographic === true
+    && title?.vrc.textMeshPro.fontSize === 44,
+    JSON.stringify(title?.vrc.textMeshPro));
+  // Parse .unity seul (sans zip) : même discrimination, matériau de
+  // police reconnu par le GUID m_sharedMaterial.
+  const direct = parseUnityYaml(scene, "Test.unity");
+  const directLabel = direct.objects.find((o) => o.name === "Libellé");
+  check("ADR-0053 parse .unity seul : orthographic=false, police pas unresolved",
+    directLabel?.vrc.textMeshPro.orthographic === false
+    && !directLabel?.material.unresolved,
+    JSON.stringify({
+      tmp: directLabel?.vrc.textMeshPro,
+      material: directLabel?.material,
+    }));
+}
 
 if (failed) {
   console.error("test-import-placement : ÉCHECS");

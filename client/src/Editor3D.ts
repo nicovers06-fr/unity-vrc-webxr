@@ -13,8 +13,8 @@ import {
   type GameObjectData, type SceneData, type Vec3,
 } from "./model";
 import {
-  alignedBlockY, alignedLineX, layoutPanelText,
-  type PanelTextSpec,
+  alignedBlockY, alignedLineX, layoutPanelText, panelTextPxPerUnit,
+  tmpFontSizeInRectUnits, type PanelTextSpec,
 } from "./textLayout";
 import {
   normalizeMaterial, shaderSpec, type MaterialSlotSettings,
@@ -447,14 +447,21 @@ function panelTextSpecOf(o: GameObjectData): PanelTextSpec | null {
     overflowMode: "Overflow", color: "#ffffff", wrap: true,
   };
   if (v.textMeshPro.enabled && v.textMeshPro.text) {
+    // Unités du rect (ADR-0053) : Canvas UGUI = fontSize tel quel,
+    // TMP 3D hors Canvas = fontSize × 0,1 (facteur TMP non
+    // orthographique) — sinon le libellé d'un bouton importé
+    // (fontSize 0,32, rect 0,95×0,35, échelle compensée) débordait
+    // 10× trop grand de son fond.
+    const inRect = (size: number): number =>
+      tmpFontSizeInRectUnits(size, v.textMeshPro.orthographic);
     return {
       ...base, text: v.textMeshPro.text,
       alignment: v.textMeshPro.alignment,
       verticalAlignment: v.textMeshPro.verticalAlignment,
-      fontSize: v.textMeshPro.fontSize,
+      fontSize: inRect(v.textMeshPro.fontSize),
       autoSizing: v.textMeshPro.autoSizing,
-      fontSizeMin: v.textMeshPro.fontSizeMin,
-      fontSizeMax: v.textMeshPro.fontSizeMax,
+      fontSizeMin: inRect(v.textMeshPro.fontSizeMin),
+      fontSizeMax: inRect(v.textMeshPro.fontSizeMax),
       overflowMode: v.textMeshPro.overflowMode,
       color: v.textMeshPro.color,
     };
@@ -495,7 +502,7 @@ function drawPanelText(
 ): void {
   const ctx = canvas.getContext("2d");
   if (!ctx) return;
-  const pxPerUnit = canvas.width / Math.max(1, Math.abs(rectWidth));
+  const pxPerUnit = panelTextPxPerUnit(canvas.width, rectWidth);
   const specPx: PanelTextSpec = {
     ...spec,
     fontSize: spec.fontSize * pxPerUnit,

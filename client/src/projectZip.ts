@@ -1838,7 +1838,18 @@ async function importProjectZipInner(
         : undefined;
     if (!slot) {
       const modelPath = pathByGuid.get(guid);
-      if (modelPath && ["fbx", "obj", "gltf", "glb"].includes(extOf(modelPath))) {
+      if (modelPath && extOf(modelPath) === "asset"
+        && normalizeVrc(o.vrc).textMeshPro.enabled) {
+        // Matériau de police TMP (sous-asset .asset) : pas un .mat
+        // absent, pas d'étiquette placeholder sur le libellé
+        // (ADR-0053) ; provenance GUID conservée pour l'export.
+        slot = {
+          color: "#ffffff", roughness: 0.5, metalness: 0,
+          settings: normalizeMaterial(
+            { sourceMaterialGuid: guid }, o.kind,
+          ),
+        };
+      } else if (modelPath && ["fbx", "obj", "gltf", "glb"].includes(extOf(modelPath))) {
         const model = await loadModel(guid);
         if (model?.materials?.length) {
           const subName = fileId !== undefined
@@ -2966,7 +2977,27 @@ async function importProjectZipInner(
           if (text && (classKey === "textMeshPro" || classKey === "uiText")) {
             const vrc = normalizeVrc(target.vrc);
             target.vrc = classKey === "textMeshPro"
-              ? { ...vrc, textMeshPro: { ...vrc.textMeshPro, enabled: true, text } }
+              ? {
+                ...vrc,
+                textMeshPro: {
+                  ...vrc.textMeshPro, enabled: true, text,
+                  // m_isOrthographic (ADR-0053) : TMP 3D hors Canvas
+                  // (0, texte × 0,1) vs UGUI Canvas (1).
+                  ...(/^\s*m_isOrthographic:/m.test(body)
+                    ? {
+                      orthographic:
+                        /^\s*m_isOrthographic:\s*1\s*$/m.test(body),
+                    }
+                    : {}),
+                  ...(/^\s*m_fontSize:\s*([-\d.eE]+)/m.exec(body)?.[1]
+                    ? {
+                      fontSize: Number(
+                        /^\s*m_fontSize:\s*([-\d.eE]+)/m.exec(body)?.[1],
+                      ),
+                    }
+                    : {}),
+                },
+              }
               : { ...vrc, uiText: { ...vrc.uiText, enabled: true, text } };
           }
           if (classKey === "uiImage") {
@@ -3042,6 +3073,17 @@ async function importProjectZipInner(
           || guid === "0000000000000000e000000000000000"
           || (path && ["fbx", "obj", "gltf", "glb"].includes(extOf(path)))) {
           await applyMaterialSlot(o, i, guid);
+        } else if (path && extOf(path) === "asset"
+          && normalizeVrc(o.vrc).textMeshPro.enabled) {
+          // Matériau de police TMP (sous-asset de l'asset de
+          // police .asset, porté par le MeshRenderer du
+          // TextMeshPro 3D) : pas un .mat absent — sans cela une
+          // étiquette placeholder « Libellé » couvrait chaque
+          // bouton importé (ADR-0053). Provenance GUID conservée.
+          const { unresolved: _cleared, ...settings } = slot.settings;
+          const cleared = { ...slot, settings };
+          if (o.materials) o.materials[i] = cleared;
+          if (i === 0) o.material = settings;
         }
       }
     }
