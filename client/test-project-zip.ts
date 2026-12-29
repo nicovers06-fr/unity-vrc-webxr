@@ -1703,9 +1703,9 @@ ${texSlot("_Texture2D_9f3a", G.sgTex)}    m_Colors:
     && byName("InvisibleAlpha")?.material.renderMode !== "opaque"
     && byName("InvisibleAlpha")?.material.renderMode !== "",
     JSON.stringify(byName("InvisibleAlpha")?.material));
-  check("invisible/bois : _BaseColor (alpha+teinte linéaire {0.5,0.25,0} -> sRGB #bc8900, ADR-0054) prime avec _BaseMap",
+  check("invisible/bois : _BaseColor (alpha+teinte sRGB {0.5,0.25,0} -> #804000, ADR-0056) prime avec _BaseMap",
     byName("BaseColorAlpha")?.material.opacity === 0
-    && byName("BaseColorAlpha")?.color === "#bc8900"
+    && byName("BaseColorAlpha")?.color === "#804000"
     && byName("BaseColorAlpha")?.material.textureId === `imported:tex:${G.boisTex}`,
     JSON.stringify(byName("BaseColorAlpha")));
   check("bois : slot ShaderGraph inconnu unique pris comme albédo",

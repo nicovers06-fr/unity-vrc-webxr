@@ -28,7 +28,7 @@ import {
   decodeUnityYamlScalar, encodeUnityYamlScalar,
 } from "./unityYaml";
 import { unityMeshBounds } from "./unityMesh";
-import { srgbHexToLinearRgb } from "./colorSpace";
+import { srgbHexToUnityMaterialRgb } from "./colorSpace";
 import {
   normalizeSceneImportMeta, type SceneImportMeta,
 } from "./importMeta";
@@ -2111,14 +2111,16 @@ ${docs.join("\n")}
     });
   }
   for (const [name, { slot, kind }] of mats) {
-    // Couleurs matériau Unity en espace linéaire (projet Linear,
-    // ADR-0054) : le hex sRGB de l'éditeur est converti, sinon
-    // Unity réaffiche le matériau bien plus clair que l'aperçu —
-    // et l'import d'un .mat tiers fait la conversion inverse.
-    const [r, g, b] = srgbHexToLinearRgb(slot.color);
+    // Couleurs matériau Unity fournies en sRGB (même en projet
+    // Linear, Unity linéarise pour le shader) : le hex sRGB de
+    // l'éditeur est réécrit tel quel dans le .mat régénéré,
+    // aller-retour exact avec l'import (ADR-0056, corrige
+    // l'ADR-0054 qui écrivait du linéaire et délavait à
+    // l'import comme à l'export).
+    const [r, g, b] = srgbHexToUnityMaterialRgb(slot.color);
     const m = normalizeMaterial(slot.settings, kind);
     const spec = shaderSpec(m.shaderId);
-    const [er, eg, eb] = srgbHexToLinearRgb(m.emissionColor);
+    const [er, eg, eb] = srgbHexToUnityMaterialRgb(m.emissionColor);
     // Référence shader : fileID built-in vérifié, GUID du .shader custom,
     // sinon placeholder documenté (Standard en attendant + marche à
     // suivre) — jamais de GUID inventé. Voir shaders.ts.

@@ -1633,17 +1633,27 @@ MonoBehaviour:
     }));
 }
 
-// ---- ADR-0054 : couleur matériau linéaire + mesh embarqué ----
+// ---- ADR-0054/0056 : couleur matériau sRGB + mesh embarqué ----
 // Valeurs réelles vallée (2026-12-29) : BoutonPancarte.mat sans
-// texture, _Color linéaire {0.22, 0.33, 0.27} (lu #385445 avant,
-// vert quasi noir) ; « Zone Marvel · chemin d'approche » =
-// Mesh !u!43 embarqué 62 sommets/60 triangles, bounds
-// [22.997,-0.206,-14.720]..[26.510,0.360,-7.635], matériau
-// CheminApproche _Color linéaire {0.55, 0.4, 0.26} (tan sableux).
+// texture, _Color sRGB {0.22, 0.33, 0.27} = vert foncé #385445
+// (capture VRChat Nicolas ~#51634b éclairé ; l'ADR-0054 le
+// convertissait linéaire -> sRGB en #819b8e sauge délavé,
+// corrigé ADR-0056 : Unity fournit les couleurs matériau en
+// sRGB et linéarise pour le shader) ; supports BoisPancarte
+// {0.4, 0.26, 0.18} = brun #66422e ; dallage granite
+// {0.65, 0.59, 0.53} = #a69687 ; « Zone Marvel · chemin
+// d'approche » = Mesh !u!43 embarqué 62 sommets/60 triangles,
+// bounds [22.997,-0.206,-14.720]..[26.510,0.360,-7.635],
+// matériau CheminApproche _Color sRGB {0.55, 0.4, 0.26} =
+// sable/brun #8c6642. Aucune texture/UV dans le zip source
+// pour ces quatre objets : couleur unie, aspect VRChat par
+// l'albédo exact + éclairage d'aperçu (Neutral, env réduit).
 {
   const G = {
     bouton: "a28ad8fa0eddfab22ab2185b478c35fb",
     chemin: "fa5fe4a8108f9a20a90093ce3d051d3b",
+    bois: "a58a342f72b38a630ae0ff6b548bf306",
+    dallage: "30164082499131463a71671903804954",
   };
   const mat = (name: string, color: string) => `%YAML 1.1
 %TAG !u! tag:unity3d.com,2011:
@@ -1733,6 +1743,58 @@ MeshRenderer:
   m_Enabled: 1
   m_Materials:
   - {fileID: 2100000, guid: ${G.chemin}, type: 2}
+--- !u!1 &300
+GameObject:
+  m_Name: Poteau pancarte
+  m_Component:
+  - component: {fileID: 301}
+  - component: {fileID: 302}
+  - component: {fileID: 303}
+  m_IsActive: 1
+--- !u!4 &301
+Transform:
+  m_GameObject: {fileID: 300}
+  m_LocalPosition: {x: 2.8728206, y: 1.1593568, z: -7.096883}
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalScale: {x: 0.13, y: 1.75, z: 0.08}
+  m_Children: []
+  m_Father: {fileID: 0}
+--- !u!33 &302
+MeshFilter:
+  m_GameObject: {fileID: 300}
+  m_Mesh: {fileID: 10202, guid: 0000000000000000e000000000000000, type: 0}
+--- !u!23 &303
+MeshRenderer:
+  m_GameObject: {fileID: 300}
+  m_Enabled: 1
+  m_Materials:
+  - {fileID: 2100000, guid: ${G.bois}, type: 2}
+--- !u!1 &400
+GameObject:
+  m_Name: Zone Marvel · dallage
+  m_Component:
+  - component: {fileID: 401}
+  - component: {fileID: 402}
+  - component: {fileID: 403}
+  m_IsActive: 1
+--- !u!4 &401
+Transform:
+  m_GameObject: {fileID: 400}
+  m_LocalPosition: {x: 22.7, y: 0.33, z: -16.4}
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalScale: {x: 5.7, y: 0.03, z: 5.7}
+  m_Children: []
+  m_Father: {fileID: 0}
+--- !u!33 &402
+MeshFilter:
+  m_GameObject: {fileID: 400}
+  m_Mesh: {fileID: 10206, guid: 0000000000000000e000000000000000, type: 0}
+--- !u!23 &403
+MeshRenderer:
+  m_GameObject: {fileID: 400}
+  m_Enabled: 1
+  m_Materials:
+  - {fileID: 2100000, guid: ${G.dallage}, type: 2}
 --- !u!43 &899042251
 Mesh:
   m_Name: Zone Marvel · chemin d'approche
@@ -1797,10 +1859,26 @@ Mesh:
       path: "Assets/Materials/CheminApproche.mat.meta",
       content: meta(G.chemin),
     },
+    {
+      path: "Assets/Materials/BoisPancarte.mat",
+      content: mat("BoisPancarte", "{r: 0.4, g: 0.26, b: 0.18, a: 1}"),
+    },
+    {
+      path: "Assets/Materials/BoisPancarte.mat.meta",
+      content: meta(G.bois),
+    },
+    {
+      path: "Assets/Materials/Zone MarvelDallage.mat",
+      content: mat("Zone MarvelDallage", "{r: 0.65, g: 0.59, b: 0.53, a: 1}"),
+    },
+    {
+      path: "Assets/Materials/Zone MarvelDallage.mat.meta",
+      content: meta(G.dallage),
+    },
   ]));
   const bouton = imported.scene.objects.find((o) => o.name === "Bouton GitHub");
-  check("ADR-0054 bouton : _Color linéaire {0.22,0.33,0.27} -> vert sRGB #819b8e (pas #385445 quasi noir)",
-    bouton?.color === "#819b8e" && !bouton?.material.unresolved,
+  check("ADR-0056 bouton : _Color sRGB {0.22,0.33,0.27} -> vert foncé #385445 (pas #819b8e délavé ADR-0054)",
+    bouton?.color === "#385445" && !bouton?.material.unresolved,
     JSON.stringify({ color: bouton?.color, material: bouton?.material }));
   const chemin = imported.scene.objects.find(
     (o) => o.name === "Zone Marvel · chemin d'approche",
@@ -1812,8 +1890,15 @@ Mesh:
     && chemin?.pos[0] === 0 && chemin?.scale[0] === 1
     && !chemin?.meshAsset?.unresolved,
     JSON.stringify(chemin?.meshAsset));
-  check("ADR-0054 chemin Marvel : couleur CheminApproche linéaire {0.55,0.4,0.26} -> tan sRGB #c4aa8b",
-    chemin?.color === "#c4aa8b", chemin?.color);
+  check("ADR-0056 chemin Marvel : couleur CheminApproche sRGB {0.55,0.4,0.26} -> sable/brun #8c6642",
+    chemin?.color === "#8c6642", chemin?.color);
+  const poteau = imported.scene.objects.find((o) => o.name === "Poteau pancarte");
+  const dallage = imported.scene.objects.find(
+    (o) => o.name === "Zone Marvel · dallage",
+  );
+  check("ADR-0056 supports/cercles : BoisPancarte brun #66422e, dallage granite #a69687 (pas tan/quasi blanc)",
+    poteau?.color === "#66422e" && dallage?.color === "#a69687",
+    JSON.stringify({ poteau: poteau?.color, dallage: dallage?.color }));
   check("ADR-0054 rapport : mesh embarqué décodé nommé",
     imported.warnings.some((w) => w.includes("Embarqués décodés")
       && w.includes("chemin d'approche")),
@@ -1844,7 +1929,7 @@ Mesh:
     )),
     JSON.stringify(files.map((f) => f.path)));
   // .mat régénéré (matériau édité, provenance effacée) : couleur
-  // réécrite en linéaire Unity, pas hex/255.
+  // réécrite en sRGB Unity (hex/255), aller-retour exact.
   const edited = structuredClone(imported.scene);
   const editedBouton = edited.objects.find((o) => o.name === "Bouton GitHub");
   if (editedBouton) {
@@ -1859,7 +1944,7 @@ Mesh:
   const regeneratedText = regenerated?.content
     ?? (regenerated?.binary
       ? new TextDecoder().decode(regenerated.binary) : "");
-  check("ADR-0054 export .mat régénéré : _Color linéaire ~{0.22, 0.33, 0.27}",
+  check("ADR-0056 export .mat régénéré : _Color sRGB ~{0.22, 0.33, 0.27}",
     /_Color: \{r: 0\.2[12]\d*, g: 0\.3[23]\d*, b: 0\.2[67]\d*, a: 1/.test(regeneratedText),
     `${regenerated?.path} :: ${regeneratedText.slice(0, 1200)}`);
 }

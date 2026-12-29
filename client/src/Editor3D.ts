@@ -778,8 +778,15 @@ export class Editor3D {
     this.renderer.setClearColor(new THREE.Color("#54687e"), 1);
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.02;
+    // Aperçu façon Unity/VRChat (ADR-0056) : le Built-in RP
+    // n'applique pas de tone mapping filmique par défaut ; ACES
+    // désaturait et délavait les couleurs unies importées
+    // (boutons verts, supports bois, chemin, cercles de la
+    // vallée « toujours pas texturés »). Neutral (Khronos)
+    // préserve la teinte, exposition légèrement relevée pour
+    // compenser l'environnement réduit ci-dessous.
+    this.renderer.toneMapping = THREE.NeutralToneMapping;
+    this.renderer.toneMappingExposure = 1.12;
     this.renderer.xr.enabled = true;
     this.renderer.xr.setReferenceSpaceType("local-floor");
     container.appendChild(this.renderer.domElement);
@@ -790,6 +797,13 @@ export class Editor3D {
 
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    // RoomEnvironment à pleine intensité = IBL d'intérieur blanc
+    // qui délave les albédos unis (spéculaire/env sur roughness
+    // 0,5-0,85) ; Unity/VRChat éclaire la vallée au soleil +
+    // ambiant trilight, sans IBL de pièce. Environnement réduit
+    // à un appoint (ADR-0056) : les couleurs importées gardent
+    // leur saturation (vert bouton, brun bois, sable, granite).
+    this.scene.environmentIntensity = 0.35;
     this.scene.background = new THREE.Color("#54687e");
     // Brouillard lointain : les grosses maps importées (vallée, terrain)
     // ne doivent pas disparaître dans le fog à 45 m.
@@ -813,7 +827,11 @@ export class Editor3D {
     (grid.material as THREE.Material).opacity = 0.55;
     grid.position.y = 0.01;
     this.scene.add(grid);
-    this.scene.add(new THREE.HemisphereLight(0xdfe8ff, 0x4a4f45, 0.75));
+    // Ambiant type trilight Unity (RenderSettings vallée :
+    // ciel clair, sol chaud, intensité 1,15) plutôt qu'un
+    // éclairage de studio : compense l'environnement réduit
+    // sans délaver (ADR-0056).
+    this.scene.add(new THREE.HemisphereLight(0xdfe8ff, 0x5a5348, 0.95));
 
     this.lookAtTarget();
     this.syncOrthoFrustum();

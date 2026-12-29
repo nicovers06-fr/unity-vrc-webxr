@@ -37,7 +37,7 @@ compteurs).
 | `client/src/model.ts` | Modèle de scène, catalogues (42 prêts à poser, 42 composants, 9 prefabs SDK), validations/budgets VRChat, export `.unity` YAML (multi-matériaux par slot, `.mat` source réutilisé si non édité) |
 | `client/src/unityTransform.ts` | Algèbre de transform Unity pure (ADR-0039) + conversion Unity gaucher -> Three.js droitier anti-miroir (ADR-0041 : Z nié, euler (-x,-y,z), géométrie enroulement inversé) : Euler ZXY/YXZ, quaternion, matrices 4×4, décomposition — source unique import/aperçu/gizmo/reparentage/prefabs |
 | `client/src/Editor3D.ts` | Rendu Three.js (boucle rAF unique, resize coalescé dans la frame : `viewportResize.ts`, anti-clignotement), gizmos, WebXR, avatars, aperçu matériau par famille de shader, rotation YXZ, multi-matériaux par groupe, normal/émission, terrain multi-couches alphamap |
-| `client/src/colorSpace.ts`, `unityMesh.ts` | Couleurs matériau linéaire Unity <-> sRGB éditeur (ADR-0054) + décodeur Mesh Unity YAML `m_VertexData` (meshes embarqués !u!43 scène/prefab et `.asset` modernes, ADR-0054) |
+| `client/src/colorSpace.ts`, `unityMesh.ts` | Couleurs matériau sRGB Unity <-> éditeur, identité (ADR-0056) + décodeur Mesh Unity YAML `m_VertexData` (meshes embarqués !u!43 scène/prefab et `.asset` modernes, ADR-0054) |
 | `client/src/unityYaml.ts`, `textLayout.ts` | Scalaires YAML façon Unity (décodage/encodage `\xE9`, ADR-0044) + mise en page texte pancartes TMP/UI pure (wrap, auto-size borné, ellipsis, alignements) |
 | `client/src/previewScale.ts` | Échelles d'aperçu bornées en monde (ADR-0047) : étiquette placeholder ≤ 3 m, compensation minimale monde ancêtres compris, fond Canvas/texte pur |
 | `client/src/groundTexture.ts` | Texture procédurale du sol par défaut et du preset Floor (damier gris Udon/TypeScript alternés, ADR-0031/0032) : même raster aperçu Scene + PNG export Unity, aucun binaire source ; Ground des nouveaux projets + Floor (anciens Floor au défaut exact migrés à la relecture, matériau personnalisé intact) |
@@ -464,14 +464,19 @@ ci-dessus font foi.
     (sous-asset `.asset`, `m_sharedMaterial`/`m_fontAsset`) jamais
     unresolved — pas d'étiquette placeholder « Libellé » sur les
     boutons, provenance GUID conservée.
-36. **Couleurs matériau linéaires + meshes embarqués** (ADR-0054) :
-    couleurs `.mat` (`_Color`/`_BaseColor`/`_EmissionColor`) en
-    espace linéaire Unity (projet Linear VRChat) converties
-    linéaire -> sRGB à l'import (`colorSpace.ts`, BoutonPancarte
-    {0.22,0.33,0.27} -> #819b8e, pas #385445 quasi noir) et
-    sRGB -> linéaire à l'export `.mat` régénéré ; `m_Color`
+36. **Couleurs matériau sRGB + meshes embarqués** (ADR-0054
+    meshes, ADR-0056 couleurs) : une propriété couleur de
+    matériau Unity est fournie en **sRGB** même en projet
+    Linear (Unity linéarise pour le shader, Three.js pour le
+    rendu) — import `.mat` identité (`colorSpace.ts`,
+    BoutonPancarte {0.22,0.33,0.27} -> #385445 vert foncé,
+    BoisPancarte -> #66422e, CheminApproche -> #8c6642,
+    dallage -> #a69687) et export `.mat` régénéré en sRGB,
+    aller-retour exact. Ne jamais convertir linéaire -> sRGB
+    à l'import (ADR-0054 : albédos délavés #819b8e/#aa8b76/
+    #c4aa8b/#d3cac0, « toujours pas texturés »). `m_Color`
     Image/Text/TMP/Sprite/Light et couleurs embarquées
-    FBX/OBJ/glTF non convertis (déjà conformes). Meshes `!u!43`
+    FBX/OBJ/glTF non convertis non plus. Meshes `!u!43`
     embarqués dans la scène/prefab (référence fileID sans GUID :
     chemins/anneaux sculptés vallée) décodés par `unityMesh.ts`
     (`m_VertexData` pos/normale/UV0, index 16/32, sous-meshes),
@@ -501,6 +506,15 @@ ci-dessus font foi.
     `COLOR`, rendu seulement si l'attribut `color` existe.
     Chemins/anneaux sans texture ni UV dans le zip source =
     couleur unie fidèle, jamais de texture inventée.
+38. **Aperçu façon Unity/VRChat** (ADR-0056) : tone mapping
+    Neutral (jamais ACES, qui désature les couleurs unies),
+    `scene.environmentIntensity = 0.35` (RoomEnvironment en
+    appoint, pas d'IBL blanc à pleine intensité), ambiant
+    hémisphérique type trilight. Boutons/supports/chemin/
+    cercles de la vallée n'ont ni texture ni UV dans le zip
+    source : aspect VRChat = albédo sRGB exact + shading/
+    ombres, aucune texture inventée. Couleurs de sommets
+    rendues brutes comme Unity (shader `COLOR` tel quel).
 
 ## Workflow de changement
 

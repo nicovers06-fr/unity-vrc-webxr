@@ -59,7 +59,7 @@ import {
 } from "./importedAssets";
 import { eulerDegFromQuatUnity, quatFromEulerDegUnity } from "./unityTransform";
 import { decodeUnityMeshYaml } from "./unityMesh";
-import { linearRgbToSrgbHex } from "./colorSpace";
+import { unityMaterialRgbToSrgbHex } from "./colorSpace";
 import { decodeUnityYamlScalar } from "./unityYaml";
 import { formatWorldPositionsDiagnostic } from "./hierarchy";
 import {
@@ -638,13 +638,16 @@ function parseMaterial(
   for (const m of text.matchAll(/- (_[A-Za-z0-9_]+): ([-\d.eE]+)\s*$/gm)) {
     floats.set(m[1] ?? "", Number(m[2]));
   }
-  // Couleurs .mat en espace linéaire (projet Unity Linear,
-  // ADR-0054) : converties en hex sRGB de l'éditeur, sinon le
-  // vert BoutonPancarte {0.22, 0.33, 0.27} rendait quasi noir
-  // (lu #385445 puis re-linéarisé par Three.js). L'export d'un
-  // .mat régénéré fait la conversion inverse (model.ts).
+  // Couleurs .mat fournies en sRGB par Unity, même en projet
+  // Linear (doc Unity : converties en linéaire seulement pour le
+  // shader) : lues telles quelles en hex sRGB de l'éditeur
+  // (ADR-0056, corrige l'ADR-0054 qui les convertissait
+  // linéaire -> sRGB et délavait boutons/supports/chemin/
+  // cercles de la vallée : #819b8e/#aa8b76/#c4aa8b/#d3cac0 au
+  // lieu de #385445/#66422e/#8c6642/#a69687). L'export d'un
+  // .mat régénéré réécrit les canaux sRGB tels quels (model.ts).
   const rgb = (c: [number, number, number, number]) =>
-    linearRgbToSrgbHex(c[0], c[1], c[2]);
+    unityMaterialRgbToSrgbHex(c[0], c[1], c[2]);
   const baseColor = colors.get("_Color") ?? colors.get("_BaseColor")
     ?? colors.get("_TintColor") ?? colors.get("_MainColor")
     ?? colors.get("_Tint") ?? colors.get("_AlbedoColor")
@@ -658,7 +661,7 @@ function parseMaterial(
     const intensity = Math.max(emission[0], emission[1], emission[2], 0);
     if (intensity > 0) {
       material.emissionIntensity = Math.min(8, intensity);
-      material.emissionColor = linearRgbToSrgbHex(
+      material.emissionColor = unityMaterialRgbToSrgbHex(
         emission[0] / intensity, emission[1] / intensity,
         emission[2] / intensity,
       );

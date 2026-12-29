@@ -7844,19 +7844,17 @@ export function App() {
         </div>
       )}
 
-      {/* Écran d'accueil : pseudo avant de rejoindre */}
+      {/* Écran d'accueil : pseudo avant de rejoindre.
+          Responsive hauteur : la modale ne dépasse jamais l'écran —
+          marge d'environ 10 px en haut et en bas (py-[10px] +
+          max-h calc(100dvh - 20px)) et contenu scrollable en interne
+          quand la fenêtre est trop basse, au lieu d'être rognée en
+          haut/bas. La croix reste hors de la zone scrollable, donc
+          toujours visible et cliquable même modale défilée. */}
       {!entered && (
-        <div className="fixed inset-0 z-[70] bg-black/55 flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-label="Rejoindre une room">
-          <div className="relative bg-[var(--surface)] border border-[var(--border)] rounded-md shadow-2xl w-full max-w-[440px] p-5">
-            <button
-              type="button"
-              aria-label={isPhone ? "Fermer et regarder en solo" : "Fermer et éditer en solo"}
-              title={isPhone ? "Fermer et regarder en solo (spectateur)" : "Fermer et éditer en solo (Échap)"}
-              className="absolute top-2.5 right-2.5 flex items-center justify-center w-9 h-9 rounded text-[var(--dim)] hover:text-white hover:bg-[var(--surface2)] cursor-pointer"
-              onClick={closeWelcome}
-            >
-              <X size={20} />
-            </button>
+        <div className="fixed inset-0 z-[70] bg-black/55 flex items-center justify-center px-4 py-[10px]" role="dialog" aria-modal="true" aria-label="Rejoindre une room">
+          <div className="relative w-full max-w-[440px]">
+            <div data-startup-modal className="bg-[var(--surface)] border border-[var(--border)] rounded-md shadow-2xl w-full max-h-[calc(100dvh-20px)] overflow-y-auto overscroll-contain p-5">
             <h1 className="text-lg font-semibold pr-10">Éditeur de map Unity WebXR</h1>
             <p className="text-[13px] text-[var(--dim)] mt-1">
               {isPhone
@@ -7948,6 +7946,16 @@ export function App() {
                 ? " Sur téléphone, tu es spectateur en édition : aucune modification n'est envoyée à la room."
                 : " Signalisation intégrée par défaut ; relais WebSocket public configurable dans Edit > Preferences."}
             </p>
+            </div>
+            <button
+              type="button"
+              aria-label={isPhone ? "Fermer et regarder en solo" : "Fermer et éditer en solo"}
+              title={isPhone ? "Fermer et regarder en solo (spectateur)" : "Fermer et éditer en solo (Échap)"}
+              className="absolute top-2.5 right-2.5 z-10 flex items-center justify-center w-9 h-9 rounded bg-[var(--surface)] text-[var(--dim)] hover:text-white hover:bg-[var(--surface2)] cursor-pointer"
+              onClick={closeWelcome}
+            >
+              <X size={20} />
+            </button>
           </div>
         </div>
       )}
