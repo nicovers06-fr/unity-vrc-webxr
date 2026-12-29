@@ -12,6 +12,14 @@ avec leur shader ; cliquer une tuile sélectionne un objet qui l'utilise.
 > transparent, cutout, additif, toon) : le vrai shader Unity/VRChat ne tourne
 > pas dans le navigateur, il s'applique dans Unity à partir du matériau exporté.
 
+Les couleurs de matériau importées d'un projet Unity sont relues telles
+quelles (Unity les fournit en sRGB, même en projet Linear) : un bouton
+vert foncé, un support bois brun ou un dallage granite sans texture dans
+Unity gardent exactement cette couleur unie dans l'aperçu, éclairée
+façon Unity/VRChat (soleil + ambiant, sans délavage). Si un objet n'a
+ni texture ni UV dans le projet source, aucune texture n'est inventée :
+c'est sa couleur unie qui fait l'aspect, comme dans VRChat.
+
 ## Le catalogue (31 shaders)
 
 - **Unity (Built-in RP)** : `Standard`, `Standard (Specular setup)`,

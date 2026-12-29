@@ -171,3 +171,27 @@ Doc utilisateur : `docs/utilisateur/shaders.md` (`/docs/shaders`).
   source : couleur unie fidèle, aucune texture inventée.
 - Tests : `bun client/test-import-placement.ts` (fixture
   IronMan/logo/socles, valeurs vallée).
+
+## Couleurs matériau sRGB et aperçu Unity/VRChat (ADR-0056)
+
+- Propriété couleur de matériau Unity = fournie en **sRGB**
+  même en projet Linear (Unity linéarise pour le shader,
+  Three.js linéarise pour le rendu) : import `.mat` identité
+  (`unityMaterialRgbToSrgbHex`), export `.mat` régénéré en
+  sRGB (`srgbHexToUnityMaterialRgb`), aller-retour exact.
+  Ne jamais convertir linéaire -> sRGB à l'import : albédos
+  délavés (boutons vallée #819b8e au lieu de #385445,
+  supports #aa8b76/#66422e, chemin #c4aa8b/#8c6642, dallage
+  #d3cac0/#a69687 — ADR-0054 corrigé).
+- Couleurs de sommets : attribut brut sans conversion, comme
+  Unity (le shader source décide, ex. `VertexColorLit` lit
+  `COLOR` tel quel) ; rendu seulement si `vertexColors` et
+  attribut présents.
+- Aperçu : tone mapping Neutral (pas ACES, qui désature),
+  `scene.environmentIntensity = 0.35` (RoomEnvironment en
+  appoint, pas d'IBL de pièce à pleine intensité), ambiant
+  hémisphérique type trilight Unity.
+- Tests : `bun client/test-import-placement.ts` § ADR-0056
+  (quatre objets vallée aux valeurs/GUID réels, export
+  aller-retour), `bun client/test-project-zip.ts`
+  (`_BaseColor` sRGB).

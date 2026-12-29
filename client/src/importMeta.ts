@@ -25,13 +25,20 @@
 // livraisons visibles de l'éditeur.
 
 /** Version visible de l'éditeur (Help / À propos, statut, Console). */
-export const APP_VERSION = "2026.12.29.4";
+export const APP_VERSION = "2026.12.29.5";
 
 /**
- * Version de l'importeur de projet zip. 53 = ADR-0054 (couleurs
- * matériau .mat relues en espace linéaire Unity -> sRGB éditeur :
- * le vert BoutonPancarte {0.22, 0.33, 0.27} ne rend plus quasi
- * noir, export .mat régénéré en linéaire ; meshes embarqués
+ * Version de l'importeur de projet zip. 55 = ADR-0056 (couleurs
+ * matériau .mat relues en sRGB tel que Unity les fournit —
+ * l'ADR-0054 les convertissait linéaire -> sRGB et délavait
+ * boutons #819b8e/supports #aa8b76/chemin #c4aa8b/cercles
+ * #d3cac0 de la vallée au lieu de #385445/#66422e/#8c6642/
+ * #a69687 ; export .mat régénéré en sRGB, aller-retour exact ;
+ * aperçu Neutral + environnement réduit façon Unity/VRChat) ;
+ * 54 = ADR-0055 (clones de texture alimentés après décodage,
+ * overrides matériau de modèle appariés par nom, couleurs de
+ * sommets FBX/glTF/mesh Unity, logo Marvel/ProTV/socles) ;
+ * 53 = ADR-0054 (meshes embarqués
  * !u!43 dans la scène/prefab décodés — chemins/anneaux sculptés
  * de la vallée au lieu d'un cube unité à l'origine, overrides
  * m_Mesh d'instance vers un mesh embarqué appliqués, réémission
@@ -75,7 +82,7 @@ export const APP_VERSION = "2026.12.29.4";
  * importés anciens via leurs meshes/matériaux importés (voir
  * sceneImportStatus).
  */
-export const IMPORTER_VERSION = 54;
+export const IMPORTER_VERSION = 55;
 
 export const APP_VERSION_LABEL = `Éditeur v${APP_VERSION} · importeur zip v${IMPORTER_VERSION}`;
 

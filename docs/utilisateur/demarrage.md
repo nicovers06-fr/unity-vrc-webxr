@@ -15,6 +15,8 @@ Ensuite, trois choix :
 - **Rejoindre** : saisis le code qu'on t'a donné — ou ouvre le **lien d'invitation** reçu (`?room=MAP-XXXX-XXXX`), qui pré-remplit le code et ton pseudo s'il est mémorisé dans ton navigateur — puis clique sur **Rejoindre**. Le projet propre à cette room se charge ; ton projet solo est mis de côté intact.
 - **Éditer en solo (sans room)** : tu entres directement dans l'éditeur, sans room. La **croix en haut à droite** de la popup (ou la touche **Échap**) fait exactement la même chose. Tu pourras créer ou rejoindre une room plus tard depuis l'onglet **Room & Vocal** en bas de l'écran, ou rouvrir cette popup sans recharger via **Window > Popup de démarrage** (ou le bouton **Popup de démarrage** de l'onglet Room & Vocal).
 
+Si ta fenêtre est trop basse pour afficher toute la popup d'un coup, elle reste dans l'écran avec une petite marge en haut et en bas (environ 10 px) et son contenu défile à l'intérieur : fais défiler pour atteindre les boutons du bas, la croix en haut à droite reste toujours visible.
+
 > Le bouton de création de room reste désactivé tant que le pseudo est vide. C'est normal : choisis un pseudo d'abord.
 
 ## Ta première map en 2 minutes
